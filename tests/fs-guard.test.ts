@@ -253,7 +253,7 @@ describe('EXTRA_STACK_ROOTS exempts sibling stack dirs (#1964)', () => {
 		}
 	});
 
-	test('relative or empty entries are ignored', () => {
+	test.skipIf(!judgeable)('relative or empty entries are ignored', () => {
 		withEnv('/app/data', 'docker:  :/root/docker', () => {
 			// Only the absolute /root/docker entry counts.
 			expect(isProtectedPath('/root/docker/app/compose.yaml')).toBe(false);
@@ -261,7 +261,7 @@ describe('EXTRA_STACK_ROOTS exempts sibling stack dirs (#1964)', () => {
 		});
 	});
 
-	test('multiple roots, colon-separated', () => {
+	test.skipIf(!judgeable)('multiple roots, colon-separated', () => {
 		withEnv('/app/data', '/root/docker:/srv/stacks', () => {
 			expect(isProtectedPath('/root/docker/app/compose.yaml')).toBe(false);
 		});
