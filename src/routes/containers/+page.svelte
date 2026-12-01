@@ -3,6 +3,7 @@
 </svelte:head>
 
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { onMount, onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
@@ -2032,7 +2033,7 @@
 											</p>
 											{#if container.systemContainer === 'dockhand'}
 												<a
-													href="/settings?tab=about"
+													href="{base}/settings?tab=about"
 													class="text-primary hover:underline text-xs flex items-center gap-1 whitespace-nowrap"
 													onclick={(e) => e.stopPropagation()}
 												>
@@ -2428,7 +2429,7 @@
 								<Tooltip.Trigger>
 									<button
 										type="button"
-										onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`/stacks?search=${encodeURIComponent(stack)}`, envId)); }}
+										onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`${base}/stacks?search=${encodeURIComponent(stack)}`, envId)); }}
 										class="cursor-pointer"
 									>
 										<Badge variant="outline" class="text-xs py-0 px-1.5 hover:bg-primary/10 hover:border-primary/50 transition-colors truncate max-w-full">{stack}</Badge>

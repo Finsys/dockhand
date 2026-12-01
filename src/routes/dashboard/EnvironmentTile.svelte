@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import * as Card from '$lib/components/ui/card';
 	import { Wifi, WifiOff, ShieldCheck, Activity, Cpu, Settings, Unplug, Icon, Route, UndoDot, CircleArrowUp, CircleFadingArrowUp, Loader2 } from 'lucide-svelte';
 	import { whale } from '@lucide/lab';
@@ -131,7 +132,7 @@
 					{#if $canAccess('environments', 'edit')}
 						<button
 							onpointerdown={(e) => e.stopPropagation()}
-							onclick={(e) => { e.stopPropagation(); goto(`/settings?tab=environments&edit=${stats.id}`); }}
+							onclick={(e) => { e.stopPropagation(); goto(`${base}/settings?tab=environments&edit=${stats.id}`); }}
 							class="p-0.5 rounded hover:bg-muted transition-colors"
 							title={m.dashboard_header_edit_settings()}
 						>
@@ -227,7 +228,7 @@
 					{#if $canAccess('environments', 'edit')}
 						<button
 							onpointerdown={(e) => e.stopPropagation()}
-							onclick={(e) => { e.stopPropagation(); goto(`/settings?tab=environments&edit=${stats.id}`); }}
+							onclick={(e) => { e.stopPropagation(); goto(`${base}/settings?tab=environments&edit=${stats.id}`); }}
 							class="p-0.5 rounded hover:bg-muted transition-colors"
 							title={m.dashboard_header_edit_settings()}
 						>
@@ -330,7 +331,7 @@
 				{#if $canAccess('environments', 'edit')}
 					<button
 						onpointerdown={(e) => e.stopPropagation()}
-						onclick={(e) => { e.stopPropagation(); goto(`/settings?tab=environments&edit=${stats.id}`); }}
+						onclick={(e) => { e.stopPropagation(); goto(`${base}/settings?tab=environments&edit=${stats.id}`); }}
 						class="p-0.5 rounded hover:bg-muted transition-colors"
 						title={m.dashboard_header_edit_settings()}
 					>
@@ -431,7 +432,7 @@
 				{#if $canAccess('environments', 'edit')}
 					<button
 						onpointerdown={(e) => e.stopPropagation()}
-						onclick={(e) => { e.stopPropagation(); goto(`/settings?tab=environments&edit=${stats.id}`); }}
+						onclick={(e) => { e.stopPropagation(); goto(`${base}/settings?tab=environments&edit=${stats.id}`); }}
 						class="p-0.5 rounded hover:bg-muted transition-colors"
 						title={m.dashboard_header_edit_settings()}
 					>
@@ -535,7 +536,7 @@
 				{#if $canAccess('environments', 'edit')}
 					<button
 						onpointerdown={(e) => e.stopPropagation()}
-						onclick={(e) => { e.stopPropagation(); goto(`/settings?tab=environments&edit=${stats.id}`); }}
+						onclick={(e) => { e.stopPropagation(); goto(`${base}/settings?tab=environments&edit=${stats.id}`); }}
 						class="p-0.5 rounded hover:bg-muted transition-colors"
 						title={m.dashboard_header_edit_settings()}
 					>

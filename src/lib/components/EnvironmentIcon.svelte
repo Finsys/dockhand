@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { getIconComponent, isCustomIcon } from '$lib/utils/icons';
 	import type { Component } from 'svelte';
 
@@ -13,7 +14,7 @@
 
 	const isCustom = $derived(isCustomIcon(icon));
 	const LucideIcon = $derived(!isCustom ? getIconComponent(icon) : null) as Component | null;
-	const imgSrc = $derived(isCustom ? `/api/environments/${envId}/icon${cacheBust ? `?v=${cacheBust}` : ''}` : '');
+	const imgSrc = $derived(isCustom ? `${base}/api/environments/${envId}/icon${cacheBust ? `?v=${cacheBust}` : ''}` : '');
 </script>
 
 {#if isCustom}

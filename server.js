@@ -32,6 +32,7 @@ console.warn = (...args) => _warn(ts(), 'WARN ', ...args);
 console.error = (...args) => _error(ts(), 'ERROR', ...args);
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
+const HAWSER_PATH = `${(process.env.BASE_PATH || '').replace(/\/+$/, '')}/api/hawser/connect`;
 const HOST = process.env.HOST || '0.0.0.0';
 
 // Optional native HTTPS listener (#1102). Off by default to keep existing
@@ -231,7 +232,7 @@ server.on('upgrade', async (req, socket, head) => {
 
 	// Only handle our specific WebSocket paths
 	const isTerminal = url.pathname.includes('/api/containers/') && url.pathname.includes('/exec');
-	const isHawser = url.pathname === '/api/hawser/connect';
+	const isHawser = url.pathname === HAWSER_PATH;
 
 	// Node routes a request here by its `Connection: upgrade` header alone, without
 	// looking at the path, so an ordinary read arrives whenever a proxy leaves that
@@ -308,7 +309,7 @@ wss.on('connection', (ws, req) => {
 		|| req.socket.remoteAddress
 		|| 'unknown';
 
-	if (url.pathname === '/api/hawser/connect') {
+	if (url.pathname === HAWSER_PATH) {
 		handleHawserConnection(ws, connId, remoteIp);
 	} else {
 		handleTerminalConnection(ws, url, connId);

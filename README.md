@@ -37,6 +37,37 @@ Dockhand is a modern, efficient Docker management application providing real-tim
 - **Database**: SQLite or PostgreSQL via Drizzle ORM
 - **Docker**: direct docker API calls.
 
+## Running under a subpath
+
+To serve Dockhand at `https://example.com/dockhand` instead of the root of a domain, set `BASE_PATH`:
+
+```yaml
+services:
+  dockhand:
+    image: fnsys/dockhand:latest
+    environment:
+      BASE_PATH: /dockhand
+```
+
+- Unset, empty or `/` serves at the root (the default). A trailing slash is ignored.
+- Allowed characters are letters, digits, `.`, `_`, `~`, `-` and `/` between segments; anything else stops the container at startup.
+- The reverse proxy must pass the prefix through **unchanged** (do not strip it), and forward WebSocket upgrades for the terminal and Hawser:
+
+```nginx
+location /dockhand/ {
+    proxy_pass http://dockhand:3000;          # no trailing slash: keeps /dockhand in the path
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+- Hawser agents connect to `wss://example.com/dockhand/api/hawser/connect`, and OIDC redirect URIs registered with your identity provider must include the prefix.
+- `BASE_PATH` is applied when the container is created. To change it, recreate the container.
+- Building from source: `BASE_PATH=/dockhand npm run build` bakes the path in directly.
+
 ## Screenshots
 
 <table>

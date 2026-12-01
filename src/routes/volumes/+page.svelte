@@ -3,6 +3,7 @@
 </svelte:head>
 
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { onMount, onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
@@ -325,7 +326,7 @@
 		try {
 			const format = $appSettings.downloadFormat || 'tar';
 			const url = appendEnvParam(
-				`/api/volumes/${encodeURIComponent(volumeName)}/export?path=/&format=${format}`,
+				`${base}/api/volumes/${encodeURIComponent(volumeName)}/export?path=/&format=${format}`,
 				envId
 			);
 
@@ -554,7 +555,7 @@
 					{#if stack}
 						<button
 							type="button"
-							onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`/stacks?search=${encodeURIComponent(stack)}`, envId)); }}
+							onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`${base}/stacks?search=${encodeURIComponent(stack)}`, envId)); }}
 							class="cursor-pointer"
 							title={m.containers_inspect_open_stack({ stack })}
 						>

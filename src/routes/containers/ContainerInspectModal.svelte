@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import * as Dialog from '$lib/components/ui/dialog';
@@ -756,7 +757,7 @@
 								type="button"
 								onclick={() => {
 									open = false;
-									goto(appendEnvParam(`/stacks?search=${encodeURIComponent(composeStack)}`, $currentEnvironment?.id ?? null));
+									goto(appendEnvParam(`${base}/stacks?search=${encodeURIComponent(composeStack)}`, $currentEnvironment?.id ?? null));
 								}}
 								class="cursor-pointer inline-flex items-center"
 							>

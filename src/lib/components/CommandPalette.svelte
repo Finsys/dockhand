@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { onMount, untrack, tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import * as Dialog from '$lib/components/ui/dialog';
@@ -368,7 +369,7 @@
 	// --- actions ---
 	function select(href: string) {
 		open = false;
-		goto(href);
+		goto(`${base}${href}`);
 	}
 	function selectEnv(env: Environment) {
 		open = false;
@@ -379,7 +380,7 @@
 		// Switch to the stack's environment (the stacks page reads currentEnvironment, not
 		// the URL), then filter to the stack and expand it - same as clicking its name.
 		currentEnvironment.set({ id: s.envId, name: s.envName });
-		goto(`/stacks?env=${s.envId}&expand=${encodeURIComponent(s.name)}`);
+		goto(`${base}/stacks?env=${s.envId}&expand=${encodeURIComponent(s.name)}`);
 	}
 	function applyLightTheme(themeId: string) {
 		const userId = $authStore.authEnabled && $authStore.user ? $authStore.user.id : undefined;
@@ -416,7 +417,7 @@
 			if (container.envId) {
 				currentEnvironment.set({ id: container.envId, name: container.envName });
 			}
-			goto(`/${action === 'logs' ? 'logs' : 'terminal'}?container=${containerId}${envQuery}`);
+			goto(`${base}/${action === 'logs' ? 'logs' : 'terminal'}?container=${containerId}${envQuery}`);
 		} else {
 			try {
 				await fetch(`/api/containers/${containerId}/${action}${container.envId ? `?env=${container.envId}` : ''}`, { method: 'POST' });

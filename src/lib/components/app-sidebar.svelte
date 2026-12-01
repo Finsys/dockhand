@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
@@ -76,7 +77,7 @@
 		enterpriseOnly?: boolean;
 	}
 
-	const currentPath = $derived($page.url.pathname);
+	const currentPath = $derived($page.url.pathname.slice(base.length) || '/');
 	const sidebar = useSidebar();
 
 	function isActive(path: string): boolean {
@@ -95,7 +96,7 @@
 		// The store navigates away itself when the provider has a session to end, and
 		// that destination is already this same login page.
 		const { logoutUrl, next } = await authStore.logout();
-		if (!logoutUrl) goto(next);
+		if (!logoutUrl) goto(`${base}${next}`);
 	}
 
 	/**
@@ -255,8 +256,8 @@
 	<Sidebar.Header class="overflow-visible flex items-center justify-center p-0">
 		<!-- Expanded state: logo + collapse button -->
 		<div class="relative flex items-center justify-center w-full group-data-[state=collapsed]:hidden">
-			<a href="/?home" class="flex justify-center relative">
-				<img src="/logo.svg" alt={m.sidebar_logo_alt()} class="h-[52px] w-auto object-contain mt-2 mb-1" />
+			<a href="{base}/?home" class="flex justify-center relative">
+				<img src="{base}/logo.svg" alt={m.sidebar_logo_alt()} class="h-[52px] w-auto object-contain mt-2 mb-1" />
 				{#if $licenseStore.isEnterprise}
 					<Crown class="w-4 h-4 absolute top-0 -right-[6px] text-amber-500 fill-amber-400 drop-shadow-sm rotate-[20deg]" />
 				{/if}
@@ -346,7 +347,7 @@
 				<Sidebar.Menu>
 					{#each visibleItems as item (item.href)}
 						<li class="group/menu-item relative" animate:flip={{ duration: 200 }}>
-							<Sidebar.MenuButton href={item.href} isActive={isActive(item.href)} tooltipContent={item.label()} onclick={() => sidebar.setOpenMobile(false)}>
+							<Sidebar.MenuButton href={`${base}${item.href}`} isActive={isActive(item.href)} tooltipContent={item.label()} onclick={() => sidebar.setOpenMobile(false)}>
 								<item.Icon aria-hidden="true" />
 								<span class="group-data-[state=collapsed]:hidden">{item.label()}</span>
 							</Sidebar.MenuButton>
@@ -387,7 +388,7 @@
 	{#if $selfUpdate.updateAvailable}
 		<div class="hidden group-data-[state=collapsed]:flex justify-center mt-auto pb-2 relative group/update">
 			<a
-				href="/settings?tab=about"
+				href="{base}/settings?tab=about"
 				class="inline-flex p-1 rounded-md hover:bg-sidebar-accent transition-colors"
 				aria-label={m.sidebar_update_available_label()}
 			>
@@ -409,7 +410,7 @@
 			{appVersion}
 			{#if $selfUpdate.updateAvailable}
 				<a
-					href="/settings?tab=about"
+					href="{base}/settings?tab=about"
 					class="inline-flex"
 					aria-label={m.sidebar_update_available_label()}
 				>
@@ -445,7 +446,7 @@
 			<Sidebar.Menu>
 				<Sidebar.MenuItem>
 					<a
-						href="/profile"
+						href="{base}/profile"
 						onclick={() => sidebar.setOpenMobile(false)}
 						class="flex items-center gap-2 px-2 py-1.5 group-data-[state=collapsed]:px-1 group-data-[state=collapsed]:py-1 rounded-md hover:bg-sidebar-accent transition-colors group-data-[state=collapsed]:justify-center"
 						title={m.sidebar_view_profile()}
