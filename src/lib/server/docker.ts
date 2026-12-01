@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { pumpWebStreamToWritable } from './stream-pump';
 import { toWebReadableStream } from './node-readable-stream';
 import { buildImagePruneFilters, pruneAllUnused, holderFailureWarning, type ImagePruneResult } from './image-prune-core';
+import { buildContainerPruneFilters } from './container-prune-core';
 import { buildBuildPruneQuery, type BuildCachePruneOptions } from './build-cache-prune-core';
 import { containerImageNamer, containersPerImage } from './image-usage-core';
 import { demuxDockerStream } from './docker-demux-core';
@@ -4997,7 +4998,11 @@ export async function getDiskUsage(envId?: number | null, signal?: AbortSignal) 
 
 // Prune operations
 export async function pruneContainers(envId?: number | null) {
-	return dockerJsonRequest('/containers/prune', { method: 'POST' }, envId);
+	// Stopped containers labelled dockhand.prune=false are kept only when the
+	// protect_labelled_containers setting is turned on (off by default).
+	const keepLabelled = (await getSetting('protect_labelled_containers')) === true;
+	const filters = buildContainerPruneFilters(keepLabelled);
+	return dockerJsonRequest(filters ? `/containers/prune?filters=${filters}` : '/containers/prune', { method: 'POST' }, envId);
 }
 
 function pruneAllUnusedImages(envId?: number | null): Promise<ImagePruneResult> {
