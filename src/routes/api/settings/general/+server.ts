@@ -146,6 +146,8 @@ export interface GeneralSettings {
 	editorIndentGuides: boolean;
 	// Skip Dockhand's scanner images (grype, trivy) during 'prune all unused' (#625)
 	protectScannerImages: boolean;
+	// Keep stopped containers labelled dockhand.prune=false during a container prune
+	protectLabelledContainers: boolean;
 	// Scanner Advanced settings (#1219). Empty = use auto-detection.
 	defaultScannerNetworkMode: string;
 	defaultScannerDns: string[];
@@ -194,6 +196,7 @@ const DEFAULT_SETTINGS: Omit<GeneralSettings, 'scheduleRetentionDays' | 'eventRe
 	animateIcons: true,
 	editorIndentGuides: false,
 	protectScannerImages: true,
+	protectLabelledContainers: false,
 	defaultScannerNetworkMode: '',
 	defaultScannerDns: [],
 	stackLogOperations: DEFAULT_STACK_LOG_OPERATIONS,
@@ -319,6 +322,7 @@ export const GET: RequestHandler = async ({ cookies }) => {
 			animateIcons,
 			editorIndentGuides,
 			protectScannerImages,
+			protectLabelledContainers,
 			defaultScannerNetworkMode,
 			defaultScannerDnsRaw,
 			stackLogOperationsRaw
@@ -379,6 +383,7 @@ export const GET: RequestHandler = async ({ cookies }) => {
 			getSetting('animate_icons'),
 			getSetting('editor_indent_guides'),
 			getSetting('protect_scanner_images'),
+			getSetting('protect_labelled_containers'),
 			getSetting('default_scanner_network_mode'),
 			getSetting('default_scanner_dns'),
 			getSetting('stack_log_operations')
@@ -443,6 +448,7 @@ export const GET: RequestHandler = async ({ cookies }) => {
 			animateIcons: animateIcons ?? DEFAULT_SETTINGS.animateIcons,
 			editorIndentGuides: editorIndentGuides ?? DEFAULT_SETTINGS.editorIndentGuides,
 			protectScannerImages: protectScannerImages ?? DEFAULT_SETTINGS.protectScannerImages,
+			protectLabelledContainers: protectLabelledContainers ?? DEFAULT_SETTINGS.protectLabelledContainers,
 			defaultScannerNetworkMode: defaultScannerNetworkMode ?? DEFAULT_SETTINGS.defaultScannerNetworkMode,
 			defaultScannerDns: parseScannerDnsStorage(defaultScannerDnsRaw),
 			stackLogOperations: parseStackLogOperationsStorage(stackLogOperationsRaw)
@@ -462,7 +468,7 @@ export const GET: RequestHandler = async ({ cookies }) => {
  * @openapi
  * summary: Update global general settings (all fields optional; only supplied keys are written)
  * description: A large flat settings bag - theme/fonts, scanner defaults, cleanup schedules, event/metrics collection, editor options (e.g. editorIndentGuides), and more.
- * body: {animateIcons:boolean, editorIndentGuides:boolean, coloredActionButtons:boolean, lightTheme:string, darkTheme:string, defaultTimezone:string, logBufferSizeKb:integer, externalStackPaths:string, actionIconSize:string, compactPorts:boolean, confirmDestructive:boolean, dateFormat:string, defaultBackupImage:string, defaultComposeTemplate:string, defaultGrypeArgs:string, defaultGrypeImage:string, defaultScannerDns:array<string>, defaultScannerNetworkMode:string, defaultTrivyArgs:string, defaultTrivyImage:string, deployLogReconcileCron:string, deployLogReconcileEnabled:boolean, downloadFormat:string, editorFont:string, editorTheme:string, eventCleanupCron:string, eventCleanupEnabled:boolean, eventCollectionMode:string, eventPollInterval:integer, eventRetentionDays:integer, font:string, fontSize:string, formatLogTimestamps:boolean, gridFontSize:string, highlightUpdates:boolean, honorProxyLabels:boolean, labelFilterMode:string, logMaxLines:integer, metricsCollectionInterval:integer, primaryStackLocation:string, protectScannerImages:boolean, scanRetentionCron:string, scanRetentionEnabled:boolean, scanRetentionGraceDays:integer, scanRetentionKeep:integer, scannerCleanupCron:string, scannerCleanupEnabled:boolean, scheduleCleanupCron:string, scheduleCleanupEnabled:boolean, scheduleRetentionDays:integer, showExposedPorts:boolean, showGitCommitHash:boolean, showImageChangelogLinks:boolean, showStoppedContainers:boolean, showWhatsNew:boolean, terminalFont:string, timeFormat:string, useSelfhstIcons:boolean, stackLogOperations:array<string>}
+ * body: {animateIcons:boolean, editorIndentGuides:boolean, coloredActionButtons:boolean, lightTheme:string, darkTheme:string, defaultTimezone:string, logBufferSizeKb:integer, externalStackPaths:string, actionIconSize:string, compactPorts:boolean, confirmDestructive:boolean, dateFormat:string, defaultBackupImage:string, defaultComposeTemplate:string, defaultGrypeArgs:string, defaultGrypeImage:string, defaultScannerDns:array<string>, defaultScannerNetworkMode:string, defaultTrivyArgs:string, defaultTrivyImage:string, deployLogReconcileCron:string, deployLogReconcileEnabled:boolean, downloadFormat:string, editorFont:string, editorTheme:string, eventCleanupCron:string, eventCleanupEnabled:boolean, eventCollectionMode:string, eventPollInterval:integer, eventRetentionDays:integer, font:string, fontSize:string, formatLogTimestamps:boolean, gridFontSize:string, highlightUpdates:boolean, honorProxyLabels:boolean, labelFilterMode:string, logMaxLines:integer, metricsCollectionInterval:integer, primaryStackLocation:string, protectScannerImages:boolean, protectLabelledContainers:boolean, scanRetentionCron:string, scanRetentionEnabled:boolean, scanRetentionGraceDays:integer, scanRetentionKeep:integer, scannerCleanupCron:string, scannerCleanupEnabled:boolean, scheduleCleanupCron:string, scheduleCleanupEnabled:boolean, scheduleRetentionDays:integer, showExposedPorts:boolean, showGitCommitHash:boolean, showImageChangelogLinks:boolean, showStoppedContainers:boolean, showWhatsNew:boolean, terminalFont:string, timeFormat:string, useSelfhstIcons:boolean, stackLogOperations:array<string>}
  * resp-403: Permission denied (needs settings:edit; the scanner and backup helper keys - images, default scanner args, scanner network mode and DNS - need an administrator)
  * resp-500: Failed to save settings
  */
@@ -480,7 +486,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 			return json({ error: 'Changing scanner or backup helper settings requires administrator access' }, { status: 403 });
 		}
 
-		const { confirmDestructive, showStoppedContainers, highlightUpdates, coloredActionButtons, actionIconSize, timeFormat, dateFormat, downloadFormat, defaultGrypeArgs, defaultTrivyArgs, scheduleRetentionDays, eventRetentionDays, scheduleCleanupCron, eventCleanupCron, scheduleCleanupEnabled, eventCleanupEnabled, scannerCleanupCron, scannerCleanupEnabled, deployLogReconcileCron, deployLogReconcileEnabled, scanRetentionCron, scanRetentionEnabled, scanRetentionKeep, scanRetentionGraceDays, logBufferSizeKb, logMaxLines, defaultTimezone, eventCollectionMode, eventPollInterval, metricsCollectionInterval, lightTheme, darkTheme, font, fontSize, gridFontSize, terminalFont, editorFont, editorTheme, compactPorts, showExposedPorts, showGitCommitHash, formatLogTimestamps, externalStackPaths, primaryStackLocation, defaultGrypeImage, defaultTrivyImage, defaultComposeTemplate, labelFilterMode, defaultBackupImage, honorProxyLabels, showImageChangelogLinks, useSelfhstIcons, animateIcons, editorIndentGuides, protectScannerImages, showWhatsNew, defaultScannerNetworkMode, defaultScannerDns, stackLogOperations } = body;
+		const { confirmDestructive, showStoppedContainers, highlightUpdates, coloredActionButtons, actionIconSize, timeFormat, dateFormat, downloadFormat, defaultGrypeArgs, defaultTrivyArgs, scheduleRetentionDays, eventRetentionDays, scheduleCleanupCron, eventCleanupCron, scheduleCleanupEnabled, eventCleanupEnabled, scannerCleanupCron, scannerCleanupEnabled, deployLogReconcileCron, deployLogReconcileEnabled, scanRetentionCron, scanRetentionEnabled, scanRetentionKeep, scanRetentionGraceDays, logBufferSizeKb, logMaxLines, defaultTimezone, eventCollectionMode, eventPollInterval, metricsCollectionInterval, lightTheme, darkTheme, font, fontSize, gridFontSize, terminalFont, editorFont, editorTheme, compactPorts, showExposedPorts, showGitCommitHash, formatLogTimestamps, externalStackPaths, primaryStackLocation, defaultGrypeImage, defaultTrivyImage, defaultComposeTemplate, labelFilterMode, defaultBackupImage, honorProxyLabels, showImageChangelogLinks, useSelfhstIcons, animateIcons, editorIndentGuides, protectScannerImages, protectLabelledContainers, showWhatsNew, defaultScannerNetworkMode, defaultScannerDns, stackLogOperations } = body;
 
 		if (confirmDestructive !== undefined) {
 			await setSetting('confirm_destructive', confirmDestructive);
@@ -677,6 +683,9 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 		if (protectScannerImages !== undefined && typeof protectScannerImages === 'boolean') {
 			await setSetting('protect_scanner_images', protectScannerImages);
 		}
+		if (protectLabelledContainers !== undefined && typeof protectLabelledContainers === 'boolean') {
+			await setSetting('protect_labelled_containers', protectLabelledContainers);
+		}
 		if (defaultScannerNetworkMode !== undefined && typeof defaultScannerNetworkMode === 'string') {
 			// Free-form network mode (host / bridge / none / custom-network-name / '').
 			// Trim and cap length to avoid pathological values from a corrupted UI.
@@ -754,6 +763,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 			animateIconsVal,
 			editorIndentGuidesVal,
 			protectScannerImagesVal,
+			protectLabelledContainersVal,
 			defaultScannerNetworkModeVal,
 			defaultScannerDnsRawVal,
 			stackLogOperationsRawVal
@@ -814,6 +824,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 			getSetting('animate_icons'),
 			getSetting('editor_indent_guides'),
 			getSetting('protect_scanner_images'),
+			getSetting('protect_labelled_containers'),
 			getSetting('default_scanner_network_mode'),
 			getSetting('default_scanner_dns'),
 			getSetting('stack_log_operations')
@@ -873,6 +884,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 			defaultBackupImage: defaultBackupImageVal ?? DEFAULT_BACKUP_IMAGE,
 			honorProxyLabels: honorProxyLabelsVal ?? DEFAULT_SETTINGS.honorProxyLabels,
 			protectScannerImages: protectScannerImagesVal ?? DEFAULT_SETTINGS.protectScannerImages,
+			protectLabelledContainers: protectLabelledContainersVal ?? DEFAULT_SETTINGS.protectLabelledContainers,
 			showImageChangelogLinks: showImageChangelogLinksVal ?? DEFAULT_SETTINGS.showImageChangelogLinks,
 			useSelfhstIcons: useSelfhstIconsVal ?? DEFAULT_SETTINGS.useSelfhstIcons,
 			showWhatsNew: showWhatsNewVal ?? DEFAULT_SETTINGS.showWhatsNew,

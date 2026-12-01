@@ -71,6 +71,7 @@ export interface AppSettings {
 	useSelfhstIcons: boolean;
 	showWhatsNew: boolean;   // show the "What's New" modal after an upgrade (#1235)
 	protectScannerImages: boolean;
+	protectLabelledContainers: boolean;   // keep dockhand.prune=false containers on prune
 	// Scanner Advanced settings (#1219). Empty values = use auto-detection.
 	defaultScannerNetworkMode: string;   // '' | 'host' | 'bridge' | 'none' | <custom-network>
 	defaultScannerDns: string[];         // ['1.1.1.1', '8.8.8.8']; empty = inherit
@@ -120,6 +121,7 @@ const DEFAULT_SETTINGS: AppSettings = {
 	useSelfhstIcons: false,
 	showWhatsNew: true,
 	protectScannerImages: true,
+	protectLabelledContainers: false,
 	defaultScannerNetworkMode: '',
 	defaultScannerDns: [],
 	stackLogOperations: DEFAULT_STACK_LOG_OPERATIONS,
@@ -219,6 +221,7 @@ function createSettingsStore() {
 					useSelfhstIcons: settings.useSelfhstIcons ?? DEFAULT_SETTINGS.useSelfhstIcons,
 					showWhatsNew: settings.showWhatsNew ?? DEFAULT_SETTINGS.showWhatsNew,
 					protectScannerImages: settings.protectScannerImages ?? DEFAULT_SETTINGS.protectScannerImages,
+					protectLabelledContainers: settings.protectLabelledContainers ?? DEFAULT_SETTINGS.protectLabelledContainers,
 					defaultScannerNetworkMode: settings.defaultScannerNetworkMode ?? DEFAULT_SETTINGS.defaultScannerNetworkMode,
 					defaultScannerDns: Array.isArray(settings.defaultScannerDns) ? settings.defaultScannerDns : DEFAULT_SETTINGS.defaultScannerDns,
 					stackLogOperations: sanitizeStackLogOperations(settings.stackLogOperations)
@@ -286,6 +289,7 @@ function createSettingsStore() {
 					useSelfhstIcons: updatedSettings.useSelfhstIcons ?? DEFAULT_SETTINGS.useSelfhstIcons,
 					showWhatsNew: updatedSettings.showWhatsNew ?? DEFAULT_SETTINGS.showWhatsNew,
 					protectScannerImages: updatedSettings.protectScannerImages ?? DEFAULT_SETTINGS.protectScannerImages,
+					protectLabelledContainers: updatedSettings.protectLabelledContainers ?? DEFAULT_SETTINGS.protectLabelledContainers,
 					defaultScannerNetworkMode: updatedSettings.defaultScannerNetworkMode ?? DEFAULT_SETTINGS.defaultScannerNetworkMode,
 					defaultScannerDns: Array.isArray(updatedSettings.defaultScannerDns) ? updatedSettings.defaultScannerDns : DEFAULT_SETTINGS.defaultScannerDns,
 					stackLogOperations: sanitizeStackLogOperations(updatedSettings.stackLogOperations)
@@ -627,6 +631,13 @@ function createSettingsStore() {
 			update((current) => {
 				const newSettings = { ...current, protectScannerImages: value };
 				saveSettings({ protectScannerImages: value });
+				return newSettings;
+			});
+		},
+		setProtectLabelledContainers: (value: boolean) => {
+			update((current) => {
+				const newSettings = { ...current, protectLabelledContainers: value };
+				saveSettings({ protectLabelledContainers: value });
 				return newSettings;
 			});
 		},
