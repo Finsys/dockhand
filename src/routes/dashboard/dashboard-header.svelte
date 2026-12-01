@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import {
 		ShieldCheck,
 		Activity,
@@ -75,7 +76,7 @@
 
 	function openSettings(e: MouseEvent) {
 		e.stopPropagation();
-		goto(`/settings?tab=environments&edit=${environmentId}`);
+		goto(`${base}/settings?tab=environments&edit=${environmentId}`);
 	}
 
 	function stopPointerPropagation(e: PointerEvent) {

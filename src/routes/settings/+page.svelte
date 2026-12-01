@@ -3,6 +3,7 @@
 </svelte:head>
 
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
 	import * as Tabs from '$lib/components/ui/tabs';
@@ -43,7 +44,7 @@
 	let newEnv = $derived($page.url.searchParams.get('new') === 'true');
 
 	function handleTabChange(tab: string) {
-		goto(`/settings?tab=${tab}`, { replaceState: true, noScroll: true });
+		goto(`${base}/settings?tab=${tab}`, { replaceState: true, noScroll: true });
 	}
 </script>
 

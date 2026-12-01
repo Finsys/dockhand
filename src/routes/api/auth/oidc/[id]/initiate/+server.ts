@@ -1,4 +1,5 @@
 import { json, redirect } from '@sveltejs/kit';
+import { base } from '$app/paths';
 import type { RequestHandler } from '@sveltejs/kit';
 import { buildOidcAuthorizationUrl, isAuthEnabled, setLoginStateCookie } from '$lib/server/auth';
 import { getOidcConfig } from '$lib/server/db';
@@ -12,7 +13,7 @@ import { safeRedirectOrRoot } from '$lib/utils/safe-redirect';
  * failure. `local=1` keeps the form up instead of bouncing straight out again.
  */
 function backToLogin(message: string) {
-	return redirect(302, `/login?local=1&error=${encodeURIComponent(message)}`);
+	return redirect(302, `${base}/login?local=1&error=${encodeURIComponent(message)}`);
 }
 
 // GET /api/auth/oidc/[id]/initiate - Start OIDC authentication flow

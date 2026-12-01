@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import * as Card from '$lib/components/ui/card';
 	import * as Select from '$lib/components/ui/select';
 	import { Label } from '$lib/components/ui/label';
@@ -747,7 +748,7 @@ services:
 										{m.settings_general_language_label()}
 									</div>
 									<p class="text-xs text-muted-foreground">
-										{m.settings_general_language_in_profile()} <a href="/profile" class="text-primary hover:underline font-medium">{m.settings_general_theme_defaults_link()}</a>.
+										{m.settings_general_language_in_profile()} <a href="{base}/profile" class="text-primary hover:underline font-medium">{m.settings_general_theme_defaults_link()}</a>.
 									</p>
 								</div>
 							{/if}
@@ -764,7 +765,7 @@ services:
 								<div class="text-xs text-amber-700 dark:text-amber-300 flex items-start gap-2 mt-2 p-2.5 bg-amber-500/10 border border-amber-500/40 rounded-md">
 									<Info class="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
 									<div>
-										<p>{m.settings_general_theme_defaults_before()} <strong>{m.settings_general_theme_defaults_strong()}</strong> {m.settings_general_theme_defaults_middle()} <em>{m.settings_general_theme_defaults_you()}</em> {m.settings_general_theme_defaults_after()} <a href="/profile" class="text-primary hover:underline font-medium">{m.settings_general_theme_defaults_link()}</a>.</p>
+										<p>{m.settings_general_theme_defaults_before()} <strong>{m.settings_general_theme_defaults_strong()}</strong> {m.settings_general_theme_defaults_middle()} <em>{m.settings_general_theme_defaults_you()}</em> {m.settings_general_theme_defaults_after()} <a href="{base}/profile" class="text-primary hover:underline font-medium">{m.settings_general_theme_defaults_link()}</a>.</p>
 									</div>
 								</div>
 							{/if}

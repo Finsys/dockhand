@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { fade } from 'svelte/transition';
@@ -431,7 +432,7 @@
 				handledEditId = editEnvId;
 				openEditEnvModal(env);
 				// Clear the edit param from URL to avoid re-opening on navigation
-				goto('/settings?tab=environments', { replaceState: true, noScroll: true });
+				goto(`${base}/settings?tab=environments`, { replaceState: true, noScroll: true });
 			}
 		}
 	});
@@ -442,7 +443,7 @@
 			handledNewEnv = true;
 			openAddEnvModal();
 			// Clear the new param from URL to avoid re-opening on navigation
-			goto('/settings?tab=environments', { replaceState: true, noScroll: true });
+			goto(`${base}/settings?tab=environments`, { replaceState: true, noScroll: true });
 		}
 	});
 

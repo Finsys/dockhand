@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import HeaderEnvPicker from '$lib/components/HeaderEnvPicker.svelte';
 	import { initialEnvPick } from '$lib/utils/env-pick-core';
 	import { onMount, onDestroy } from 'svelte';
@@ -405,7 +406,7 @@
 	}
 
 	function getWebhookUrl(stackId: number): string {
-		return `${window.location.origin}/api/git/stacks/${stackId}/webhook`;
+		return `${window.location.origin}${base}/api/git/stacks/${stackId}/webhook`;
 	}
 
 	async function copyWebhookField(text: string, type: 'url' | 'secret') {

@@ -81,7 +81,8 @@ describe('a non-handshake upgrade request is served, not dropped', () => {
 		// comments around it change.
 		const body = SRC.slice(upgrade, SRC.indexOf("wss.on('connection'", upgrade));
 		// The two paths that take a handshake, and the ws library adopting the socket.
-		expect(body).toContain("url.pathname === '/api/hawser/connect'");
+		expect(body).toContain('url.pathname === HAWSER_PATH');
+		expect(SRC).toContain("const HAWSER_PATH = `${(process.env.BASE_PATH || '').replace(/\\/+$/, '')}/api/hawser/connect`;");
 		expect(body).toContain('/exec');
 		expect(body).toContain('wss.handleUpgrade');
 	});

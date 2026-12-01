@@ -9,6 +9,7 @@
 </script>
 
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { onMount, onDestroy } from 'svelte';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
@@ -361,7 +362,7 @@
 	function exportVulnerabilities(format: 'json' | 'csv' | 'sarif') {
 		const params = vulnFilterParams();
 		params.set('format', format);
-		window.location.href = `/api/vulnerabilities/export?${params.toString()}`;
+		window.location.href = `${base}/api/vulnerabilities/export?${params.toString()}`;
 	}
 
 	const vulnSeverityOptions = [
@@ -376,7 +377,7 @@
 	// Tab state (persisted in the URL: /images?tab=vulnerabilities)
 	let activeTab = $derived($page.url.searchParams.get('tab') || 'images');
 	function handleTabChange(tab: string) {
-		goto(`/images?tab=${tab}`, { replaceState: true, noScroll: true });
+		goto(`${base}/images?tab=${tab}`, { replaceState: true, noScroll: true });
 	}
 
 	// Vulnerabilities header count: on the vuln tab with rows visible → "X-Y of N";
@@ -1670,7 +1671,7 @@
 							{:else if column.id === 'used'}
 								{#if tagInfo.containers > 0}
 									<a
-										href="/containers?search={encodeURIComponent(tagInfo.fullRef)}"
+										href="{base}/containers?search={encodeURIComponent(tagInfo.fullRef)}"
 										class="text-muted-foreground hover:text-foreground hover:underline"
 										title={m.images_list_view_containers_using()}
 									>

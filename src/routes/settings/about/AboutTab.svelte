@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	// Trigger rebuild for debug logging changes
 	import * as Card from '$lib/components/ui/card';
 	import { releasedEntries } from '$lib/utils/changelog-filter';
@@ -482,7 +483,7 @@
 					<!-- svelte-ignore a11y_no_static_element_interactions -->
 					<div class="animate-speedy {isJumping ? (clickCount >= 10 ? 'crazy-jumping' : `jumping-${jumpLevel}`) : ''} {hasClicked && !isJumping ? 'clicked' : ''}" onclick={handleLogoClick}>
 						<img
-							src="/logo.svg"
+							src="{base}/logo.svg"
 							alt={m.sidebar_logo_alt()}
 							class="h-36 w-auto object-contain"
 							style="filter: drop-shadow(0 2px 3px rgba(0,0,0,0.22));"
