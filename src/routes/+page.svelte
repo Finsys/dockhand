@@ -3,6 +3,7 @@
 </svelte:head>
 
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { onMount, onDestroy } from 'svelte';
 	import { browser } from '$app/environment';
 	import { RefreshCw, LayoutGrid, Loader2, Server, Tags, Square, RectangleVertical, Rows3, LayoutTemplate, Maximize2, Plus, Lock, LockOpen, List, Plug, Route, UndoDot } from 'lucide-svelte';
@@ -653,7 +654,7 @@
 		const tile = getTileById(envId);
 		if (tile?.stats) {
 			currentEnvironment.set({ id: envId, name: tile.stats.name });
-			goto(`/${envClickPage}`);
+			goto(`${base}/${envClickPage}`);
 		}
 	}
 
@@ -662,7 +663,7 @@
 		const tile = getTileById(envId);
 		if (tile?.stats) {
 			currentEnvironment.set({ id: envId, name: tile.stats.name });
-			goto(`/activity?env=${envId}`);
+			goto(`${base}/activity?env=${envId}`);
 		}
 	}
 
@@ -672,7 +673,7 @@
 		const route = diskSegmentPath(key);
 		if (tile?.stats && route) {
 			currentEnvironment.set({ id: envId, name: tile.stats.name });
-			goto(route);
+			goto(`${base}${route}`);
 		}
 	}
 
@@ -1078,7 +1079,7 @@
 
 			<!-- Add environment button -->
 			<button
-				onclick={() => goto('/settings?tab=environments&new=true')}
+				onclick={() => goto(`${base}/settings?tab=environments&new=true`)}
 				class="p-1.5 rounded hover:bg-muted transition-colors"
 				title={m.dashboard_add_environment()}
 			>
@@ -1164,7 +1165,7 @@
 			</div>
 			<p class="text-lg font-medium text-foreground/70">{m.dashboard_no_environments_title()}</p>
 			<p class="text-sm text-muted-foreground mb-4">{m.dashboard_no_environments_description()}</p>
-			<Button variant="outline" size="sm" onclick={() => goto('/settings?tab=environments')}>
+			<Button variant="outline" size="sm" onclick={() => goto(`${base}/settings?tab=environments`)}>
 				{m.dashboard_go_to_settings()}
 			</Button>
 		</div>

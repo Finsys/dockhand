@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { onMount, onDestroy } from 'svelte';
 	import { Button } from '$lib/components/ui/button';
 	import { Badge } from '$lib/components/ui/badge';
@@ -384,7 +385,7 @@
 	}
 
 	function getWebhookUrl(stackId: number): string {
-		return `${window.location.origin}/api/git/stacks/${stackId}/webhook`;
+		return `${window.location.origin}${base}/api/git/stacks/${stackId}/webhook`;
 	}
 
 	async function copyWebhookField(text: string, type: 'url' | 'secret') {

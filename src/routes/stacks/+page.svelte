@@ -3,6 +3,7 @@
 </svelte:head>
 
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { matchesStackFilter } from '$lib/utils/grid-filters';
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { goto, afterNavigate } from '$app/navigation';
@@ -89,7 +90,7 @@
 	let copiedWebhookStackId = $state<number | null>(null);
 
 	function copyWebhookUrl(stackId: number) {
-		const url = `${window.location.origin}/api/git/stacks/${stackId}/webhook`;
+		const url = `${window.location.origin}${base}/api/git/stacks/${stackId}/webhook`;
 		copyToClipboard(url).then((ok) => {
 			if (!ok) return;
 			copiedWebhookStackId = stackId;
@@ -1428,7 +1429,7 @@
 			.filter((id): id is string => !!id)
 			.join(',') || stack.containers?.filter(Boolean).join(',');
 		if (containerIds) {
-			const url = appendEnvParam(`/logs?containers=${containerIds}&stack=${encodeURIComponent(stack.name)}`, envId);
+			const url = appendEnvParam(`${base}/logs?containers=${containerIds}&stack=${encodeURIComponent(stack.name)}`, envId);
 			goto(url);
 		}
 	}
@@ -2289,7 +2290,7 @@
 				{:else if column.id === 'webhook'}
 					{#if source.sourceType === 'git' && source.gitStack?.webhookEnabled}
 						{@const stackId = source.gitStack.id}
-						{@const webhookUrl = `${window.location.origin}/api/git/stacks/${stackId}/webhook`}
+						{@const webhookUrl = `${window.location.origin}${base}/api/git/stacks/${stackId}/webhook`}
 						<Tooltip.Root>
 							<Tooltip.Trigger class="w-full text-left">
 								<button
@@ -3032,7 +3033,7 @@
 											<button
 												type="button"
 												title={m.stacks_list_open_logs_full_view()}
-												onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`/logs?container=${container.id}`, envId)); }}
+												onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`${base}/logs?container=${container.id}`, envId)); }}
 												class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 											>
 												<FileOutput class="w-3.5 h-3.5 text-muted-foreground hover:text-foreground" />
@@ -3041,7 +3042,7 @@
 												<button
 													type="button"
 													title={m.stacks_list_open_terminal()}
-													onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`/terminal?container=${container.id}`, envId)); }}
+													onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`${base}/terminal?container=${container.id}`, envId)); }}
 													class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 												>
 													<Terminal class="w-3.5 h-3.5 text-muted-foreground hover:text-foreground" />

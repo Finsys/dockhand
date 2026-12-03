@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import '../app.css';
 	import { onMount } from 'svelte';
 	import { browser } from '$app/environment';
@@ -31,10 +32,10 @@
 	import { m } from '$lib/paraglide/messages.js';
 
 	// Check if current route is login page (no sidebar needed)
-	const isLoginPage = $derived($page.url.pathname === '/login');
+	const isLoginPage = $derived($page.url.pathname === `${base}/login`);
 	// Same for the OpenAPI docs viewer (Scalar) — it brings its own
 	// full-page chrome. Matches with or without a trailing slash.
-	const isDocsPage = $derived($page.url.pathname.replace(/\/$/, '') === '/api/docs/ui');
+	const isDocsPage = $derived($page.url.pathname.replace(/\/$/, '') === `${base}/api/docs/ui`);
 	const noSidebar = $derived(isLoginPage || isDocsPage);
 
 	let { children, data } = $props();
@@ -152,15 +153,15 @@
 					isSessionExpiryCandidate(response.status, path) &&
 					get(authStore).authEnabled &&
 					!checkingExpiry &&
-					window.location.pathname !== '/login'
+					window.location.pathname !== `${base}/login`
 				) {
 					checkingExpiry = true;
 					try {
 						await authStore.check(); // confirm with the server whether the session is actually gone
 						const auth = get(authStore);
-						if (auth.authEnabled && !auth.authenticated && window.location.pathname !== '/login') {
+						if (auth.authEnabled && !auth.authenticated && window.location.pathname !== `${base}/login`) {
 							toast.error(m.layout_session_expired());
-							goto('/login');
+							goto(`${base}/login`);
 						}
 					} finally {
 						checkingExpiry = false;
@@ -237,7 +238,7 @@
 </script>
 
 <svelte:head>
-	<link rel="icon" href="/logo_light.webp" />
+	<link rel="icon" href="{base}/logo_light.webp" />
 	<title>{m.layout_page_title()}</title>
 </svelte:head>
 
@@ -274,7 +275,7 @@
 					</button>
 					{#if $expiryMessage}
 						<a
-							href="/settings?tab=license"
+							href="{base}/settings?tab=license"
 							class="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors
 								{!$licenseStore.isEnterprise || $daysUntilExpiry <= 7
 									? 'bg-red-100 text-red-800 hover:bg-red-200 dark:bg-red-900/30 dark:text-red-400 dark:hover:bg-red-900/50'

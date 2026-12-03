@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { toast } from 'svelte-sonner';
 	import { Button } from '$lib/components/ui/button';
 	import * as Dialog from '$lib/components/ui/dialog';
@@ -313,7 +314,7 @@
 				{#if credentials.length === 0 && !isEditing}
 					{@const [addCredentialsBefore, addCredentialsAfter] = splitAtName(m.settings_git_add_credentials_hint)}
 					<p class="text-xs text-muted-foreground">
-						{addCredentialsBefore}<a href="/settings?tab=git&subtab=credentials" class="text-primary hover:underline">{m.settings_git_add_credentials_link()}</a>{addCredentialsAfter}
+						{addCredentialsBefore}<a href="{base}/settings?tab=git&subtab=credentials" class="text-primary hover:underline">{m.settings_git_add_credentials_link()}</a>{addCredentialsAfter}
 					</p>
 				{/if}
 				{#if sshPasswordMismatch}

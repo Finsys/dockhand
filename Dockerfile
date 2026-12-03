@@ -90,7 +90,9 @@ COPY . .
 # The message catalogue puts the build close to Node's default heap: it needs over 3 GB
 # at 2168 keys across 6 locales and grows with every locale. Without a limit the build
 # dies as an exit-134 OOM with no useful message, so state the ceiling here.
-RUN NODE_OPTIONS=--max-old-space-size=6144 npm run build
+RUN BASE_PATH=/__dockhand_base__ NODE_OPTIONS=--max-old-space-size=6144 npm run build \
+    && mv build build-base \
+    && node scripts/rebase-build.mjs build-base build ""
 
 # Production dependencies only
 # Preserve better-sqlite3 native addon (no prebuilds exist for Node 24 ABI 137)
@@ -147,6 +149,7 @@ RUN addgroup -g 1001 dockhand \
 COPY --from=app-builder --chown=dockhand:dockhand /app/node_modules ./node_modules
 COPY --from=app-builder --chown=dockhand:dockhand /app/package.json ./
 COPY --from=app-builder --chown=dockhand:dockhand /app/build ./build
+COPY --from=app-builder --chown=dockhand:dockhand /app/build-base ./build-base
 COPY --from=app-builder --chown=dockhand:dockhand /app/server.js ./
 
 # Copy Go collector binary
@@ -165,6 +168,7 @@ RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
 # Copy emergency scripts
 COPY --chown=dockhand:dockhand scripts/emergency/ ./scripts/
+COPY --chown=dockhand:dockhand scripts/rebase-build.mjs ./scripts/rebase-build.mjs
 RUN chmod +x ./scripts/*.sh ./scripts/**/*.sh 2>/dev/null || true
 
 # Create data directories
@@ -184,9 +188,9 @@ EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD if [ "$(echo "${HTTPS_MODE:-off}" | tr '[:upper:]' '[:lower:]')" = "on" ]; then \
-            curl -fsk https://localhost:${PORT:-3000}/ || exit 1; \
+            curl -fsk https://localhost:${PORT:-3000}${BASE_PATH%/}/ || exit 1; \
         else \
-            curl -fs http://localhost:${PORT:-3000}/ || exit 1; \
+            curl -fs http://localhost:${PORT:-3000}${BASE_PATH%/}/ || exit 1; \
         fi
 
 ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
