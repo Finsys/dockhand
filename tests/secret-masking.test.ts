@@ -8,7 +8,7 @@
  */
 
 import { describe, test, expect } from 'bun:test';
-import { parseEnvInterpolation } from '../src/lib/server/env-interpolation';
+import { parseEnvInterpolation, secretKeysToMask } from '../src/lib/server/env-interpolation';
 
 /**
  * Mirrors the masking logic from containers/[id]/inspect/+server.ts
@@ -335,5 +335,194 @@ describe('maskEnvVars with interpolation-aware keys', () => {
 			keys
 		);
 		expect(result).toEqual(['PORT=3000', 'SECRET_KEY=***']);
+	});
+});
+
+// ─── parseEnvInterpolation: map form ───────────────────────────────
+
+describe('parseEnvInterpolation: map form', () => {
+	test('extracts simple map interpolation', () => {
+		const compose = `services:
+  app:
+    environment:
+      MYSQL_PASSWORD: \${db_secret}
+`;
+		expect(parseEnvInterpolation(compose)).toEqual([['MYSQL_PASSWORD', 'db_secret']]);
+	});
+
+	test('extracts quoted values and quoted keys', () => {
+		const compose = `services:
+  app:
+    environment:
+      API_TOKEN: "\${api_token}"
+      'APP_KEY': '\${app_key}'
+`;
+		expect(parseEnvInterpolation(compose)).toEqual([
+			['API_TOKEN', 'api_token'],
+			['APP_KEY', 'app_key']
+		]);
+	});
+
+	test('extracts every default/alternate/error variant', () => {
+		const compose = `services:
+  app:
+    environment:
+      A: \${a_ref:-fallback}
+      B: \${b_ref-fallback}
+      C: \${c_ref:?required}
+      D: \${d_ref?required}
+      E: \${e_ref:+alt}
+      F: \${f_ref+alt}
+`;
+		expect(parseEnvInterpolation(compose)).toEqual([
+			['A', 'a_ref'],
+			['B', 'b_ref'],
+			['C', 'c_ref'],
+			['D', 'd_ref'],
+			['E', 'e_ref'],
+			['F', 'f_ref']
+		]);
+	});
+
+	test('extracts multiple vars from one value', () => {
+		const compose = `services:
+  app:
+    environment:
+      DB_URL: postgres://\${db_user}:\${db_pass}@host/db
+`;
+		expect(parseEnvInterpolation(compose)).toEqual([
+			['DB_URL', 'db_user'],
+			['DB_URL', 'db_pass']
+		]);
+	});
+
+	test('skips same-name interpolation', () => {
+		const compose = `services:
+  app:
+    environment:
+      DB_PASS: \${DB_PASS}
+`;
+		expect(parseEnvInterpolation(compose)).toEqual([]);
+	});
+
+	test('ignores non-environment keys next to a map environment', () => {
+		const compose = `services:
+  app:
+    image: \${IMAGE_NAME}
+    command: echo \${GREETING}
+    labels:
+      app.version: \${APP_VERSION}
+    environment:
+      REAL_VAR: \${secret_ref}
+`;
+		expect(parseEnvInterpolation(compose)).toEqual([['REAL_VAR', 'secret_ref']]);
+	});
+
+	test('ignores non-string values', () => {
+		const compose = `services:
+  app:
+    environment:
+      PORT: 3000
+      DEBUG: true
+      PASSTHROUGH:
+      TOKEN: \${token_ref}
+`;
+		expect(parseEnvInterpolation(compose)).toEqual([['TOKEN', 'token_ref']]);
+	});
+
+	test('handles list and map services in the same file', () => {
+		const compose = `services:
+  web:
+    environment:
+      - WEB_SECRET=\${shared_secret}
+  worker:
+    environment:
+      WORKER_TOKEN: \${api_token}
+`;
+		expect(parseEnvInterpolation(compose)).toEqual([
+			['WEB_SECRET', 'shared_secret'],
+			['WORKER_TOKEN', 'api_token']
+		]);
+	});
+
+	test('handles an inline map', () => {
+		const compose = `services:
+  app:
+    environment: { API_TOKEN: "\${api_token}", PORT: "3000" }
+`;
+		expect(parseEnvInterpolation(compose)).toEqual([['API_TOKEN', 'api_token']]);
+	});
+
+	test('resolves anchors and merge keys', () => {
+		const compose = `x-common-env: &common-env
+  SHARED_TOKEN: \${shared_token}
+
+services:
+  app:
+    environment:
+      <<: *common-env
+      APP_KEY: \${app_key}
+  worker:
+    environment: *common-env
+`;
+		expect(parseEnvInterpolation(compose)).toEqual([
+			['SHARED_TOKEN', 'shared_token'],
+			['APP_KEY', 'app_key']
+		]);
+	});
+
+	test('still extracts list entries when the YAML does not parse', () => {
+		const compose = `services:
+  app:
+    environment:
+      - MYSQL_PASSWORD=\${db_secret}
+    broken: [unclosed
+`;
+		expect(parseEnvInterpolation(compose)).toEqual([['MYSQL_PASSWORD', 'db_secret']]);
+	});
+});
+
+// ─── secretKeysToMask ──────────────────────────────────────────────
+
+describe('secretKeysToMask', () => {
+	test('masks a provider key renamed through a map environment', () => {
+		const compose = `services:
+  app:
+    environment:
+      APP_ACCESS_KEY: \${PROVIDER_ACCESS_KEY}
+      APP_REGION: \${region}
+`;
+		const keys = secretKeysToMask(['PROVIDER_ACCESS_KEY'], [compose]);
+		expect(keys.has('PROVIDER_ACCESS_KEY')).toBe(true);
+		expect(keys.has('APP_ACCESS_KEY')).toBe(true);
+		expect(keys.has('APP_REGION')).toBe(false);
+	});
+
+	test('reads every given compose file (main and override)', () => {
+		const main = `services:
+  app:
+    image: nginx:alpine
+`;
+		const override = `services:
+  app:
+    environment:
+      APP_TOKEN: \${api_token}
+`;
+		const keys = secretKeysToMask(['api_token'], [main, override]);
+		expect(keys.has('APP_TOKEN')).toBe(true);
+	});
+
+	test('skips missing compose contents', () => {
+		const keys = secretKeysToMask(['DB_PASS'], [null, undefined, '']);
+		expect([...keys]).toEqual(['DB_PASS']);
+	});
+
+	test('returns an empty set when the stack has no secrets', () => {
+		const compose = `services:
+  app:
+    environment:
+      APP_TOKEN: \${api_token}
+`;
+		expect(secretKeysToMask([], [compose]).size).toBe(0);
 	});
 });
