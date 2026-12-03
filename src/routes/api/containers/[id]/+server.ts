@@ -4,8 +4,8 @@ import {
 	removeContainer,
 	getContainerLogs
 } from '$lib/server/docker';
-import { deleteAutoUpdateSchedule, getAutoUpdateSetting, getSecretKeysToMask, removePendingContainerUpdate } from '$lib/server/db';
-import { getStackComposeFile } from '$lib/server/stacks';
+import { deleteAutoUpdateSchedule, getAutoUpdateSetting, removePendingContainerUpdate } from '$lib/server/db';
+import { maskStackSecretEnv } from '$lib/server/container-secret-mask';
 import { authorize } from '$lib/server/authorize';
 import { auditContainer } from '$lib/server/audit';
 import { unregisterSchedule, forgetScheduledContainerAction } from '$lib/server/scheduler';
@@ -50,23 +50,7 @@ export const GET: RequestHandler = async ({ params, url, cookies }) => {
 		const details = await inspectContainer(params.id, envIdNum);
 
 		// Mask secret env vars for containers belonging to a Compose stack.
-		// Uses compose file parsing to detect interpolation (e.g., MYSQL_PASSWORD=${db_secret}).
-		const stackName = details.Config?.Labels?.['com.docker.compose.project'];
-		if (stackName && Array.isArray(details.Config?.Env)) {
-			const composeResult = await getStackComposeFile(stackName, envIdNum).catch(() => null);
-			const secretKeys = await getSecretKeysToMask(stackName, envIdNum, composeResult?.content);
-			if (secretKeys.size > 0) {
-				details.Config.Env = details.Config.Env.map((entry: string) => {
-					const eqIdx = entry.indexOf('=');
-					if (eqIdx === -1) return entry;
-					const key = entry.substring(0, eqIdx);
-					if (secretKeys.has(key)) {
-						return `${key}=***`;
-					}
-					return entry;
-				});
-			}
-		}
+		await maskStackSecretEnv(details.Config, envIdNum);
 
 		maskOwnContainerEnv(details, getOwnContainerId(), !auth.authEnabled || auth.isAdmin);
 

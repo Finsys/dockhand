@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, rmSync, readdirSync, cpSync, statSync, lstatSync
 import { attachResolvedSecrets } from './resolved-secrets.js';
 import { join, resolve, relative, dirname, basename, isAbsolute, normalize as pathNormalize, sep as pathSep } from 'node:path';
 import { judgeSymlink } from './stack-symlinks';
+import { findComposeOverrideFile } from './compose-override';
 import { isForbiddenStackPath, holdsForbiddenStackPath, isProtectedPath } from './fs-guard';
 import { stripReservedEnvKeys } from './env-key-guard';
 import { spawn as nodeSpawn } from 'node:child_process';
@@ -1198,26 +1199,6 @@ interface ComposeCommandOptions {
 	/** Direct env staging: stack-dir-relative bind sources to leave as they are on the host
 	 *  (an in-place restore has just written them there from the snapshot). */
 	keepOnHost?: string[];
-}
-
-/**
- * Find a Docker Compose override file alongside the main compose file.
- * Docker Compose auto-discovers these when no -f flag is used, but when -f is required
- * we need to explicitly include the override file.
- */
-function findComposeOverrideFile(stackDir: string, composeFileName: string): string | null {
-	const overrideMap: Record<string, string[]> = {
-		'compose.yaml': ['compose.override.yaml', 'compose.override.yml'],
-		'compose.yml': ['compose.override.yaml', 'compose.override.yml'],
-		'docker-compose.yaml': ['docker-compose.override.yaml', 'docker-compose.override.yml'],
-		'docker-compose.yml': ['docker-compose.override.yaml', 'docker-compose.override.yml'],
-	};
-	const candidates = overrideMap[composeFileName] || [];
-	for (const name of candidates) {
-		const fullPath = join(stackDir, name);
-		if (existsSync(fullPath)) return fullPath;
-	}
-	return null;
 }
 
 /**
