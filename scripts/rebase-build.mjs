@@ -21,6 +21,12 @@ export function rebase(src, dst, rawBase) {
 
 	rmSync(dst, { recursive: true, force: true });
 	cpSync(src, dst, { recursive: true });
+	for (const dir of readdirSync(dst)) {
+		const from = join(dst, dir, PLACEHOLDER);
+		if (!existsSync(from)) continue;
+		cpSync(from, join(dst, dir, base), { recursive: true });
+		rmSync(from, { recursive: true });
+	}
 	for (const entry of readdirSync(dst, { recursive: true, withFileTypes: true })) {
 		if (!entry.isFile() || /\.(gz|br)$/.test(entry.name)) continue;
 		const file = join(entry.parentPath, entry.name);

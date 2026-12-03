@@ -54,7 +54,7 @@ services:
 - The reverse proxy must pass the prefix through **unchanged** (do not strip it), and forward WebSocket upgrades for the terminal and Hawser:
 
 ```nginx
-location /dockhand/ {
+location ^~ /dockhand/ {
     proxy_pass http://dockhand:3000;          # no trailing slash: keeps /dockhand in the path
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;

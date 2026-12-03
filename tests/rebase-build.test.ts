@@ -57,6 +57,17 @@ describe('rebase', () => {
 		expect(readFileSync(join(dst, 'client', 'app.js'), 'utf8')).toBe('const base = ""; load("/_app/x.js");');
 	});
 
+	it('moves the placeholder static folder to the base path', () => {
+		mkdirSync(join(src, 'client', PLACEHOLDER, '_app'), { recursive: true });
+		writeFileSync(join(src, 'client', PLACEHOLDER, '_app', 'x.js'), 'x');
+		rebase(src, dst, '/a/b');
+		expect(readFileSync(join(dst, 'client', 'a', 'b', '_app', 'x.js'), 'utf8')).toBe('x');
+		expect(existsSync(join(dst, 'client', PLACEHOLDER))).toBe(false);
+		rebase(src, dst, '');
+		expect(readFileSync(join(dst, 'client', '_app', 'x.js'), 'utf8')).toBe('x');
+		expect(existsSync(join(dst, 'client', PLACEHOLDER))).toBe(false);
+	});
+
 	it('leaves the template untouched', () => {
 		rebase(src, dst, '/dockhand');
 		expect(readFileSync(join(src, 'client', 'app.js'), 'utf8')).toBe(js);
