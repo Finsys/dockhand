@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { Label } from '$lib/components/ui/label';
 	import { TogglePill } from '$lib/components/ui/toggle-pill';
 	import CronEditor from '$lib/components/cron-editor.svelte';
@@ -61,7 +62,7 @@
 				{#if systemContainer === 'dockhand'}
 					<p class="font-medium text-blue-600 dark:text-blue-400">{m.containers_autoupdate_scheduled_unavailable()}</p>
 					<p class="text-muted-foreground">
-						{m.containers_autoupdate_dockhand_hint_before()} <a href="/settings?tab=about" class="text-primary hover:underline">{m.containers_autoupdate_dockhand_hint_link()}</a>{m.containers_autoupdate_dockhand_hint_after()}
+						{m.containers_autoupdate_dockhand_hint_before()} <a href="{base}/settings?tab=about" class="text-primary hover:underline">{m.containers_autoupdate_dockhand_hint_link()}</a>{m.containers_autoupdate_dockhand_hint_after()}
 					</p>
 				{:else}
 					<p class="font-medium text-blue-600 dark:text-blue-400">{m.containers_autoupdate_unavailable()}</p>

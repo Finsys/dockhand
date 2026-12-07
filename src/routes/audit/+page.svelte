@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { onMount, onDestroy, untrack } from 'svelte';
 	import * as Select from '$lib/components/ui/select';
 	import { Button } from '$lib/components/ui/button';
@@ -446,7 +447,7 @@
 		if (filterToDate) params.set('toDate', dayBoundaryToUtcISO(filterToDate, filterTimezone, true));
 		params.set('format', format);
 
-		window.location.href = `/api/audit/export?${params.toString()}`;
+		window.location.href = `${base}/api/audit/export?${params.toString()}`;
 	}
 
 	function formatTimestamp(ts: string): string {
@@ -857,7 +858,7 @@
 			<p class="text-muted-foreground max-w-md mb-6">
 				{m.audit_enterprise_description()}
 			</p>
-			<Button variant="outline" href="/settings?tab=license">
+			<Button variant="outline" href="{base}/settings?tab=license">
 				<Key class="w-4 h-4" />
 				{m.audit_activate_license()}
 			</Button>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { goto } from '$app/navigation';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
@@ -259,7 +260,7 @@
 				formEmail = profile?.email || '';
 				formDisplayName = profile?.displayName || '';
 			} else if (response.status === 401) {
-				goto('/login');
+				goto(`${base}/login`);
 			} else {
 				const data = await response.json();
 				error = data.error || m.profile_error_load_failed();
@@ -421,11 +422,11 @@
 	$effect(() => {
 		if (!$authStore.loading) {
 			if (!$authStore.authEnabled) {
-				goto('/');
+				goto(`${base}/`);
 				return;
 			}
 			if (!$authStore.authenticated) {
-				goto('/login');
+				goto(`${base}/login`);
 				return;
 			}
 			if (!profileFetched) {

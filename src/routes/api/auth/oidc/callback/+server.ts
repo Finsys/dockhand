@@ -1,4 +1,5 @@
 import { json, redirect } from '@sveltejs/kit';
+import { base } from '$app/paths';
 import type { RequestHandler } from '@sveltejs/kit';
 import { handleOidcCallback, createUserSession, isAuthEnabled, cookieNameFor } from '$lib/server/auth';
 import { auditAuth } from '$lib/server/audit';
@@ -24,7 +25,7 @@ export const GET: RequestHandler = async (event) => {
 	const { url, cookies } = event;
 	// Check if auth is enabled
 	if (!await isAuthEnabled()) {
-		throw redirect(302, '/login?error=auth_disabled');
+		throw redirect(302, `${base}/login?error=auth_disabled`);
 	}
 
 	// Get parameters from URL
@@ -40,12 +41,12 @@ export const GET: RequestHandler = async (event) => {
 	if (error) {
 		console.warn(`[Auth] OIDC login failed: ip=${clientIp} error=${error}${errorDescription ? ` - ${errorDescription}` : ''}`);
 		const errorMsg = encodeURIComponent(errorDescription || error);
-		throw redirect(302, `/login?error=${errorMsg}`);
+		throw redirect(302, `${base}/login?error=${errorMsg}`);
 	}
 
 	// Validate required parameters
 	if (!code || !state) {
-		throw redirect(302, '/login?error=invalid_callback');
+		throw redirect(302, `${base}/login?error=invalid_callback`);
 	}
 
 	// Read the login this callback belongs to, clearing the cookie first so a later
@@ -66,7 +67,7 @@ export const GET: RequestHandler = async (event) => {
 		// The sentence, not the bare code: "missing" alone leaves whoever reads the log
 		// to guess between an expired login, a replay, and cookies being blocked.
 		console.warn(`[Auth] OIDC login failed: ip=${clientIp} reason=${loginState.reason} - ${message}`);
-		throw redirect(302, `/login?error=${encodeURIComponent(message)}`);
+		throw redirect(302, `${base}/login?error=${encodeURIComponent(message)}`);
 	}
 
 	try {
@@ -75,7 +76,7 @@ export const GET: RequestHandler = async (event) => {
 		if (!result.success || !result.user) {
 			console.warn(`[Auth] OIDC login failed: ip=${clientIp} error=${result.error || 'Authentication failed'}`);
 			const errorMsg = encodeURIComponent(result.error || 'Authentication failed');
-			throw redirect(302, `/login?error=${errorMsg}`);
+			throw redirect(302, `${base}/login?error=${errorMsg}`);
 		}
 
 		// Create session
@@ -94,7 +95,7 @@ export const GET: RequestHandler = async (event) => {
 
 		// Redirect to the original destination or home (validated path-relative)
 		const redirectUrl = safeRedirectOrRoot(result.redirectUrl);
-		throw redirect(302, redirectUrl);
+		throw redirect(302, redirectUrl === '/' ? `${base}/` : redirectUrl);
 	} catch (error: any) {
 		// Re-throw redirect
 		if (error.status === 302) {
@@ -102,6 +103,6 @@ export const GET: RequestHandler = async (event) => {
 		}
 		console.error('OIDC callback error:', error);
 		const errorMsg = encodeURIComponent(error.message || 'Authentication failed');
-		throw redirect(302, `/login?error=${errorMsg}`);
+		throw redirect(302, `${base}/login?error=${errorMsg}`);
 	}
 };

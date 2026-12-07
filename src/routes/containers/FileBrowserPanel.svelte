@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { onMount, onDestroy } from 'svelte';
 	import { readJobResponse } from '$lib/utils/sse-fetch';
 	import { Button } from '$lib/components/ui/button';
@@ -916,9 +917,9 @@
 			const params = new URLSearchParams({ path: filePath, format: $appSettings.downloadFormat });
 			if (envId) params.set('env', envId.toString());
 			if (isVolumeMode) {
-				url = `/api/volumes/${encodeURIComponent(volumeName!)}/export?${params}`;
+				url = `${base}/api/volumes/${encodeURIComponent(volumeName!)}/export?${params}`;
 			} else {
-				url = `/api/containers/${effectiveContainerId}/files/download?${params}`;
+				url = `${base}/api/containers/${effectiveContainerId}/files/download?${params}`;
 			}
 		}
 		window.open(url, '_blank');
