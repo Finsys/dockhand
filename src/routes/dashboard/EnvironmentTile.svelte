@@ -561,7 +561,7 @@
 					{#if stats.recentEvents}
 						<DashboardRecentEvents events={stats.recentEvents} limit={8} onclick={oneventsclick} />
 					{/if}
-					<DashboardTopContainers containers={stats.topContainers} limit={8} loading={stats.loading?.topContainers || showConnecting} />
+					<DashboardTopContainers containers={stats.topContainers} running={stats.containers?.running} limit={8} loading={stats.loading?.topContainers || showConnecting} />
 				</div>
 			{/if}
 		</Card.Content>
@@ -606,7 +606,7 @@
 					</div>
 					<!-- Right column -->
 					<div class="space-y-3 border-l border-border/50 pl-4">
-						<DashboardTopContainers containers={stats.topContainers} limit={8} loading={stats.loading?.topContainers || showConnecting} />
+						<DashboardTopContainers containers={stats.topContainers} running={stats.containers?.running} limit={8} loading={stats.loading?.topContainers || showConnecting} />
 					</div>
 				</div>
 			{/if}
@@ -655,7 +655,7 @@
 					</div>
 					<!-- Right column -->
 					<div class="space-y-3 border-l border-border/50 pl-4">
-						<DashboardTopContainers containers={stats.topContainers} limit={10} loading={stats.loading?.topContainers || showConnecting} />
+						<DashboardTopContainers containers={stats.topContainers} running={stats.containers?.running} limit={10} loading={stats.loading?.topContainers || showConnecting} />
 						{#if stats.collectMetrics && stats.metrics && stats.metricsHistory}
 							<DashboardCpuMemoryCharts metricsHistory={stats.metricsHistory} metrics={stats.metrics} />
 						{/if}
@@ -704,7 +704,7 @@
 						{#if stats.recentEvents}
 							<DashboardRecentEvents events={stats.recentEvents} limit={10} onclick={oneventsclick} />
 						{/if}
-						<DashboardTopContainers containers={stats.topContainers} limit={10} loading={stats.loading?.topContainers || showConnecting} />
+						<DashboardTopContainers containers={stats.topContainers} running={stats.containers?.running} limit={10} loading={stats.loading?.topContainers || showConnecting} />
 					</div>
 					<!-- Right column -->
 					<div class="space-y-3 border-l border-border/50 pl-4">

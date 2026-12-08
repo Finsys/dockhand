@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"io"
 	"math"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -211,5 +213,193 @@ func TestRecordPollEndOnlyMovesForwardAndOnlyForAKnownEnvironment(t *testing.T) 
 	m.recordPollEnd(4, later) // removed or never configured
 	if _, ok := m.pollUntil[4]; ok {
 		t.Fatal("an end was recorded for an unknown environment")
+	}
+}
+
+func TestCpuAgainstUsesTheDaemonPresampleWhenPresent(t *testing.T) {
+	// A daemon that ignored one-shot: precpu filled. No prev needed.
+	cur := mustStats(t, unixPayload)
+	got, ok := cpuAgainst(cur, nil)
+	if !ok || !closeTo(got, 200) {
+		t.Fatalf("daemon presample: got %v ok=%v want 200", got, ok)
+	}
+}
+
+func TestCpuAgainstNeedsAPreviousSampleForOneShot(t *testing.T) {
+	cur := mustStats(t, `{"read":"2026-12-04T08:29:39Z","preread":"0001-01-01T00:00:00Z","cpu_stats":{"cpu_usage":{"total_usage":2000},"system_cpu_usage":5000,"online_cpus":2},"precpu_stats":{"cpu_usage":{"total_usage":0}},"memory_stats":{"usage":1}}`)
+	if _, ok := cpuAgainst(cur, nil); ok {
+		t.Fatalf("a one-shot sample without prev must not be usable")
+	}
+}
+
+func TestCpuAgainstPodmanRealSamples(t *testing.T) {
+	// Real stream=false one-shot payloads from Podman 5.4.2, 5s apart, container capped
+	// at 0.25 CPU. Podman's system counter grew only 1.3e9 ns in that time on a 16-CPU
+	// host, so the Docker ratio would read ~1565%; the wall-clock gap gives ~25%.
+	prev := mustStats(t, `{"read":"2026-12-04T08:29:34.873678625+01:00","preread":"0001-01-01T00:00:00Z","cpu_stats":{"cpu_usage":{"total_usage":778895000},"system_cpu_usage":16083427587000,"online_cpus":16},"precpu_stats":{"cpu_usage":{"total_usage":0}},"memory_stats":{"usage":65536}}`)
+	cur := mustStats(t, `{"read":"2026-12-04T08:29:39.937501344+01:00","preread":"0001-01-01T00:00:00Z","cpu_stats":{"cpu_usage":{"total_usage":2051624000},"system_cpu_usage":16084728462000,"online_cpus":16},"precpu_stats":{"cpu_usage":{"total_usage":0}},"memory_stats":{"usage":65536}}`)
+	got, ok := cpuAgainst(cur, prev)
+	// 1272729000 ns of CPU over 5.063822719 s.
+	want := 1272729000.0 / 5063822719.0 * 100
+	if !ok || !closeTo(got, want) || got < 25 || got > 25.3 {
+		t.Fatalf("podman: got %v ok=%v want %v", got, ok, want)
+	}
+}
+
+func TestCpuAgainstDockerOneShotMatchesTheDaemonRatio(t *testing.T) {
+	// Docker's system counter sums every CPU: 4 CPUs over 1s = 4e9. 0.5e9 ns of CPU in
+	// 1s is 50% by the wall clock and (0.5/4)*4*100 = 50% by the Docker ratio.
+	prev := mustStats(t, `{"read":"2026-01-01T00:00:00Z","preread":"0001-01-01T00:00:00Z","cpu_stats":{"cpu_usage":{"total_usage":1000000000},"system_cpu_usage":100000000000,"online_cpus":4},"memory_stats":{"usage":1}}`)
+	cur := mustStats(t, `{"read":"2026-01-01T00:00:01Z","preread":"0001-01-01T00:00:00Z","cpu_stats":{"cpu_usage":{"total_usage":1500000000},"system_cpu_usage":104000000000,"online_cpus":4},"memory_stats":{"usage":1}}`)
+	got, ok := cpuAgainst(cur, prev)
+	if !ok || !closeTo(got, 50) {
+		t.Fatalf("docker one-shot: got %v ok=%v want 50", got, ok)
+	}
+}
+
+func TestCpuAgainstCounterResetAndNoTimeGapGiveZero(t *testing.T) {
+	prev := mustStats(t, `{"read":"2026-01-01T00:00:00Z","preread":"0001-01-01T00:00:00Z","cpu_stats":{"cpu_usage":{"total_usage":5000}},"memory_stats":{"usage":1}}`)
+	reset := mustStats(t, `{"read":"2026-01-01T00:00:01Z","preread":"0001-01-01T00:00:00Z","cpu_stats":{"cpu_usage":{"total_usage":1000}},"memory_stats":{"usage":1}}`)
+	if got, ok := cpuAgainst(reset, prev); !ok || got != 0 {
+		t.Fatalf("counter reset: got %v ok=%v want 0", got, ok)
+	}
+	same := mustStats(t, `{"read":"2026-01-01T00:00:00Z","preread":"0001-01-01T00:00:00Z","cpu_stats":{"cpu_usage":{"total_usage":9000}},"memory_stats":{"usage":1}}`)
+	if got, ok := cpuAgainst(same, prev); !ok || got != 0 {
+		t.Fatalf("no time gap: got %v ok=%v want 0", got, ok)
+	}
+}
+
+func TestCpuAgainstWindowsKeepsItsFormula(t *testing.T) {
+	// 1e7 (100ns units) over 2 procs * 1000ms: 1e7 / (2000 * 100) = 50.
+	prev := mustStats(t, `{"read":"2026-01-01T00:00:00Z","preread":"0001-01-01T00:00:00Z","num_procs":2,"cpu_stats":{"cpu_usage":{"total_usage":0}},"memory_stats":{"privateworkingset":10}}`)
+	cur := mustStats(t, `{"read":"2026-01-01T00:00:01Z","preread":"0001-01-01T00:00:00Z","num_procs":2,"cpu_stats":{"cpu_usage":{"total_usage":10000000}},"memory_stats":{"privateworkingset":10}}`)
+	if got, ok := cpuAgainst(cur, prev); !ok || !closeTo(got, 50) {
+		t.Fatalf("windows: got %v ok=%v want 50", got, ok)
+	}
+}
+
+func TestCpuAgainstWindowsDaemonPresample(t *testing.T) {
+	// A Windows daemon that ignored one-shot: real preread, no system counter.
+	// Its own pre-sample is used without any prev.
+	got, ok := cpuAgainst(mustStats(t, windowsPayload), nil)
+	if !ok || !closeTo(got, 500) {
+		t.Fatalf("windows presample: got %v ok=%v want 500", got, ok)
+	}
+}
+
+func TestCpuAgainstWindowsUsesThePreviousCounter(t *testing.T) {
+	// prev counter 4e6, cur 1.4e7: delta 1e7 (100ns units) over 2 procs * 1000ms = 50.
+	// Reading the current counter against 0 would give 70.
+	prev := mustStats(t, `{"read":"2026-01-01T00:00:00Z","preread":"0001-01-01T00:00:00Z","num_procs":2,"cpu_stats":{"cpu_usage":{"total_usage":4000000}},"memory_stats":{"privateworkingset":10}}`)
+	cur := mustStats(t, `{"read":"2026-01-01T00:00:01Z","preread":"0001-01-01T00:00:00Z","num_procs":2,"cpu_stats":{"cpu_usage":{"total_usage":14000000}},"memory_stats":{"privateworkingset":10}}`)
+	if got, ok := cpuAgainst(cur, prev); !ok || !closeTo(got, 50) {
+		t.Fatalf("windows prev counter: got %v ok=%v want 50", got, ok)
+	}
+}
+
+func TestHasOwnPresample(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+		want bool
+	}{
+		{"system counter only (zero-date preread)", `{"preread":"0001-01-01T00:00:00Z","precpu_stats":{"system_cpu_usage":5}}`, true},
+		{"real preread only", `{"preread":"2026-01-01T00:00:00Z"}`, true},
+		{"one-shot: zero-date preread, no system counter", `{"preread":"0001-01-01T00:00:00Z"}`, false},
+		{"no preread at all", `{}`, false},
+	}
+	for _, c := range cases {
+		if got := hasOwnPresample(mustStats(t, c.json)); got != c.want {
+			t.Fatalf("%s: got %v want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestNewTopContainerNamesAndMemory(t *testing.T) {
+	s := mustStats(t, `{"memory_stats":{"usage":3000,"limit":9000,"stats":{"inactive_file":1000}}}`)
+	c := containerInfo{ID: "abc", Names: []string{"/web-1"}, Labels: map[string]string{"dockhand.name": " Web "}}
+	got := newTopContainer(c, s, 12.3456, calcMemUsage(s))
+	// 2000 / 9000 = 22.22%; name loses the leading slash; display name is the trimmed label.
+	want := topContainer{ID: "abc", Name: "web-1", DisplayName: "Web", CPUPercent: 12.35, MemoryPercent: 22.22}
+	if got != want {
+		t.Fatalf("got %+v want %+v", got, want)
+	}
+	plain := newTopContainer(containerInfo{ID: "x", Names: []string{"/db"}}, mustStats(t, `{"memory_stats":{"usage":10}}`), 0, 10)
+	if plain.DisplayName != "db" || plain.MemoryPercent != 0 {
+		t.Fatalf("no label / no limit: got %+v", plain)
+	}
+}
+
+func TestBusiestPicksTheHighestCPUOutOfAll(t *testing.T) {
+	var all []topContainer
+	for i := 0; i < 12; i++ {
+		all = append(all, topContainer{ID: strconv.Itoa(i), CPUPercent: float64(i)})
+	}
+	// The busiest is the last one collected.
+	all[11].CPUPercent = 216
+	got := busiest(all, 3)
+	if len(got) != 3 || got[0].ID != "11" || got[1].ID != "10" || got[2].ID != "9" {
+		t.Fatalf("got %+v", got)
+	}
+	if len(busiest([]topContainer{{ID: "a"}}, 8)) != 1 {
+		t.Fatalf("fewer than n must return all")
+	}
+}
+
+func TestMetricsMessageTopContainersWireContract(t *testing.T) {
+	// Node reads these exact keys (subprocess-manager.ts -> metrics-store.ts TopContainer).
+	b, err := json.Marshal(OutMessage{Type: "metrics", TopContainers: []topContainer{{ID: "a", Name: "web", DisplayName: "Web", CPUPercent: 1.5, MemoryPercent: 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		TopContainers []map[string]any `json:"topContainers"`
+	}
+	if err := json.Unmarshal(b, &got); err != nil || len(got.TopContainers) != 1 {
+		t.Fatalf("decode: %v %s", err, b)
+	}
+	want := map[string]any{"id": "a", "name": "web", "displayName": "Web", "cpuPercent": 1.5, "memoryPercent": 2.0}
+	for k, v := range want {
+		if got.TopContainers[0][k] != v {
+			t.Fatalf("key %s: got %v want %v (%s)", k, got.TopContainers[0][k], v, b)
+		}
+	}
+	if len(got.TopContainers[0]) != len(want) {
+		t.Fatalf("unexpected keys: %s", b)
+	}
+	// An empty list is still sent, so Node replaces a stale one.
+	empty, _ := json.Marshal(OutMessage{Type: "metrics", TopContainers: []topContainer{}})
+	if !strings.Contains(string(empty), `"topContainers":[]`) {
+		t.Fatalf("empty list must be sent: %s", empty)
+	}
+}
+
+func TestNewTopContainerWindowsLimitAndNameFallback(t *testing.T) {
+	// Windows reports limit 1 when no cap was set: that is "no limit", memory % is 0.
+	win := mustStats(t, `{"memory_stats":{"privateworkingset":500,"limit":1}}`)
+	if got := newTopContainer(containerInfo{ID: "w", Names: []string{"/w"}}, win, 0, 500); got.MemoryPercent != 0 {
+		t.Fatalf("windows limit 1: got %v want 0", got.MemoryPercent)
+	}
+	// A Unix limit of 1 byte is a real limit.
+	unix := mustStats(t, `{"memory_stats":{"usage":1,"limit":1}}`)
+	if got := newTopContainer(containerInfo{ID: "u", Names: []string{"/u"}}, unix, 0, 1); got.MemoryPercent != 100 {
+		t.Fatalf("unix limit 1: got %v want 100", got.MemoryPercent)
+	}
+	// No names: the id is the name.
+	if got := newTopContainer(containerInfo{ID: "abc123"}, unix, 0, 1); got.Name != "abc123" || got.DisplayName != "abc123" {
+		t.Fatalf("name fallback: got %+v", got)
+	}
+}
+
+func TestEnabledFlag(t *testing.T) {
+	on, off := true, false
+	if !enabled(nil) {
+		t.Fatal("an absent flag must mean on")
+	}
+	if !enabled(&on) {
+		t.Fatal("true must mean on")
+	}
+	if enabled(&off) {
+		t.Fatal("false must mean off")
 	}
 }

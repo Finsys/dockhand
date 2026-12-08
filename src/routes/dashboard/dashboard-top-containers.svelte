@@ -13,9 +13,11 @@
 		containers: Container[];
 		limit?: number;
 		loading?: boolean;
+		/** Running containers on the host: with some running and no list, the busiest were not sampled. */
+		running?: number;
 	}
 
-	let { containers, limit = 5, loading = false }: Props = $props();
+	let { containers, limit = 5, loading = false, running }: Props = $props();
 
 	// Only show skeleton if loading AND we don't have data yet
 	const showSkeleton = $derived(loading && (!containers || containers.length === 0));
@@ -69,7 +71,7 @@
 			{/each}
 		</div>
 	</div>
-{:else}
+{:else if !running}
 	<div class="text-xs text-muted-foreground">
 		{m.dashboard_no_running_containers()}
 	</div>
