@@ -14,6 +14,7 @@ import { shouldNotifyContainerEvent } from './container-event-notify.js';
 import { isHealthTransition } from './subprocess-manager.js';
 import { pushMetric } from './metrics-store.js';
 import { edgeCpuPercent, edgeMemoryPercent } from './edge-metrics-core.js';
+import { collectionFor, collectionSwitches } from './collection-flags-core.js';
 import { secureGetRandomValues, secureRandomUUID } from './crypto-fallback.js';
 import { hashPassword, verifyPassword } from './auth.js';
 // The 'stream' message routing logic lives in a db-free core module so it stays unit-testable
@@ -190,6 +191,23 @@ export function stopEdgeManager(): void {
 	reconnectTracker.clear();
 }
 
+// An edge agent sends events and metrics whatever the environment's collection toggles
+// say, so they are honoured here. Flags are re-read at most every 10s, not per message.
+const EDGE_FLAGS_TTL_MS = 10_000;
+const edgeFlagsCache = new Map<number, { at: number; metrics: boolean; events: boolean }>();
+
+async function edgeCollection(environmentId: number): Promise<{ metrics: boolean; events: boolean }> {
+	const cached = edgeFlagsCache.get(environmentId);
+	if (cached && Date.now() - cached.at < EDGE_FLAGS_TTL_MS) return cached;
+	const [env] = await db
+		.select({ collectMetrics: environments.collectMetrics, collectActivity: environments.collectActivity })
+		.from(environments)
+		.where(eq(environments.id, environmentId));
+	const flags = { at: Date.now(), ...collectionFor(env ?? {}, collectionSwitches()) };
+	edgeFlagsCache.set(environmentId, flags);
+	return flags;
+}
+
 /**
  * Handle container event from Edge agent
  * Saves to database, emits to SSE clients, and sends notifications
@@ -199,6 +217,8 @@ export async function handleEdgeContainerEvent(
 	event: ContainerEventMessage['event']
 ): Promise<void> {
 	try {
+		if (!(await edgeCollection(environmentId)).events) return;
+
 		// Log the event
 		console.log(`[Hawser] Container event from env ${environmentId}: ${event.action} ${event.containerName || event.containerId}`);
 
@@ -269,6 +289,9 @@ export async function handleEdgeMetrics(
 				memoryUsed: metrics.memoryUsed
 			};
 		}
+
+		// The host info above is not collection; the metrics history is.
+		if (!(await edgeCollection(environmentId)).metrics) return;
 
 		// cpuUsage is already whole-host utilization 0-100 (the agent computes it from the
 		// aggregate /proc/stat line), so it is used as-is. Dividing by cpuCores here would
