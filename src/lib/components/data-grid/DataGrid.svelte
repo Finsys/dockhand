@@ -4,7 +4,7 @@
 	import { CheckSquare, SquareMinus, Square as SquareIcon, ArrowUp, ArrowDown, ArrowUpDown, ChevronDown, ChevronRight } from 'lucide-svelte';
 	import { columnResize } from '$lib/actions/column-resize';
 	import { gridPreferencesStore } from '$lib/stores/grid-preferences';
-	import { getAllColumnConfigs } from '$lib/config/grid-columns';
+	import { getAllColumnConfigs, resolveOrderedColumns } from '$lib/config/grid-columns';
 	import { localizeColumn } from '$lib/i18n/grid-columns';
 	import { nextIoSortState } from '$lib/utils/io-sort-cycle';
 	import ColumnSettingsPopover from '$lib/components/ColumnSettingsPopover.svelte';
@@ -13,6 +13,7 @@
 	import type { DataGridSortState, DataGridRowState } from './types';
 	import { setDataGridContext } from './context';
 	import { groupData, type GroupDescriptor, type DataGridGroup } from './grouping-core';
+	import { buildOffsets, visibleRange } from './virtual-window-core';
 	import { m } from '$lib/paraglide/messages.js';
 
 	// Props
@@ -26,6 +27,16 @@
 		virtualScroll?: boolean;
 		rowHeight?: number;
 		bufferRows?: number;
+		/**
+		 * Standard/grouped mode: render only the rows near the viewport once there are
+		 * more than this many. Row heights are measured, so rows may differ in height.
+		 */
+		virtualizeAbove?: number;
+
+		/** Columns shown regardless of the saved layout (placed after the first column when the layout lacks them). */
+		showColumns?: string[];
+		/** Columns hidden regardless of the saved layout. */
+		hideColumns?: string[];
 
 		// Selection
 		selectable?: boolean;
@@ -103,7 +114,10 @@
 		virtualScroll = false,
 		rowHeight = 33,
 		bufferRows = 10,
+		virtualizeAbove,
 		selectable = false,
+		showColumns = [],
+		hideColumns = [],
 		selectedKeys = $bindable(new Set<unknown>()),
 		onSelectionChange,
 		sortState,
@@ -149,8 +163,8 @@
 	// Grid preferences (reactive)
 	const gridPrefs = $derived($gridPreferencesStore);
 
-	// Get ordered visible columns from preferences (excluding fixed columns)
-	const orderedColumns = $derived.by(() => {
+	// Columns visible per the saved layout (excluding fixed columns)
+	const layoutColumns = $derived.by(() => {
 		const prefs = gridPrefs[gridId];
 		if (!prefs?.columns?.length) {
 			// Default: configurable columns visible (honoring per-column defaultVisible)
@@ -160,6 +174,11 @@
 		const fixedIds = new Set([...fixedStartCols, ...fixedEndCols]);
 		return prefs.columns.filter((c) => c.visible && !fixedIds.has(c.id)).map((c) => c.id);
 	});
+
+	// The saved layout, adjusted by the page's showColumns / hideColumns.
+	const orderedColumns = $derived(
+		resolveOrderedColumns(layoutColumns, showColumns, hideColumns, (id) => columnConfigMap.has(id))
+	);
 
 	// Identify visible grow columns (columns with grow: true that are currently visible)
 	const visibleGrowCols = $derived(
@@ -301,6 +320,21 @@
 	}
 
 	const selectableData = $derived(data.filter(isItemSelectable));
+	// The DOM identity of a row. A multi-environment row carries an env-qualified rowKey;
+	// while a page switches between the single and multi views, keyField can already name
+	// the new mode while the rows are still the old ones, so the rows' own key wins.
+	// A row with neither (keyField already names the multi rowKey, the rows are still
+	// single-view ones) keys by object identity until the new rows arrive.
+	const objectKeys = new WeakMap<object, string>();
+	let objectKeySeq = 0;
+	function renderKey(item: any): unknown {
+		const key = item?.rowKey ?? item?.[keyField];
+		if (key !== undefined || item === null || typeof item !== 'object') return key;
+		let k = objectKeys.get(item);
+		if (!k) objectKeys.set(item, (k = `obj:${++objectKeySeq}`));
+		return k;
+	}
+
 	const allSelected = $derived(selectableData.length > 0 && selectableData.every((item) => selectedKeys.has(item[keyField])));
 	const someSelected = $derived(selectableData.some((item) => selectedKeys.has(item[keyField])) && !allSelected);
 
@@ -497,6 +531,73 @@
 	function groupRowIndex(item: T): number {
 		return groupIndexMap.get(item) ?? 0;
 	}
+	function groupBand(group: DataGridGroup<T>): string {
+		return !showGroupBands ? 'transparent' : (group.color ?? 'var(--color-muted-foreground)');
+	}
+
+	// Measured windowing (virtualizeAbove): headers and rows flattened into one list,
+	// each entry's height measured once rendered and estimated until then.
+	type FlatEntry =
+		| { kind: 'header'; vkey: string; group: DataGridGroup<T> }
+		| { kind: 'row'; vkey: string; item: T; index: number; accent?: string };
+	const measuredMode = $derived(!virtualScroll && virtualizeAbove !== undefined && data.length > virtualizeAbove);
+	const flatEntries = $derived.by<FlatEntry[]>(() => {
+		if (!measuredMode) return [];
+		const out: FlatEntry[] = [];
+		if (!groupBy) {
+			data.forEach((item, index) => out.push({ kind: 'row', vkey: `r:${String(renderKey(item))}`, item, index }));
+			return out;
+		}
+		let index = 0;
+		for (const group of groups) {
+			out.push({ kind: 'header', vkey: `g:${group.key}`, group });
+			if (collapsedGroups.has(group.key)) { index += group.items.length; continue; }
+			const accent = groupBand(group);
+			for (const item of group.items) out.push({ kind: 'row', vkey: `r:${String(renderKey(item))}`, item, index: index++, accent });
+		}
+		return out;
+	});
+	const measuredHeights = new Map<string, number>();
+	let heightsVersion = $state(0);
+	let measuredBody = $state<HTMLTableSectionElement | null>(null);
+	const entryOffsets = $derived.by(() => {
+		heightsVersion;
+		return buildOffsets(flatEntries.map((e) => measuredHeights.get(e.vkey) ?? rowHeight));
+	});
+	const measuredRange = $derived(visibleRange(entryOffsets, scrollTop, containerHeight, containerHeight));
+	// Plain numbers, so a scroll frame that keeps the same range re-renders nothing.
+	const measuredStart = $derived(measuredRange.start);
+	const measuredEnd = $derived(measuredRange.end);
+	const measuredVisible = $derived(flatEntries.slice(measuredStart, measuredEnd));
+	const measuredTop = $derived(entryOffsets[measuredStart] ?? 0);
+	const measuredBottom = $derived((entryOffsets[entryOffsets.length - 1] ?? 0) - (entryOffsets[measuredEnd] ?? 0));
+
+	function measureRows() {
+		if (!measuredBody) return;
+		const sums = new Map<string, number>();
+		for (const tr of measuredBody.querySelectorAll<HTMLTableRowElement>('tr[data-vkey]')) {
+			const k = tr.dataset.vkey!;
+			sums.set(k, (sums.get(k) ?? 0) + tr.getBoundingClientRect().height);
+		}
+		let changed = false;
+		for (const [k, h] of sums) {
+			if (Math.abs((measuredHeights.get(k) ?? -1) - h) > 0.5) { measuredHeights.set(k, h); changed = true; }
+		}
+		if (changed) heightsVersion++;
+	}
+	$effect(() => {
+		measuredVisible;
+		if (!measuredBody) return;
+		const raf = requestAnimationFrame(measureRows);
+		return () => cancelAnimationFrame(raf);
+	});
+	$effect(() => {
+		if (!measuredBody) return;
+		let raf = 0;
+		const ro = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(measureRows); });
+		ro.observe(measuredBody);
+		return () => { cancelAnimationFrame(raf); ro.disconnect(); };
+	});
 
 	// Windowed rows for the absolute range [startIndex, endIndex): each position is
 	// the loaded row or undefined (→ a loading placeholder row).
@@ -576,7 +677,8 @@
 
 	// Handle scroll for virtual mode (RAF throttled for performance)
 	function handleScroll(event: Event) {
-		if (!virtualScroll) return;
+		// Tracked whenever measured mode is possible, so the window is right when it turns on.
+		if (!virtualScroll && virtualizeAbove === undefined) return;
 		if (scrollRAF) return; // Skip if already pending
 
 		scrollRAF = requestAnimationFrame(() => {
@@ -607,9 +709,7 @@
 			scrollContainerWidth = scrollContainer.clientWidth;
 
 			// Track height for virtual scroll
-			if (virtualScroll) {
-				containerHeight = scrollContainer.clientHeight;
-			}
+			containerHeight = scrollContainer.clientHeight;
 
 			const resizeObserver = new ResizeObserver((entries) => {
 				// Throttle with RAF to prevent "ResizeObserver loop" warnings
@@ -618,9 +718,7 @@
 					containerResizeRAF = null;
 					for (const entry of entries) {
 						scrollContainerWidth = entry.contentRect.width;
-						if (virtualScroll) {
-							containerHeight = entry.contentRect.height;
-						}
+						containerHeight = entry.contentRect.height;
 					}
 				});
 			});
@@ -755,7 +853,7 @@
 						{#if colId === 'actions'}
 							<div class="flex items-center justify-end gap-1">
 								<span>{m.grid_actions()}</span>
-								<ColumnSettingsPopover {gridId} />
+								<ColumnSettingsPopover {gridId} managedColumns={[...showColumns, ...hideColumns]} />
 							</div>
 						{/if}
 					</th>
@@ -893,7 +991,7 @@
 					{#if colId === 'actions'}
 						<div class="flex items-center justify-end gap-1">
 							<span>{m.grid_actions()}</span>
-							<ColumnSettingsPopover {gridId} />
+							<ColumnSettingsPopover {gridId} managedColumns={[...showColumns, ...hideColumns]} />
 						</div>
 					{:else if headerCell}
 						{@render headerCell(colConfig!, sortState)}
@@ -920,13 +1018,15 @@
 
 <!--
 	One data row + its optional expanded row. Shared by the plain virtual body
-	(tableBody, iterating visibleData) and the windowed body (iterating
-	windowedVisible). Keeping the row markup in one place means a change reaches
+	(tableBody, iterating visibleData), the windowed body (iterating
+	windowedVisible), the grouped body and the measured body (measuredContent). Keeping the row markup in one place means a change reaches
 	both render paths — the windowed branch used to be a ~85-line copy of this.
 -->
-{#snippet dataRow(item: T, rowState: ReturnType<typeof getRowState>)}
+{#snippet dataRow(item: T, rowState: ReturnType<typeof getRowState>, vkey?: string, accent?: string)}
 	<tr
-		class="group cursor-pointer {rowState.isHighlighted ? 'selected' : ''} {rowState.isSelected ? 'checkbox-selected' : ''} {rowState.isExpanded ? 'row-expanded' : ''} {rowClass?.(item) ?? ''}"
+		class="group cursor-pointer {rowState.isHighlighted ? 'selected' : ''} {rowState.isSelected ? 'checkbox-selected' : ''} {rowState.isExpanded ? 'row-expanded' : ''} {accent ? 'grouped-row' : ''} {rowClass?.(item) ?? ''}"
+		style={accent ? `--group-accent: ${accent};` : undefined}
+		data-vkey={vkey}
 		onclick={(e) => onRowClick?.(item, e)}
 	>
 		<!-- Fixed start columns (select checkbox, expand chevron) -->
@@ -1000,7 +1100,7 @@
 
 	<!-- Expanded row content -->
 	{#if rowState.isExpanded && expandedRow}
-		<tr class="expanded-row">
+		<tr class="expanded-row" data-vkey={vkey}>
 			<td colspan={fixedStartCols.length + orderedColumns.length + fixedEndCols.length}>
 				{@render expandedRow(item, rowState)}
 			</td>
@@ -1010,7 +1110,7 @@
 
 {#snippet tableBody()}
 	<tbody>
-		{#each visibleData as item, index (item[keyField])}
+		{#each visibleData as item, index (renderKey(item))}
 			{@render dataRow(item, getRowState(item, index))}
 		{/each}
 	</tbody>
@@ -1029,34 +1129,61 @@
 	     first cell) spans the whole group - header AND every data row. -->
 	{#each groups as group (group.key)}
 		{@const collapsed = collapsedGroups.has(group.key)}
-		{@const hex = group.color}
-		{@const band = !showGroupBands ? 'transparent' : (hex ?? 'var(--color-muted-foreground)')}
-		<tbody class="tag-group" style="--group-accent: {band};">
-			<tr class="group-header-row">
-				<td colspan={totalCols} class="p-0">
-					<button type="button" onclick={() => toggleGroup(group.key)}
-						class="flex w-full items-center gap-2 px-2 py-1.5 text-left transition-colors hover:bg-muted/60">
-						{#if collapsed}
-							<ChevronRight class="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
-						{:else}
-							<ChevronDown class="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
-						{/if}
-						<span class="inline-flex items-center gap-1 rounded-full border px-2 py-0 text-xs font-medium"
-							style={hex ? `color: ${hex}; background-color: ${hex}1a; border-color: ${hex}33;` : ''}>
-							{@render groupHeaderLabel?.(group)}
-							{#if !groupHeaderLabel}{group.label}{/if}
-						</span>
-						<span class="text-2xs text-muted-foreground">({group.items.length})</span>
-					</button>
-				</td>
-			</tr>
+		<tbody class="tag-group" style="--group-accent: {groupBand(group)};">
+			{@render groupHeaderRow(group, totalCols)}
 			{#if !collapsed}
-				{#each group.items as item (item[keyField])}
+				{#each group.items as item (renderKey(item))}
 					{@render dataRow(item, getRowState(item, groupRowIndex(item)))}
 				{/each}
 			{/if}
 		</tbody>
 	{/each}
+{/snippet}
+
+{#snippet groupHeaderRow(group: DataGridGroup<T>, totalCols: number, vkey?: string)}
+	{@const collapsed = collapsedGroups.has(group.key)}
+	{@const hex = group.color}
+	<tr class="group-header-row {vkey ? 'grouped-row' : ''}" data-vkey={vkey} style={vkey ? `--group-accent: ${groupBand(group)};` : undefined}>
+		<td colspan={totalCols} class="p-0">
+			<button type="button" onclick={() => toggleGroup(group.key)}
+				class="flex w-full items-center gap-2 px-2 py-1.5 text-left transition-colors hover:bg-muted/60">
+				{#if collapsed}
+					<ChevronRight class="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
+				{:else}
+					<ChevronDown class="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
+				{/if}
+				<span class="inline-flex items-center gap-1 rounded-full border px-2 py-0 text-xs font-medium"
+					style={hex ? `color: ${hex}; background-color: ${hex}1a; border-color: ${hex}33;` : ''}>
+					{@render groupHeaderLabel?.(group)}
+					{#if !groupHeaderLabel}{group.label}{/if}
+				</span>
+				<span class="text-2xs text-muted-foreground">({group.items.length})</span>
+			</button>
+		</td>
+	</tr>
+{/snippet}
+
+<!-- Measured windowing: one <tbody>, spacer rows above and below the rendered slice. -->
+{#snippet measuredContent()}
+	{@const totalCols = fixedStartCols.length + orderedColumns.length + fixedEndCols.length}
+	<table class="text-sm table-fixed data-grid {className}" style="width: {totalTableWidth}px">
+		{@render tableHeader()}
+		<tbody bind:this={measuredBody}>
+			{#if measuredTop > 0}
+				<tr aria-hidden="true"><td colspan={totalCols} style="height: {measuredTop}px; padding: 0; border: none;"></td></tr>
+			{/if}
+			{#each measuredVisible as entry (entry.vkey)}
+				{#if entry.kind === 'header'}
+					{@render groupHeaderRow(entry.group, totalCols, entry.vkey)}
+				{:else}
+					{@render dataRow(entry.item, getRowState(entry.item, entry.index), entry.vkey, entry.accent)}
+				{/if}
+			{/each}
+			{#if measuredBottom > 0}
+				<tr aria-hidden="true"><td colspan={totalCols} style="height: {measuredBottom}px; padding: 0; border: none;"></td></tr>
+			{/if}
+		</tbody>
+	</table>
 {/snippet}
 
 {#snippet tableContent()}
@@ -1070,7 +1197,11 @@
 	</table>
 {/snippet}
 
-<div class="flex-1 min-h-0 overflow-auto rounded-lg data-grid-wrapper {wrapperClass}" bind:this={scrollContainer} onscroll={handleScroll}>
+<div class="flex-1 min-h-0 overflow-auto rounded-lg data-grid-wrapper {wrapperClass}" data-grid-scroll bind:this={scrollContainer} onscroll={handleScroll}>
+	<!-- Re-mount the body when the key field changes (single vs multi-environment view). The
+	     column set changes with it, and a keyed-each cannot reconcile rows whose key field just
+	     switched, so without this the old rows keep their old cell layout under the new headers. -->
+	{#key keyField}
 	{#if loading && data.length === 0}
 		{#if loadingState}
 			{@render loadingState()}
@@ -1089,7 +1220,7 @@
 					<tr><td colspan={fixedStartCols.length + orderedColumns.length + fixedEndCols.length} style="height: {offsetY}px; padding: 0; border: none;"></td></tr>
 				{/if}
 				<!-- Visible rows -->
-				{#each (windowed ? windowedVisible : visibleData) as item, index (windowed ? startIndex + index : item![keyField])}
+				{#each (windowed ? windowedVisible : visibleData) as item, index (windowed ? startIndex + index : renderKey(item!))}
 					{#if item === undefined}
 						<!-- Windowed: this absolute row isn't loaded yet — show a loading row. -->
 						<tr class="animate-pulse">
@@ -1113,15 +1244,21 @@
 		</table>
 	{:else}
 		<!-- Standard mode -->
-		{@render tableContent()}
+		{#if measuredMode}
+			{@render measuredContent()}
+		{:else}
+			{@render tableContent()}
+		{/if}
 	{/if}
+	{/key}
 </div>
 
 <style>
 	/* Group accent band: a coloured left stripe spanning the whole group
 	   (header + every data/expanded row). Rendered as an inset shadow on each
 	   row's first cell so it works reliably inside a table. */
-	tbody.tag-group > tr > td:first-child {
+	tbody.tag-group > tr > td:first-child,
+	tr.grouped-row > td:first-child {
 		box-shadow: inset 2px 0 0 var(--group-accent);
 	}
 </style>
