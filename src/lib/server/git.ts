@@ -26,6 +26,7 @@ import { sendEventNotification } from './notifications';
 import { buildBasicAuthHeader } from './git-auth';
 import { assertSafeRepoUrl, assertSafeGitRef, repoFilePath, repoBaseEnvPath, readRepoFile, stripUrlCredentials, incompatibleCredentialReason } from './git-url-safety';
 import { assertSafeRepoTarget } from './git-branch-lookup';
+import { applyNssWrapperEnv } from './nss-wrapper';
 import { gitDeployDecision, isDeployFailure, DEPLOY_FAILURE_PREFIX, isConcurrentSyncSkip, SYNC_IN_PROGRESS_ERROR } from './git-deploy-policy';
 import { resolveStackBranch } from '../git-stack-branch';
 import { parseEnvFileContent, redactEnvVarsForLog } from './env-file-content-core';
@@ -153,80 +154,6 @@ interface GitEnv {
 	[key: string]: string;
 }
 
-const NSS_WRAPPER_LIB = '/usr/lib/libnss_wrapper.so';
-const TMP_PASSWD = '/tmp/dockhand-passwd';
-const TMP_GROUP = '/tmp/dockhand-group';
-
-// Cache the check so we only do it once per process
-let _nssWrapperChecked = false;
-let _nssWrapperNeeded = false;
-
-/**
- * Ensures the current UID exists in /etc/passwd for git/SSH operations.
- * SSH calls getpwuid() which fails with "No user exists for uid XXXX" if the
- * UID isn't in /etc/passwd (common with Docker --user or read-only containers).
- * Creates a temp passwd file and configures LD_PRELOAD with libnss_wrapper.
- */
-async function ensurePasswdEntry(env: GitEnv): Promise<void> {
-	if (_nssWrapperChecked) {
-		if (_nssWrapperNeeded) {
-			env.LD_PRELOAD = env.LD_PRELOAD ? `${env.LD_PRELOAD}:${NSS_WRAPPER_LIB}` : NSS_WRAPPER_LIB;
-			env.NSS_WRAPPER_PASSWD = TMP_PASSWD;
-			env.NSS_WRAPPER_GROUP = TMP_GROUP;
-		}
-		return;
-	}
-	_nssWrapperChecked = true;
-
-	// Check if current UID is in /etc/passwd
-	const uid = process.getuid?.();
-	if (uid === undefined || uid === 0) return; // root or not available
-
-	try {
-		const passwd = readFileSync('/etc/passwd', 'utf-8');
-		const uidStr = `:${uid}:`;
-		if (passwd.split('\n').some(line => {
-			const parts = line.split(':');
-			return parts[2] === String(uid);
-		})) {
-			return; // UID exists, nothing to do
-		}
-	} catch {
-		return; // can't read passwd, bail
-	}
-
-	// UID not found — check if libnss_wrapper is available
-	if (!existsSync(NSS_WRAPPER_LIB)) {
-		console.warn(`[git] UID ${uid} not in /etc/passwd and libnss_wrapper not found — SSH may fail`);
-		return;
-	}
-
-	// Create temp passwd/group with the missing entry
-	try {
-		const gid = process.getgid?.() ?? uid;
-		const passwd = readFileSync('/etc/passwd', 'utf-8');
-		const group = readFileSync('/etc/group', 'utf-8');
-
-		const passwdEntry = `dockhand:x:${uid}:${gid}:Dockhand:/home/dockhand:/bin/sh`;
-		writeFileSync(TMP_PASSWD, passwd.trimEnd() + '\n' + passwdEntry + '\n');
-
-		const gidExists = group.split('\n').some(line => line.split(':')[2] === String(gid));
-		if (gidExists) {
-			writeFileSync(TMP_GROUP, group);
-		} else {
-			writeFileSync(TMP_GROUP, group.trimEnd() + '\n' + `dockhand:x:${gid}:\n`);
-		}
-
-		_nssWrapperNeeded = true;
-		env.LD_PRELOAD = env.LD_PRELOAD ? `${env.LD_PRELOAD}:${NSS_WRAPPER_LIB}` : NSS_WRAPPER_LIB;
-		env.NSS_WRAPPER_PASSWD = TMP_PASSWD;
-		env.NSS_WRAPPER_GROUP = TMP_GROUP;
-		console.log(`[git] Created temp passwd for UID ${uid} with libnss_wrapper`);
-	} catch (err) {
-		console.warn(`[git] Failed to create temp passwd:`, err);
-	}
-}
-
 async function buildGitEnv(credential: GitCredentialData | null): Promise<GitEnv> {
 	const env: GitEnv = {
 		...process.env as GitEnv,
@@ -243,7 +170,7 @@ async function buildGitEnv(credential: GitCredentialData | null): Promise<GitEnv
 	}
 
 	// Ensure current UID is resolvable for SSH/git operations
-	await ensurePasswdEntry(env);
+	applyNssWrapperEnv(env);
 
 	// For HTTPS password/token auth, inject credentials via http.extraHeader env vars
 	// instead of embedding them in the URL (which leaks via /proc/<pid>/cmdline, #1081).
