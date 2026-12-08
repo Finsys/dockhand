@@ -167,6 +167,101 @@ describe('validateRestoreRequest', () => {
 		const r = validateRestoreRequest({ ...cloneOk, volumeDestinations: [{ volume: 'nope', kind: 'volume', target: 'nope' }] });
 		expect(r.ok).toBe(false);
 	});
+	it('rejects a container recreate whose named volume is RENAMED (recreate would mount the old name)', () => {
+		const r = validateRestoreRequest({
+			...cloneOk, targetType: 'container',
+			volumeDestinations: [{ volume: 'data', kind: 'volume', target: 'data_renamed' }],
+		});
+		expect(r.ok).toBe(false);
+		if (!r.ok) expect(r.issues.some((i) => i.field === 'volumeDestinations')).toBe(true);
+	});
+	it('accepts a container recreate when the named volume keeps its original name', () => {
+		expect(validateRestoreRequest({ ...cloneOk, targetType: 'container' })).toEqual({ ok: true });
+	});
+	it('refuses a container recreate when a bind is re-pointed (recreate mounts the original host path)', () => {
+		const r = validateRestoreRequest({
+			...cloneOk, targetType: 'container',
+			volumeDestinations: [{ volume: 'data', kind: 'path', target: '/srv/elsewhere', origName: '/srv/data' }],
+		});
+		expect(r.ok).toBe(false);
+	});
+	it('refuses a container recreate when a named volume is restored to a host path', () => {
+		const r = validateRestoreRequest({
+			...cloneOk, targetType: 'container',
+			volumeDestinations: [{ volume: 'data', kind: 'path', target: '/srv/elsewhere' }],
+		});
+		expect(r.ok).toBe(false);
+	});
+	it('a container clone without postRestore is checked as the recreate the engine then runs', () => {
+		const { postRestore: _omit, ...noPost } = cloneOk;
+		const moved = validateRestoreRequest({ ...noPost, targetType: 'container', volumeDestinations: [{ volume: 'data', kind: 'volume', target: 'data_renamed' }] });
+		expect(moved.ok).toBe(false);
+		const unnamed = validateRestoreRequest({ ...noPost, targetType: 'container', targetName: '' });
+		expect(unnamed.ok).toBe(false);
+		expect(validateRestoreRequest({ ...noPost, targetType: 'container' })).toEqual({ ok: true });
+	});
+	it('a stack clone without postRestore defaults to redeploy, which needs a target name', () => {
+		const { postRestore: _omit, ...noPost } = cloneOk;
+		const r = validateRestoreRequest({ ...noPost, targetType: 'stack', targetName: '' });
+		expect(r.ok).toBe(false);
+		if (!r.ok) expect(r.issues.some((i) => i.field === 'targetName')).toBe(true);
+	});
+	it('a stack clone without postRestore is not held to the container recreate rule', () => {
+		const { postRestore: _omit, ...noPost } = cloneOk;
+		const r = validateRestoreRequest({ ...noPost, targetType: 'stack', volumeDestinations: [{ volume: 'data', kind: 'volume', target: 'data_renamed' }] });
+		expect(r.ok).toBe(true);
+	});
+	it('does not apply the recreate rule to a stack, which redeploys from compose', () => {
+		const r = validateRestoreRequest({
+			...cloneOk, targetType: 'stack', postRestore: 'recreate',
+			volumeDestinations: [{ volume: 'data', kind: 'path', target: '/srv/elsewhere', origName: '/srv/data' }],
+		});
+		expect(r.ok).toBe(true);
+	});
+	it('accepts a container recreate when a bind keeps its original host path', () => {
+		const r = validateRestoreRequest({
+			...cloneOk, targetType: 'container',
+			volumeDestinations: [{ volume: 'data', kind: 'path', target: '/srv/data', origName: '/srv/data' }],
+		});
+		expect(r.ok).toBe(true);
+	});
+	it('does NOT block a renamed volume for a STACK (redeploy rebuilds from compose, not stored mounts)', () => {
+		const r = validateRestoreRequest({
+			...cloneOk, targetType: 'stack', postRestore: 'redeploy',
+			volumeDestinations: [{ volume: 'data', kind: 'volume', target: 'data_renamed' }],
+		});
+		expect(r.ok).toBe(true);
+	});
+	it('accepts a same-name recreate when the KEY differs from the source (safeKey mangled a long name)', () => {
+		// The storage key (volume) is a truncated/suffixed form of the real source name, which
+		// the destination (target) keeps unchanged. origName carries the real source, so the guard
+		// must NOT treat key !== target as a rename.
+		const r = validateRestoreRequest({
+			...cloneOk, targetType: 'container', volumes: ['data_key_2'],
+			volumeDestinations: [{ volume: 'data_key_2', kind: 'volume', target: 'data', origName: 'data' }],
+		});
+		expect(r.ok).toBe(true);
+	});
+	it('still blocks a genuine rename judged against origName, not the key', () => {
+		const r = validateRestoreRequest({
+			...cloneOk, targetType: 'container', volumes: ['data_key_2'],
+			volumeDestinations: [{ volume: 'data_key_2', kind: 'volume', target: 'data_renamed', origName: 'data' }],
+		});
+		expect(r.ok).toBe(false);
+		if (!r.ok) expect(r.issues.some((i) => i.field === 'volumeDestinations')).toBe(true);
+	});
+	it('a whitespace-padded target is not treated as a rename (though the name regex rejects it)', () => {
+		// The rename guard trims before comparing, so '  data  ' vs 'data' is NOT flagged as a
+		// rename. The padded name is still rejected by the volume-name regex - but the point here
+		// is that dropping the guard's trim() must not add a spurious rename issue on top.
+		const r = validateRestoreRequest({
+			...cloneOk, targetType: 'container',
+			volumeDestinations: [{ volume: 'data', kind: 'volume', target: '  data  ', origName: 'data' }],
+		});
+		expect(r.ok).toBe(false);
+		// The only issue is the invalid volume name, never a "cannot recreate ... renamed" one.
+		if (!r.ok) expect(r.issues.some((i) => i.message.includes('renamed'))).toBe(false);
+	});
 });
 
 describe('retentionWouldPrune', () => {
