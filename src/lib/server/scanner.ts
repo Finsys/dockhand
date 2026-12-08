@@ -34,6 +34,7 @@ import { sendEventNotification } from './notifications';
 import { detectRemoteSocketPath } from './scanner-socket-detect';
 import { truncateForLog, classifyUnparseableOutput, pickScanDisplayName } from './scanner-output-core';
 import { createScannerLock } from './scanner-lock-core';
+import { parseCliArgs } from './scanner-args-core';
 import { checkNewerVersion } from './semver/check';
 import { userCheckListedAfter } from './semver/tag-source-core';
 import {
@@ -295,38 +296,6 @@ export async function getScannerSettingsWithDefaults(
 		grypeImage: globalDefaults.grypeImage,
 		trivyImage: globalDefaults.trivyImage
 	};
-}
-
-// Parse CLI args string into array, substituting {image} placeholder
-function parseCliArgs(argsString: string, imageName: string): string[] {
-	// Replace {image} placeholder with actual image name
-	const withImage = argsString.replace(/\{image\}/g, imageName);
-	// Split by whitespace, respecting quoted strings
-	const args: string[] = [];
-	let current = '';
-	let inQuote = false;
-	let quoteChar = '';
-
-	for (const char of withImage) {
-		if ((char === '"' || char === "'") && !inQuote) {
-			inQuote = true;
-			quoteChar = char;
-		} else if (char === quoteChar && inQuote) {
-			inQuote = false;
-			quoteChar = '';
-		} else if (char === ' ' && !inQuote) {
-			if (current) {
-				args.push(current);
-				current = '';
-			}
-		} else {
-			current += char;
-		}
-	}
-	if (current) {
-		args.push(current);
-	}
-	return args;
 }
 
 // Check if a scanner image is available locally

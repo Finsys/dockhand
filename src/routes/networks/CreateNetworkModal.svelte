@@ -37,6 +37,7 @@
 </script>
 
 <script lang="ts">
+	import { initialEnvPick } from '$lib/utils/env-pick-core';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import * as Tabs from '$lib/components/ui/tabs';
 	import * as Select from '$lib/components/ui/select';
@@ -46,7 +47,9 @@
 	import { TogglePill } from '$lib/components/ui/toggle-pill';
 	import { Plus, Trash2, Network, Settings, Tag, Layers, MonitorSmartphone, Share2, Cpu, Server, CircleOff, Globe, TriangleAlert } from 'lucide-svelte';
 	import * as Alert from '$lib/components/ui/alert';
-	import { currentEnvironment, appendEnvParam } from '$lib/stores/environment';
+	import { appendEnvParam } from '$lib/stores/environment';
+	import { environmentsInScope, fallbackEnv } from '$lib/stores/environment-scope';
+	import HeaderEnvPicker from '$lib/components/HeaderEnvPicker.svelte';
 	import { focusFirstInput } from '$lib/utils';
 
 	interface Props {
@@ -56,6 +59,13 @@
 	}
 
 	let { open = $bindable(), onClose, onSuccess }: Props = $props();
+
+	// In the multi-environment view the network has to land in a chosen environment;
+	// default to the current one. The selector renders only when several are in scope.
+	let targetEnvId = $state<number | null>(null);
+	$effect(() => {
+		if (open && targetEnvId == null) targetEnvId = initialEnvPick($environmentsInScope, null, $fallbackEnv?.id) ?? $fallbackEnv?.id ?? null;
+	});
 
 	// Form state
 	let name = $state('');
@@ -120,6 +130,7 @@
 		ipvlanMode = 'l2';
 		error = '';
 		errors = {};
+		targetEnvId = null;
 	}
 
 	async function handleSubmit() {
@@ -149,7 +160,7 @@
 		error = '';
 
 		try {
-			const envId = $currentEnvironment?.id;
+			const envId = targetEnvId ?? $fallbackEnv?.id;
 			const payload: Record<string, unknown> = {
 				name: name.trim(),
 				driver,
@@ -256,9 +267,10 @@
 <Dialog.Root bind:open onOpenChange={(isOpen) => { if (isOpen) focusFirstInput(); else handleClose(); }}>
 	<Dialog.Content class="max-w-3xl max-h-[90vh] overflow-y-auto">
 		<Dialog.Header>
-			<Dialog.Title class="flex items-center gap-2">
+			<Dialog.Title class="flex items-center gap-2 flex-wrap">
 				<Network class="w-5 h-5" />
 				{m.networks_create_title()}
+				<HeaderEnvPicker bind:value={targetEnvId} choices={$environmentsInScope} />
 			</Dialog.Title>
 			<Dialog.Description>{m.networks_create_description()}</Dialog.Description>
 		</Dialog.Header>

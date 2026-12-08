@@ -10,6 +10,7 @@ import type { RequestHandler } from './$types';
 /**
  * @openapi
  * summary: List containers for one environment (dockhand.hidden=true label is filtered out)
+ * description: When the environment's Docker daemon cannot be reached the list is empty and the response carries the header X-Dockhand-Env-Error: unreachable, so a client can tell an unreachable host from one with no containers.
  * query: env:integer Environment id — an empty array is returned if omitted (from GET /api/environments)
  * query: all:boolean Include stopped containers (default true; pass "false" to only show running ones)
  * resp-200: array<{id:string!, name:string!, image:string!, state:string!, status:string!}>
@@ -57,8 +58,9 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		if (!(error instanceof DockerConnectionError)) {
 			console.error('Error listing containers:', error);
 		}
-		// Return empty array instead of error to allow UI to load
-		return json([]);
+		// Return empty array instead of error to allow UI to load; the header tells a
+		// multi-environment view that this list is empty because the host is unreachable.
+		return json([], { headers: { 'X-Dockhand-Env-Error': 'unreachable' } });
 	}
 };
 

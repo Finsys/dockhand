@@ -647,10 +647,8 @@
 </svelte:head>
 
 <div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
-	<!-- Header with inline filters -->
-	<div class="shrink-0 flex flex-wrap justify-between items-center gap-3 min-h-8">
-		<div class="flex items-center gap-3">
-			<PageHeader icon={Activity} title={m.nav_activity()} count={visibleEnd > 0 ? `${visibleStart}-${visibleEnd}` : undefined} total={total > 0 ? total : undefined} countClass="min-w-32" />
+	<!-- Header (title + filters all ride in the top bar; nothing renders in-body here). -->
+	<PageHeader icon={Activity} title={m.nav_activity()} count={visibleEnd > 0 ? `${visibleStart}-${visibleEnd}` : undefined} total={total > 0 ? total : undefined} countClass="min-w-32">
 			<Badge variant="outline" class="gap-1.5 {($appSettings.eventCollectionMode || 'stream') === 'stream' ? 'text-green-500 border-green-500/50' : 'text-amber-500 border-amber-500/50'}">
 				{#if ($appSettings.eventCollectionMode || 'stream') === 'stream'}
 					<Wifi class="w-3 h-3" />
@@ -662,8 +660,7 @@
 					<span class="text-muted-foreground">{m.activity_mode_off()}</span>
 				{/if}
 			</Badge>
-		</div>
-		<div class="flex flex-wrap items-center gap-2">
+		<div class="flex items-center gap-2">
 			<!-- Container name search -->
 			<SearchInput bind:value={filterContainerName} placeholder={m.activity_filter_container_placeholder()} class="h-8 w-36 text-sm" />
 
@@ -790,7 +787,7 @@
 				</ConfirmPopover>
 			{/if}
 		</div>
-	</div>
+	</PageHeader>
 
 	<!-- DataGrid with Virtual Scrolling -->
 	{#if $environmentsStore.length === 0}

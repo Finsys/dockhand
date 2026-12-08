@@ -540,24 +540,25 @@
 						{/if}
 					</div>
 
-					<!-- Build & Uptime Info -->
-					<div class="flex items-center gap-4 text-xs text-muted-foreground">
+					<!-- Build & Uptime Info. flex-wrap so the three items drop to the next line as
+					     whole units in a narrow card instead of a long branch name breaking mid-word. -->
+					<div class="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
 						{#if BUILD_BRANCH}
-							<div class="flex items-center gap-1">
-								<GitBranch class="w-3 h-3" />
-								<span>{BUILD_BRANCH}</span>
+							<div class="flex items-center gap-1 min-w-0">
+								<GitBranch class="w-3 h-3 shrink-0" />
+								<span class="truncate max-w-[12rem]" title={BUILD_BRANCH}>{BUILD_BRANCH}</span>
 							</div>
 						{/if}
 						{#if BUILD_COMMIT}
 							<div class="flex items-center gap-1">
-								<Code class="w-3 h-3" />
-								<span>{BUILD_COMMIT.slice(0, 7)}{#if BUILD_DATE}&nbsp;({formatBuildDate(BUILD_DATE)}){/if}</span>
+								<Code class="w-3 h-3 shrink-0" />
+								<span class="whitespace-nowrap">{BUILD_COMMIT.slice(0, 7)}{#if BUILD_DATE}&nbsp;({formatBuildDate(BUILD_DATE)}){/if}</span>
 							</div>
 						{/if}
 						{#if serverUptime !== null}
-							<div class="flex items-center gap-1 min-w-[8.5rem]">
+							<div class="flex items-center gap-1">
 								<Clock class="w-3 h-3 shrink-0" />
-								<span class="tabular-nums">{m.settings_about_uptime({ uptime: formatUptime(serverUptime) })}</span>
+								<span class="tabular-nums whitespace-nowrap">{m.settings_about_uptime({ uptime: formatUptime(serverUptime) })}</span>
 							</div>
 						{/if}
 					</div>
@@ -749,30 +750,34 @@
 								{m.settings_about_license()}
 							</div>
 							<div class="text-sm pl-5">
-								<div class="flex items-center gap-2 flex-wrap">
-									<span class="text-muted-foreground">{m.settings_about_edition()}</span>
-									{#if $licenseStore.licenseType === 'enterprise'}
-										<span class="text-amber-500 font-medium flex items-center gap-1">
-											<Crown class="w-3.5 h-3.5 fill-current" />
-											Enterprise
-										</span>
-									{:else if $licenseStore.licenseType === 'smb'}
-										<span class="text-blue-500 font-medium flex items-center gap-1">
-											<Building2 class="w-3.5 h-3.5" />
-											SMB
-										</span>
-									{:else}
-										<span>Community</span>
-									{/if}
+								<div class="space-y-1">
+									<div class="flex items-center gap-2">
+										<span class="text-muted-foreground">{m.settings_about_edition()}</span>
+										{#if $licenseStore.licenseType === 'enterprise'}
+											<span class="text-amber-500 font-medium flex items-center gap-1">
+												<Crown class="w-3.5 h-3.5 fill-current" />
+												Enterprise
+											</span>
+										{:else if $licenseStore.licenseType === 'smb'}
+											<span class="text-blue-500 font-medium flex items-center gap-1">
+												<Building2 class="w-3.5 h-3.5" />
+												SMB
+											</span>
+										{:else}
+											<span>Community</span>
+										{/if}
+									</div>
 									{#if $licenseStore.isLicensed && $licenseStore.licensedTo}
-										<span class="text-muted-foreground/50">|</span>
-										<span class="text-muted-foreground">{m.settings_license_licensed_to()}</span>
-										<span>{$licenseStore.licensedTo}</span>
+										<div class="flex items-center gap-2">
+											<span class="text-muted-foreground">{m.settings_license_licensed_to()}</span>
+											<span>{$licenseStore.licensedTo}</span>
+										</div>
 									{/if}
-									<span class="text-muted-foreground/50">|</span>
-									<button class="text-primary hover:underline cursor-pointer" onclick={() => showLicenseModal = true}>{m.settings_about_terms()}</button>
-									<span class="text-muted-foreground/50">|</span>
-									<button class="text-primary hover:underline cursor-pointer" onclick={() => showPrivacyModal = true}>{m.settings_about_privacy()}</button>
+									<div class="flex items-center gap-2">
+										<button class="text-primary hover:underline cursor-pointer" onclick={() => showLicenseModal = true}>{m.settings_about_terms()}</button>
+										<span class="text-muted-foreground/50">|</span>
+										<button class="text-primary hover:underline cursor-pointer" onclick={() => showPrivacyModal = true}>{m.settings_about_privacy()}</button>
+									</div>
 								</div>
 								<div class="flex items-center gap-2 flex-wrap mt-3 pt-2 border-t border-border/50">
 									<a href="https://github.com/Finsys/dockhand/issues" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline inline-flex items-center gap-1.5 font-medium">

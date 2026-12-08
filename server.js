@@ -474,7 +474,12 @@ async function handleTerminalConnection(ws, url, connId) {
 	const shell = url.searchParams.get('shell') || '/bin/sh';
 	const user = url.searchParams.get('user') || 'root';
 	const envIdParam = url.searchParams.get('envId');
-	const envId = envIdParam ? parseInt(envIdParam, 10) : undefined;
+	// Mirror of parseTerminalEnvId in src/lib/server/terminal-envid-core.ts (server.js
+	// runs against ./build and cannot import the TS); keep the two in sync. An
+	// environment id is a positive integer; anything else resolves to undefined, the
+	// one canonical "no environment" value the auth gate and the router both use.
+	const parsedEnvId = envIdParam ? parseInt(envIdParam, 10) : undefined;
+	const envId = Number.isInteger(parsedEnvId) && parsedEnvId > 0 ? parsedEnvId : undefined;
 
 	if (!containerId) {
 		ws.send(JSON.stringify({ type: 'error', message: 'No container ID' }));

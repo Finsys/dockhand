@@ -116,9 +116,32 @@ export function getAllMetrics(limit = 60): MetricPoint[] {
 	return all.slice(0, limit);
 }
 
+export interface TopContainer {
+	id: string;
+	name: string;
+	displayName: string;
+	cpuPercent: number;
+	memoryPercent: number;
+}
+
+// envId -> the collector's latest busiest containers and when they arrived
+const topContainers = new Map<number, { at: number; list: TopContainer[] }>();
+
+/** Record the busiest containers the collector reported with an environment's metrics. */
+export function setTopContainers(envId: number, list: TopContainer[], at = Date.now()): void {
+	topContainers.set(envId, { at, list });
+}
+
+/** The collector's busiest containers for an environment, or null when none arrived within `maxAgeMs`. */
+export function getTopContainers(envId: number, maxAgeMs: number, now = Date.now()): TopContainer[] | null {
+	const entry = topContainers.get(envId);
+	return entry && now - entry.at <= maxAgeMs ? entry.list : null;
+}
+
 /**
  * Clear all metrics for an environment (e.g., when environment is deleted).
  */
 export function clearEnvironmentMetrics(envId: number): void {
 	store.delete(envId);
+	topContainers.delete(envId);
 }

@@ -1,6 +1,7 @@
 import { writable, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { splitPendingUpdates } from '$lib/utils/pending-update-rows';
+import { createEnvFetchGuard, type EnvFetchToken } from '$lib/utils/scoped-fetch-core';
 import type { ContainerInfo, ContainerStats } from '$lib/types';
 import { appendEnvParam, clearStaleEnvironment, environments } from '$lib/stores/environment';
 import { appSettings } from '$lib/stores/settings';
@@ -55,6 +56,8 @@ export interface ContainerStoreState {
 	loading: boolean;
 	/** The environment ID this data belongs to */
 	envId: number | null;
+	/** Why the last container-list fetch failed, kept instead of a toast by a quiet store */
+	loadError: string | null;
 }
 
 const INITIAL_STATE: ContainerStoreState = {
@@ -72,14 +75,19 @@ const INITIAL_STATE: ContainerStoreState = {
 	envHasScanning: false,
 	envVulnerabilityCriteria: 'never',
 	loading: true,
-	envId: null
+	envId: null,
+	loadError: null
 };
 
-function createContainerStore() {
+/**
+ * One environment's container state. `quiet` records a failed list fetch in `loadError`
+ * instead of toasting: a view of several environments refreshes all of them on a timer,
+ * and one offline host must not raise a toast every cycle.
+ */
+export function createContainerStore({ quiet = false }: { quiet?: boolean } = {}) {
 	const { subscribe, set, update } = writable<ContainerStoreState>({ ...INITIAL_STATE });
 
 	// In-flight request tracking to avoid duplicate concurrent fetches
-	let fetchingContainers = false;
 	let fetchingStats = false;
 
 	function patch(partial: Partial<ContainerStoreState>) {
@@ -126,15 +134,20 @@ function createContainerStore() {
 		return { label: 'cron', tooltip: cronExpression };
 	}
 
-	async function checkScannerSettings(envId: number | null) {
+	// These per-env settings loads trail the container fetch (same env switch race): a load
+	// superseded by a switch to another env must not paint its env's scanning/auto-update
+	// state onto the newer env. `stale` reports whether this load was superseded; its fetches
+	// carry the guard signal so a switch also aborts them.
+	async function checkScannerSettings(envId: number | null, token?: EnvFetchToken) {
+		const stale = () => token !== undefined && containersGuard.isStale(token);
 		if (!envId) {
-			patch({ envHasScanning: false, envVulnerabilityCriteria: 'never' });
+			if (!stale()) patch({ envHasScanning: false, envVulnerabilityCriteria: 'never' });
 			return;
 		}
 		try {
 			const [scannerResponse, updateCheckResponse] = await Promise.all([
-				fetch(`/api/settings/scanner?env=${envId}&settingsOnly=true`),
-				fetch(`/api/environments/${envId}/update-check`)
+				fetch(`/api/settings/scanner?env=${envId}&settingsOnly=true`, { signal: token?.signal }),
+				fetch(`/api/environments/${envId}/update-check`, { signal: token?.signal })
 			]);
 
 			let envHasScanning = false;
@@ -151,20 +164,21 @@ function createContainerStore() {
 				envVulnerabilityCriteria = data.settings?.vulnerabilityCriteria || 'never';
 			}
 
-			patch({ envHasScanning, envVulnerabilityCriteria });
+			if (!stale()) patch({ envHasScanning, envVulnerabilityCriteria });
 		} catch {
-			patch({ envHasScanning: false, envVulnerabilityCriteria: 'never' });
+			if (!stale()) patch({ envHasScanning: false, envVulnerabilityCriteria: 'never' });
 		}
 	}
 
-	async function fetchAutoUpdateSettings(envId: number | null) {
+	async function fetchAutoUpdateSettings(envId: number | null, token?: EnvFetchToken) {
+		const stale = () => token !== undefined && containersGuard.isStale(token);
 		const settings = new Map<string, AutoUpdateSetting>();
 		const envParam = envId ? `?env=${envId}` : '';
 
-		await checkScannerSettings(envId);
+		await checkScannerSettings(envId, token);
 
 		try {
-			const response = await fetch(`/api/auto-update${envParam}`);
+			const response = await fetch(`/api/auto-update${envParam}`, { signal: token?.signal });
 			if (response.ok) {
 				const data = await response.json();
 				for (const [containerName, setting] of Object.entries(data)) {
@@ -194,15 +208,25 @@ function createContainerStore() {
 				}
 			}
 		} catch (err) {
+			if (err instanceof DOMException && err.name === 'AbortError') return;
 			console.error('Failed to fetch auto-update settings:', err);
 		}
 
-		patch({ autoUpdateSettings: settings });
+		if (!stale()) patch({ autoUpdateSettings: settings });
 	}
 
+	const containersGuard = createEnvFetchGuard();
+
 	async function fetchContainersInternal(envId: number | null) {
-		if (!browser || !envId || fetchingContainers) return;
-		fetchingContainers = true;
+		if (!browser || !envId) return;
+
+		// A switch to a slow env A followed by a switch to env B must NOT end with A's late
+		// response painting A's containers under B's header. The guard aborts the previous
+		// load and makes this one the only non-stale token, so a superseded load neither
+		// applies its result nor clears the loading flag for the newer env.
+		const token = containersGuard.begin(envId);
+		// The same env already loading: it finishes, then loads once more (see the guard).
+		if (!token) return;
 
 		const state = get({ subscribe });
 		// Only show loading spinner if we have no cached data for this env
@@ -212,27 +236,43 @@ function createContainerStore() {
 		}
 
 		try {
-			const response = await fetch(appendEnvParam('/api/containers', envId));
+			const response = await fetch(appendEnvParam('/api/containers', envId), { signal: token.signal });
 			if (!response.ok) {
 				if (response.status === 404 && envId) {
 					clearStaleEnvironment(envId);
 					environments.refresh();
 					return;
 				}
-				toast.error(m.containersstore_load_failed());
+				// Blank the rows on a hard failure so a flagged-failed env in the multi
+				// view does not also keep contributing the previous load's stale rows.
+				if (containersGuard.isStale(token)) return;
+				if (quiet) patch({ data: [], loadError: `HTTP ${response.status}` });
+				else toast.error(m.containersstore_load_failed());
 				return;
 			}
 			const data: ContainerInfo[] = await response.json();
-			patch({ data, envId });
+			// A newer load (env switch) started while this one was in flight: drop this
+			// result rather than overwrite the newer env's data.
+			if (containersGuard.isStale(token)) return;
+			const envError = quiet ? response.headers.get('X-Dockhand-Env-Error') : null;
+			patch({ data, envId, loadError: envError });
 
 			// Fetch auto-update settings after containers load
-			await fetchAutoUpdateSettings(envId);
+			await fetchAutoUpdateSettings(envId, token);
 		} catch (error) {
+			// An abort is an intentional supersede, not a failure: stay silent and leave the
+			// newer load to own the state.
+			if (error instanceof DOMException && error.name === 'AbortError') return;
+			if (containersGuard.isStale(token)) return;
 			console.error('Failed to fetch containers:', error);
-			toast.error(m.containersstore_load_failed());
+			if (quiet) patch({ data: [], loadError: error instanceof Error ? error.message : String(error) });
+			else toast.error(m.containersstore_load_failed());
 		} finally {
-			patch({ loading: false });
-			fetchingContainers = false;
+			// Only the current (non-superseded) load clears the loading flag.
+			if (!containersGuard.isStale(token)) {
+				patch({ loading: false });
+			}
+			if (containersGuard.end(token)) void fetchContainersInternal(envId);
 		}
 	}
 
@@ -273,6 +313,9 @@ function createContainerStore() {
 				buffer = lines.pop() || '';
 
 				let currentEvent = '';
+				// One store update per network chunk: an update per stat re-renders every
+				// subscriber once per running container.
+				const batch: ContainerStats[] = [];
 				for (const line of lines) {
 					if (line.startsWith(':')) continue;
 
@@ -281,13 +324,7 @@ function createContainerStore() {
 					} else if (line.startsWith('data: ')) {
 						if (currentEvent === 'stat') {
 							try {
-								const stat: ContainerStats = JSON.parse(line.slice(6));
-								// Merge into existing stats map
-								update((s) => {
-									const newStats = new Map(s.stats);
-									newStats.set(stat.id, stat);
-									return { ...s, stats: newStats };
-								});
+								batch.push(JSON.parse(line.slice(6)));
 							} catch {
 								// Skip malformed data
 							}
@@ -295,6 +332,13 @@ function createContainerStore() {
 						// done/error events — just let the loop finish
 						currentEvent = '';
 					}
+				}
+				if (batch.length > 0) {
+					update((s) => {
+						const newStats = new Map(s.stats);
+						for (const stat of batch) newStats.set(stat.id, stat);
+						return { ...s, stats: newStats };
+					});
 				}
 			}
 		} catch (error: any) {
@@ -361,16 +405,26 @@ function createContainerStore() {
 		invalidate() {
 			statsAbortController?.abort();
 			fetchingStats = false;
+			// Abort an in-flight container load so the previous env's late response cannot
+			// repaint the new env's list.
+			containersGuard.abort();
 			set({
 				...INITIAL_STATE,
 				loading: true
 			});
 		},
 
+		/** Stop the stats stream but keep the data (environment left the multi-env scope). */
+		stopStats() {
+			statsAbortController?.abort();
+			fetchingStats = false;
+		},
+
 		/** Clear data without loading state (no environment selected) */
 		clear() {
 			statsAbortController?.abort();
 			fetchingStats = false;
+			containersGuard.abort();
 			set({ ...INITIAL_STATE, loading: false });
 		},
 

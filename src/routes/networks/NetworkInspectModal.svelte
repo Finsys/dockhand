@@ -4,7 +4,8 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Loader2, Network } from 'lucide-svelte';
 	import ModalHeader from '$lib/components/ModalHeader.svelte';
-	import { currentEnvironment, appendEnvParam } from '$lib/stores/environment';
+	import { environments, appendEnvParam } from '$lib/stores/environment';
+	import { fallbackEnv } from '$lib/stores/environment-scope';
 	import { formatDateTime } from '$lib/stores/settings';
 	import ContainerTile from '../containers/ContainerTile.svelte';
 	import ContainerInspectModal from '../containers/ContainerInspectModal.svelte';
@@ -14,9 +15,17 @@
 		open: boolean;
 		networkId: string;
 		networkName?: string;
+		/** The environment the network lives in; falls back to the current one. */
+		envId?: number | null;
 	}
 
-	let { open = $bindable(), networkId, networkName }: Props = $props();
+	let { open = $bindable(), networkId, networkName, envId = null }: Props = $props();
+
+	// Name the environment the network actually lives in, so the header does not
+	// mislabel a row from another host in the multi view.
+	const envName = $derived(
+		envId != null ? ($environments.find((e) => e.id === envId)?.name ?? $fallbackEnv?.name) : $fallbackEnv?.name
+	);
 
 	let loading = $state(true);
 	let error = $state('');
@@ -43,8 +52,8 @@
 		loading = true;
 		error = '';
 		try {
-			const envId = $currentEnvironment?.id ?? null;
-			const response = await fetch(appendEnvParam(`/api/networks/${networkId}/inspect`, envId));
+			const forEnv = envId ?? $fallbackEnv?.id ?? null;
+			const response = await fetch(appendEnvParam(`/api/networks/${networkId}/inspect`, forEnv));
 			if (!response.ok) {
 				throw new Error(m.networks_inspect_error_fetch());
 			}
@@ -66,7 +75,7 @@
 <Dialog.Root bind:open>
 	<Dialog.Content class="max-w-4xl max-h-[90vh] flex flex-col" onOpenAutoFocus={(e) => e.preventDefault()}>
 		<Dialog.Header class="shrink-0">
-			<ModalHeader icon={Network} title={m.networks_inspect_title()} name={networkName || networkId} />
+			<ModalHeader icon={Network} title={m.networks_inspect_title()} name={networkName || networkId} {envName} {envId} />
 		</Dialog.Header>
 
 		<div class="flex-1 overflow-auto space-y-4 min-h-0 pr-2">
@@ -217,4 +226,5 @@
 	bind:open={showContainerInspect}
 	containerId={inspectContainerId}
 	containerName={inspectContainerName}
+	envId={envId ?? $fallbackEnv?.id ?? null}
 />

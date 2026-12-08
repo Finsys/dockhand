@@ -2,13 +2,21 @@
 	<title>{m.nav_networks()} - Dockhand</title>
 </svelte:head>
 
+<script module lang="ts">
+	import { createViewCache } from '$lib/utils/view-cache';
+	// Last rows shown, kept across visits so the list renders at once (see view-cache.ts).
+	const viewCache = createViewCache<{ rows: unknown[]; failed: { envId: number; envName: string; error: string }[] }>();
+</script>
+
 <script lang="ts">
+	import type { BatchItem } from '$lib/utils/batch-groups-core';
 	import { onMount, onDestroy } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { SearchInput } from '$lib/components/ui/search-input';
 	import MultiSelectFilter from '$lib/components/MultiSelectFilter.svelte';
+	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
 	import { Trash2, Plus, Eye, Check, XCircle, RefreshCw, Icon, AlertTriangle, X, Network, Link, Copy, CopyPlus, Share2, Server, Globe, MonitorSmartphone, Cpu, CircleOff, GitGraph } from 'lucide-svelte';
 	import { broom } from '@lucide/lab';
 	import { copyToClipboard } from '$lib/utils/clipboard';
@@ -18,7 +26,16 @@
 	import ConnectContainerModal from './ConnectContainerModal.svelte';
 	import type { NetworkInfo } from '$lib/types';
 	import { currentEnvironment, environments, appendEnvParam, clearStaleEnvironment } from '$lib/stores/environment';
-	import { onDockerEvent, isNetworkListChange } from '$lib/stores/events';
+	import { environmentScope } from '$lib/stores/environment-scope';
+	// The environments store's first-fetch flag, so the no-environment empty state
+	// never flashes before the environment list has loaded.
+	const environmentsLoaded = environments.loaded;
+	import { fetchScopedResource } from '$lib/stores/scoped-fetch';
+	import { singleFlight, progressiveRows, replaceEnvRows, createEnvFetchGuard } from '$lib/utils/scoped-fetch-core';
+	import { viewScopeKey } from '$lib/utils/view-cache';
+	import type { ScopedResourceRow } from '$lib/utils/scoped-fetch-core';
+	import { rowKeyOf, envOfRow, rowEnvLabel } from '$lib/utils/scoped-row-core';
+	import { onDockerEvent, onScopedDockerEvents, isNetworkListChange } from '$lib/stores/events';
 	import CreateNetworkModal from './CreateNetworkModal.svelte';
 	import { canAccess } from '$lib/stores/auth';
 	import { EmptyState, NoEnvironment } from '$lib/components/ui/empty-state';
@@ -28,16 +45,64 @@
 	import NetworkGraphModal from './NetworkGraphModal.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 
-	type SortField = 'name' | 'driver' | 'containers' | 'subnet' | 'gateway';
+	type SortField = 'name' | 'driver' | 'containers' | 'subnet' | 'gateway' | 'environment';
 	type SortDirection = 'asc' | 'desc';
 
-	let networks = $state<NetworkInfo[]>([]);
-	let loading = $state(true);
+	// Several environments ticked in the selector show together. Every row then carries
+	// its own envId, and per-row actions go to that environment (envOf).
+	const multi = $derived($environmentScope.length >= 2);
+	type Row = NetworkInfo & { envId?: number; envName?: string; rowKey?: string };
+
+	const cachedView = viewCache.get(viewScopeKey($environmentScope, $currentEnvironment?.id));
+	let networks = $state<Row[]>((cachedView?.rows as Row[]) ?? []);
+	let loading = $state(!cachedView);
 	let envId = $state<number | null>(null);
+	let scopeFailed = $state<{ envId: number; envName: string; error: string }[]>(cachedView?.failed ?? []);
+	// The environment the open modal acts in (the row's env in the multi view).
+	let actionEnvId = $state<number | null>(null);
+
+	/** The environment a row belongs to: its own in the multi view (never a fallback), the page's otherwise. */
+	function envOf(n: { envId?: number } | null | undefined): number | null {
+		return envOfRow(n, multi ? null : envId);
+	}
+	/** The grid/selection key for a network: env-qualified in the multi view. */
+	function keyOf(n: Row): string {
+		return multi ? (n.rowKey ?? rowKeyOf(true, n.envId, n.id)) : n.id;
+	}
+	/** The row's environment NAME, resolved live so it is never a bare id mid-load. */
+	const envLabel = (row: Row) => rowEnvLabel(row, $environments);
 
 	// Polling interval - module scope for cleanup in onDestroy
 	let refreshInterval: ReturnType<typeof setInterval> | null = null;
-	let unsubscribeDockerEvent: (() => void) | null = null;
+	// List changes come live: the current environment's stream in the single view, one
+	// stream for all ticked environments in the multi view (a burst refetches the hosts it
+	// came from, once).
+	let eventRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+	const eventEnvs = new Set<number>();
+	// Keyed by a string so a re-emitted but unchanged scope does not reopen the streams.
+	const eventScopeKey = $derived(multi ? [...$environmentScope].sort((a, b) => a - b).join(',') : '');
+	$effect(() => {
+		const scope = eventScopeKey ? eventScopeKey.split(',').map(Number) : null;
+		const stop = scope
+			? onScopedDockerEvents(scope, (env, event) => {
+					if (!isNetworkListChange(event)) return;
+					eventEnvs.add(env);
+					if (eventRefreshTimer) clearTimeout(eventRefreshTimer);
+					eventRefreshTimer = setTimeout(() => {
+						eventRefreshTimer = null;
+						const ids = [...eventEnvs];
+						eventEnvs.clear();
+						refetchScopedEnvs(ids);
+					}, 300);
+				})
+			: onDockerEvent((event) => {
+					if (envId && isNetworkListChange(event)) fetchNetworks();
+				});
+		return () => {
+			stop();
+			if (eventRefreshTimer) clearTimeout(eventRefreshTimer);
+		};
+	});
 
 	// Search and sort state - with debounce
 	let searchInput = $state('');
@@ -116,6 +181,16 @@
 
 	// Multi-select state
 	let selectedNetworks = $state<Set<string>>(new Set());
+	// A selection belongs to the environments it was made in: the same names and ids
+	// exist on other hosts, so a switch must not carry it over.
+	const selectionEnvKey = $derived(multi ? $environmentScope.join(',') : String($currentEnvironment?.id ?? ''));
+	let selectionEnvKeySeen = '';
+	$effect(() => {
+		if (selectionEnvKey !== selectionEnvKeySeen) {
+			selectionEnvKeySeen = selectionEnvKey;
+			selectedNetworks = new Set();
+		}
+	});
 	let confirmBulkRemove = $state(false);
 
 	// Row highlighting state
@@ -125,12 +200,12 @@
 	let showBatchOpModal = $state(false);
 	let batchOpTitle = $state('');
 	let batchOpOperation = $state('');
-	let batchOpItems = $state<Array<{ id: string; name: string }>>([]);
+	let batchOpItems = $state<BatchItem[]>([]);
 
 	function bulkRemove() {
 		batchOpTitle = m.networks_list_batch_removing({ count: selectedInFilter.length });
 		batchOpOperation = 'remove';
-		batchOpItems = selectedInFilter.map(n => ({ id: n.id, name: n.name }));
+		batchOpItems = selectedInFilter.map((n: Row) => (multi ? { id: n.id, name: n.name, envId: n.envId, envName: n.envName } : { id: n.id, name: n.name }));
 		showBatchOpModal = true;
 	}
 
@@ -157,18 +232,39 @@
 	$effect(() => {
 		const env = $currentEnvironment;
 		const newEnvId = env?.id ?? null;
+		// The multi view refetches on scope changes; the current env changing there fetches nothing.
+		if (multi && initialFetchDone) {
+			envId = newEnvId;
+			return;
+		}
 
 		// Only fetch if environment actually changed or this is initial load
 		if (env && (newEnvId !== envId || !initialFetchDone)) {
 			envId = newEnvId;
 			initialFetchDone = true;
+			// Mark the scope the mount fetch covers so the scope effect does not refetch it.
+			lastScopeKey = $environmentScope.join(',');
 			fetchNetworks();
 		} else if (!env) {
 			// No environment - clear data and stop loading
+			networksGuard.abort();
 			envId = null;
 			networks = [];
 			loading = false;
 		}
+	});
+
+	// The multi view follows the ticked environments: refetch on scope change. The env effect
+	// records the mounted scope first, so the first run here is a no-op on mount.
+	let lastScopeKey = $state<string | null>(null);
+	$effect(() => {
+		const key = $environmentScope.join(',');
+		if (!initialFetchDone || key === lastScopeKey) return;
+		lastScopeKey = key;
+		scopeFailed = [];
+		// A run for the previous scope must not hold the new one back on a slow host.
+		fetchScopedNetworksOnce.abort();
+		fetchNetworks();
 	});
 
 	// Built-in Docker networks that shouldn't be removed
@@ -232,6 +328,9 @@
 				case 'gateway':
 					cmp = compareIps(getNetworkGateway(a), getNetworkGateway(b));
 					break;
+				case 'environment':
+					cmp = ((a as Row).envName ?? '').localeCompare((b as Row).envName ?? '');
+					break;
 			}
 			// Secondary sort by name for stability when primary values are equal
 			if (cmp === 0 && sortField !== 'name') {
@@ -245,18 +344,27 @@
 
 	// Selection helpers for the selection bar (must be after filteredNetworks)
 	const selectableNetworks = $derived(filteredNetworks.filter(n => !protectedNetworks.includes(n.name)));
+	// Selection keys by keyOf, so a network on two environments stays two selections.
 	const selectedInFilter = $derived(
-		selectableNetworks.filter(n => selectedNetworks.has(n.id))
+		selectableNetworks.filter(n => selectedNetworks.has(keyOf(n as Row)))
 	);
 
 	function selectNone() {
 		selectedNetworks = new Set();
 	}
 
+	const networksGuard = createEnvFetchGuard();
+
 	async function fetchNetworks() {
+		const cacheKey = viewScopeKey([], envId);
+		if (multi) return fetchScopedNetworksOnce();
+		// A slow load for env A must not repaint the list after a switch to env B.
+		const token = networksGuard.begin(envId);
+		// The same env already loading: it finishes, then loads once more (see the guard).
+		if (!token) return;
 		loading = true;
 		try {
-			const response = await fetch(appendEnvParam('/api/networks', envId));
+			const response = await fetch(appendEnvParam('/api/networks', envId), { signal: token.signal });
 			if (!response.ok) {
 				// Handle stale environment ID (e.g., after database reset)
 				if (response.status === 404 && envId) {
@@ -266,39 +374,97 @@
 				}
 				throw new Error(`HTTP ${response.status}: ${response.statusText}`);
 			}
-			networks = await response.json();
+			const data = await response.json();
+			// The scope can flip to multi, or the env can change, while this single-env fetch
+			// is in flight; do not clobber the newer view with this environment's data.
+			if (multi || networksGuard.isStale(token)) return;
+			networks = data;
+			scopeFailed = [];
+			viewCache.set(cacheKey, { rows: data, failed: [] });
 		} catch (error) {
+			if (error instanceof DOMException && error.name === 'AbortError') return;
 			console.error('Failed to fetch networks:', error);
+			toast.error(m.networks_list_toast_load_failed());
+		} finally {
+			if (!networksGuard.isStale(token)) loading = false;
+			if (networksGuard.end(token)) void fetchNetworks();
+		}
+	}
+
+	// Fetch networks for every environment in scope and show them together.
+	// Docker events and scope changes can fire faster than a whole scope loads: one load
+	// at a time, the rest coalesce into one more, so an older load never lands last.
+	const fetchScopedNetworksOnce = singleFlight(fetchScopedNetworks);
+	async function networksOf(id: number, signal?: AbortSignal): Promise<NetworkInfo[]> {
+		const res = await fetch(appendEnvParam('/api/networks', id), { signal });
+		if (!res.ok) throw new Error(`HTTP ${res.status}`);
+		return (await res.json()) as NetworkInfo[];
+	}
+
+	// A list event from one host refetches that host only and swaps its rows in.
+	async function refetchScopedEnvs(ids: number[]) {
+		const wanted = ids.filter((id) => $environmentScope.includes(id));
+		if (!multi || wanted.length === 0) return;
+		const merged = await fetchScopedResource<NetworkInfo>(wanted, (id) => networksOf(id), (n) => n.id);
+		if (!multi) return;
+		const next = replaceEnvRows({ rows: networks as Row[], failed: scopeFailed }, { envIds: wanted, rows: merged.rows, failed: merged.failed }, $environmentScope);
+		networks = next.rows as ScopedResourceRow<NetworkInfo>[];
+		scopeFailed = next.failed;
+	}
+
+	async function fetchScopedNetworks(signal?: AbortSignal) {
+		const cacheKey = viewScopeKey($environmentScope, envId);
+		loading = true;
+		try {
+			const merged = await fetchScopedResource<NetworkInfo>(
+				$environmentScope,
+				(id) => networksOf(id, signal),
+				(n) => n.id,
+				signal,
+				(partial, pending) => {
+					if (!multi || signal?.aborted) return;
+					networks = progressiveRows(partial.rows, networks as Row[], pending) as ScopedResourceRow<NetworkInfo>[];
+					scopeFailed = partial.failed;
+					loading = false;
+				}
+			);
+			if (!multi || signal?.aborted) return;
+			networks = merged.rows as ScopedResourceRow<NetworkInfo>[];
+			scopeFailed = merged.failed;
+			viewCache.set(cacheKey, { rows: merged.rows, failed: merged.failed });
+		} catch (error) {
+			console.error('Failed to fetch networks across environments:', error);
 			toast.error(m.networks_list_toast_load_failed());
 		} finally {
 			loading = false;
 		}
 	}
 
-	async function removeNetwork(id: string, name: string) {
+	async function removeNetwork(id: string, name: string, env: number | null = multi ? null : envId) {
+		const key = rowKeyOf(multi, env, id);
 		deleteError = null;
 		if (protectedNetworks.includes(name)) {
-			deleteError = { id, message: m.networks_list_error_builtin({ name }) };
+			deleteError = { id: key, message: m.networks_list_error_builtin({ name }) };
 			toast.error(m.networks_list_error_builtin({ name }));
-			clearErrorAfterDelay(id);
+			clearErrorAfterDelay(key);
 			return;
 		}
 		try {
-			const response = await fetch(appendEnvParam(`/api/networks/${id}`, envId), { method: 'DELETE' });
+			const response = await fetch(appendEnvParam(`/api/networks/${id}`, env), { method: 'DELETE' });
 			if (!response.ok) {
 				const data = await response.json();
-				deleteError = { id, message: data.details || m.networks_list_error_remove() };
+				deleteError = { id: key, message: data.details || m.networks_list_error_remove() };
 				toast.error(m.networks_list_toast_remove_failed({ name }));
-				clearErrorAfterDelay(id);
+				clearErrorAfterDelay(key);
 				return;
 			}
 			toast.success(m.networks_list_toast_removed({ name }));
 			await fetchNetworks();
 		} catch (error) {
 			console.error('Failed to remove network:', error);
-			deleteError = { id, message: m.networks_list_error_remove() };
+			deleteError = { id: key, message: m.networks_list_error_remove() };
 			toast.error(m.networks_list_toast_remove_failed({ name }));
-			clearErrorAfterDelay(id);
+			clearErrorAfterDelay(key);
 		}
 	}
 
@@ -343,14 +509,16 @@
 		}
 	}
 
-	function inspectNetwork(network: NetworkInfo) {
+	function inspectNetwork(network: Row) {
 		inspectNetworkId = network.id;
 		inspectNetworkName = network.name;
+		actionEnvId = envOf(network);
 		showInspectModal = true;
 	}
 
-	function openConnectModal(network: NetworkInfo) {
+	function openConnectModal(network: Row) {
 		connectNetwork = network;
+		actionEnvId = envOf(network);
 		showConnectModal = true;
 	}
 
@@ -358,10 +526,10 @@
 		showGraphModal = true;
 	}
 
-	async function disconnectContainer(networkId: string, networkName: string, containerId: string, containerName: string) {
+	async function disconnectContainer(networkId: string, networkName: string, containerId: string, containerName: string, env: number | null = multi ? null : envId) {
 		disconnectingContainerId = containerId;
 		try {
-			const response = await fetch(appendEnvParam(`/api/networks/${networkId}/disconnect`, envId), {
+			const response = await fetch(appendEnvParam(`/api/networks/${networkId}/disconnect`, env), {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ containerId, containerName })
@@ -391,7 +559,7 @@
 		}
 	}
 
-	async function duplicateNetwork(network: NetworkInfo) {
+	async function duplicateNetwork(network: Row) {
 		try {
 			const newName = `${network.name}-copy`;
 			const body: any = {
@@ -410,7 +578,7 @@
 				};
 			}
 
-			const response = await fetch(appendEnvParam('/api/networks', envId), {
+			const response = await fetch(appendEnvParam('/api/networks', envOf(network)), {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(body)
@@ -455,7 +623,7 @@
 
 	// Handle tab visibility changes (e.g., user switches back from another tab)
 	function handleVisibilityChange() {
-		if (document.visibilityState === 'visible' && envId) {
+		if (document.visibilityState === 'visible' && (multi || envId)) {
 			fetchNetworks();
 		}
 	}
@@ -467,15 +635,8 @@
 		document.addEventListener('visibilitychange', handleVisibilityChange);
 		document.addEventListener('resume', handleVisibilityChange);
 
-		// Subscribe to network events (SSE connection is global in layout)
-		unsubscribeDockerEvent = onDockerEvent((event) => {
-			if (envId && isNetworkListChange(event)) {
-				fetchNetworks();
-			}
-		});
-
 		refreshInterval = setInterval(() => {
-			if (envId) fetchNetworks();
+			if (multi || envId) fetchNetworks();
 		}, 30000);
 
 		// Note: In Svelte 5, cleanup must be in onDestroy, not returned from onMount
@@ -483,6 +644,9 @@
 
 	// Cleanup on component destroy
 	onDestroy(() => {
+		// A load in flight must not finish, or run once more, after the page is gone.
+		networksGuard.abort();
+		fetchScopedNetworksOnce.abort();
 		// Clear polling interval
 		if (refreshInterval) {
 			clearInterval(refreshInterval);
@@ -490,10 +654,6 @@
 		}
 
 		// Unsubscribe from Docker events
-		if (unsubscribeDockerEvent) {
-			unsubscribeDockerEvent();
-			unsubscribeDockerEvent = null;
-		}
 
 		document.removeEventListener('visibilitychange', handleVisibilityChange);
 		document.removeEventListener('resume', handleVisibilityChange);
@@ -504,7 +664,7 @@
 
 <div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
 	<div class="shrink-0 flex flex-wrap justify-between items-center gap-3 min-h-8">
-		<PageHeader icon={Network} title={m.nav_networks()} count={networks.length} />
+		<PageHeader icon={Network} title={m.nav_networks()} count={filteredNetworks.length} total={networks.length} countClass="min-w-20" />
 		<div class="flex flex-wrap items-center gap-2">
 			<SearchInput bind:value={searchInput} placeholder={m.networks_list_search_placeholder()} class="h-8 w-48 text-sm" />
 			<!-- Driver filter -->
@@ -521,7 +681,7 @@
 				placeholder={m.networks_list_filter_scope()}
 				pluralLabel={m.networks_list_filter_scope_plural()}
 			/>
-			{#if $canAccess('networks', 'remove')}
+			{#if $canAccess('networks', 'remove') && !multi}
 			<ConfirmPopover
 				localized
 				open={confirmPrune}
@@ -553,10 +713,12 @@
 				<RefreshCw class="w-3.5 h-3.5" />
 				{m.networks_list_refresh()}
 			</Button>
+			{#if !multi}
 			<Button size="sm" variant="outline" onclick={openGraphModal}>
 				<GitGraph class="w-3.5 h-3.5" />
 				{m.networks_list_view_graph()}
 			</Button>
+			{/if}
 			{#if $canAccess('networks', 'create')}
 			<Button size="sm" variant="outline" onclick={() => showCreateModal = true}>
 				<Plus class="w-3.5 h-3.5" />
@@ -565,6 +727,13 @@
 			{/if}
 		</div>
 	</div>
+
+	{#if scopeFailed.length > 0}
+		<div class="shrink-0 flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
+			<AlertTriangle class="w-3.5 h-3.5 shrink-0" />
+			{m.hostinfo_scope_load_failed({ names: scopeFailed.map((f) => f.envName).join(', ') })}
+		</div>
+	{/if}
 
 	<!-- Selection bar - always reserve space to prevent layout shift -->
 	<div class="h-4 shrink-0">
@@ -601,7 +770,7 @@
 		{/if}
 	</div>
 
-	{#if !loading && ($environments.length === 0 || !$currentEnvironment)}
+	{#if !loading && ($environmentsLoaded && $environments.length === 0 || (!multi && !$currentEnvironment && $environmentsLoaded && $environmentScope.length === 0))}
 		<NoEnvironment />
 	{:else if !loading && networks.length === 0}
 		<EmptyState
@@ -612,16 +781,18 @@
 	{:else}
 		<DataGrid
 			data={filteredNetworks}
-			keyField="id"
+			keyField={multi ? 'rowKey' : 'id'}
 			gridId="networks"
 			loading={loading}
 			selectable
 			bind:selectedKeys={selectedNetworks}
 			selectableFilter={(n) => !protectedNetworks.includes(n.name)}
+			showColumns={multi ? ['environment'] : []}
+			hideColumns={multi ? [] : ['environment']}
 			sortState={{ field: sortField, direction: sortDirection }}
 			onSortChange={(state) => { sortField = state.field as SortField; sortDirection = state.direction; }}
 			highlightedKey={highlightedRowId}
-			onRowClick={(network) => { highlightedRowId = highlightedRowId === network.id ? null : network.id; }}
+			onRowClick={(network) => { const k = keyOf(network as Row); highlightedRowId = highlightedRowId === k ? null : k; }}
 		>
 			{#snippet cell(column, network, rowState)}
 				{@const containerCount = Object.keys(network.containers || {}).length}
@@ -646,9 +817,15 @@
 					<code class="text-xs">{getGateway(network)}</code>
 				{:else if column.id === 'containers'}
 					<span class="text-xs {containerCount > 0 ? '' : 'text-muted-foreground'}">{containerCount}</span>
+				{:else if column.id === 'environment'}
+					{@const envRow = $environments.find((e) => e.id === envOf(network as Row))}
+					<span class="flex items-center gap-1.5 text-xs truncate">
+						{#if envRow}<EnvironmentIcon icon={envRow.icon || 'globe'} envId={envRow.id} class="w-3.5 h-3.5 shrink-0 text-muted-foreground" />{/if}
+						<span class="truncate">{envLabel(network as Row)}</span>
+					</span>
 				{:else if column.id === 'actions'}
 					<div class="flex items-center justify-end gap-1">
-						{#if deleteError?.id === network.id}
+						{#if deleteError?.id === keyOf(network as Row)}
 							<div class="absolute bottom-full right-0 mb-1 z-50 bg-destructive text-destructive-foreground rounded-md shadow-lg p-2 text-xs flex items-start gap-2 max-w-lg w-max">
 								<AlertTriangle class="w-3 h-3 flex-shrink-0 mt-0.5" />
 								<span class="break-words">{deleteError.message}</span>
@@ -698,13 +875,13 @@
 						{#if !isProtected && $canAccess('networks', 'remove')}
 						<ConfirmPopover
 							localized
-							open={confirmDeleteId === network.id}
+							open={confirmDeleteId === keyOf(network as Row)}
 							action={m.confirm_action_delete()}
 							itemType={m.networks_item_network()}
 							itemName={network.name}
 							title={m.networks_list_remove()}
-							onConfirm={() => removeNetwork(network.id, network.name)}
-							onOpenChange={(open) => confirmDeleteId = open ? network.id : null}
+							onConfirm={() => removeNetwork(network.id, network.name, envOf(network))}
+							onOpenChange={(open) => confirmDeleteId = open ? keyOf(network as Row) : null}
 						>
 							{#snippet children({ open })}
 								<Trash2 class="grid-action-icon grid-action-delete {open ? 'text-destructive' : 'text-muted-foreground hover:text-destructive'}" />
@@ -728,12 +905,13 @@
 	bind:open={showInspectModal}
 	networkId={inspectNetworkId}
 	networkName={inspectNetworkName}
+	envId={multi ? actionEnvId : envId}
 />
 
 <ConnectContainerModal
 	bind:open={showConnectModal}
 	network={connectNetwork}
-	{envId}
+	envId={multi ? actionEnvId : envId}
 	onSuccess={fetchNetworks}
 />
 

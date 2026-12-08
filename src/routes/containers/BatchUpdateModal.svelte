@@ -17,17 +17,29 @@
 	import { watchJob } from '$lib/utils/sse-fetch';
 	import { m } from '$lib/paraglide/messages.js';
 
+	interface EnvGroup {
+		envId: number;
+		envName: string;
+		containerIds: string[];
+	}
+
 	interface Props {
 		open: boolean;
 		containerIds: string[];
 		containerNames: Map<string, string>;
 		envId: number | null;
+		/** Multi-env "update all": one stream per environment, run in sequence. When set it
+		 *  supersedes containerIds/envId. An environment whose stream fails to start is
+		 *  skipped (its containers marked failed) and the rest still run. */
+		envGroups?: EnvGroup[];
 		vulnerabilityCriteria?: VulnerabilityCriteria;
+		/** Multi view: each environment's own scanner policy decides, not vulnerabilityCriteria. */
+		criteriaPerEnv?: boolean;
 		onClose: () => void;
 		onComplete: (results: { success: string[]; failed: string[]; blocked: string[] }) => void;
 	}
 
-	let { open = $bindable(), containerIds, containerNames, envId, vulnerabilityCriteria = 'never', onClose, onComplete }: Props = $props();
+	let { open = $bindable(), containerIds, containerNames, envId, envGroups, vulnerabilityCriteria = 'never', criteriaPerEnv = false, onClose, onComplete }: Props = $props();
 
 	interface PullLogEntry {
 		status: string;
@@ -64,6 +76,9 @@
 	}
 
 	interface ContainerProgress {
+		/** Env-qualified when several environments run: one daemon added twice repeats an id. */
+		key: string;
+		envId: number | null;
 		containerId: string;
 		containerName: string;
 		step: StepType;
@@ -83,6 +98,7 @@
 	// prevents a stale background poll from clobbering the next run (#1094).
 	let runId = 0;
 	let progress = $state<ContainerProgress[]>([]);
+	const progressKey = (env: number | null, id: string) => (env === null || env < 0 ? id : `${env}:${id}`);
 	let progressListEl = $state<HTMLDivElement | null>(null);
 	let scrollTick = $state(0);
 	let userScrolledUp = $state(false);
@@ -142,160 +158,238 @@
 		return entry.message;
 	}
 
+	// Outcome ids accumulated across one or more env streams, plus the running count of
+	// containers finished so far (the global N in "N/total" when several envs run in turn).
+	interface Accum {
+		successIds: string[];
+		failedIds: string[];
+		blockedIds: string[];
+		done: number;
+	}
+
+	/** The environment's blocking policy; none when it has no scanner. */
+	async function criteriaFor(env: number): Promise<VulnerabilityCriteria> {
+		try {
+			const [scannerRes, policyRes] = await Promise.all([
+				fetch(`/api/settings/scanner?env=${env}&settingsOnly=true`),
+				fetch(`/api/environments/${env}/update-check`)
+			]);
+			const scanner = scannerRes.ok ? ((await scannerRes.json()).settings?.scanner ?? 'none') : 'none';
+			if (scanner === 'none' || !policyRes.ok) return 'never';
+			return (await policyRes.json()).settings?.vulnerabilityCriteria || 'never';
+		} catch {
+			return 'never';
+		}
+	}
+
+	// Stream one environment's batch update into the shared progress/summary state. Returns
+	// when that env's job completes (or fails to start). Mutates `acc` with its outcomes.
+	// `targetEnvId === null` is the single-env path (the current environment).
+	async function streamEnv(targetEnvId: number | null, ids: string[], acc: Accum, myRunId: number): Promise<void> {
+		if (ids.length === 0) return;
+		const keyFor = (id: string) => progressKey(targetEnvId, id);
+		const criteria = criteriaPerEnv && targetEnvId !== null ? await criteriaFor(targetEnvId) : vulnerabilityCriteria;
+		const response = await fetch(appendEnvParam('/api/containers/batch-update-stream', targetEnvId), {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ containerIds: ids, vulnerabilityCriteria: criteria })
+		});
+
+		if (!response.ok) {
+			const data = await response.json().catch(() => ({}));
+			throw new Error(data.error || m.containers_batchupdate_start_failed());
+		}
+
+		const { jobId } = await response.json();
+
+		await watchJob(jobId, (line) => {
+			// If the user closed the modal (or started another run), drop the line.
+			if (myRunId !== runId) return;
+			try {
+				const data = line.data as any;
+				scrollTick++;
+
+				if (data.type === 'start') {
+					// Each env reports its own total; the global total is fixed up front,
+					// so ignore the per-env 'start' total in multi.
+				} else if (data.type === 'progress') {
+					currentIndex = acc.done + data.current;
+
+					// Update or add progress entry
+					const existingIndex = progress.findIndex(p => p.key === keyFor(data.containerId));
+					if (existingIndex >= 0) {
+						progress[existingIndex].step = data.step;
+						progress[existingIndex].success = data.success;
+						progress[existingIndex].error = data.error;
+						progress = [...progress]; // Trigger reactivity
+					} else {
+						progress = [...progress, {
+							key: keyFor(data.containerId),
+							envId: targetEnvId,
+							containerId: data.containerId,
+							containerName: data.containerName,
+							step: data.step,
+							success: data.success,
+							error: data.error,
+							pullLogs: [],
+							scanLogs: [],
+							showLogs: true,
+						}];
+					}
+
+					// Track success/failed for onComplete callback
+					if (data.success === true) {
+						acc.successIds.push(data.containerId);
+					} else if (data.success === false && data.step === 'failed') {
+						acc.failedIds.push(data.containerId);
+					}
+				} else if (data.type === 'pull_log') {
+				const pullStatus = pullLogStatus({ status: data.pullStatus, message: data.pullMessage }) ?? data.pullStatus;
+					// Add pull log to the container's log list
+					const containerProgress = progress.find(p => p.key === keyFor(data.containerId));
+					if (containerProgress) {
+						// For layer progress, update existing entry or add new
+						if (data.pullId) {
+							const existingLog = containerProgress.pullLogs.find((l: any) => l.id === data.pullId);
+							if (existingLog) {
+								existingLog.status = pullStatus;
+								existingLog.progress = data.pullProgress;
+							} else {
+								containerProgress.pullLogs.push({
+									status: pullStatus,
+									id: data.pullId,
+									progress: data.pullProgress
+								});
+							}
+						} else {
+							// General status message (no layer ID)
+							containerProgress.pullLogs.push({
+								status: pullStatus
+							});
+						}
+						progress = [...progress]; // Trigger reactivity
+					}
+				} else if (data.type === 'scan_start') {
+					// Update step to scanning
+					const containerProgress = progress.find(p => p.key === keyFor(data.containerId));
+					if (containerProgress) {
+						containerProgress.step = 'scanning';
+						progress = [...progress];
+					}
+				} else if (data.type === 'scan_log') {
+					// Add scan log to the container's log list
+					const containerProgress = progress.find(p => p.key === keyFor(data.containerId));
+					if (containerProgress) {
+						containerProgress.scanLogs.push({
+							scanner: data.scanner,
+							message: data.message
+						});
+						progress = [...progress];
+					}
+				} else if (data.type === 'scan_complete') {
+					// Store scan result, individual scanner results, and vulnerabilities
+					const containerProgress = progress.find(p => p.key === keyFor(data.containerId));
+					if (containerProgress) {
+						// Add combined summary log when multiple scanners were used
+						if (data.message && data.scannerResults && data.scannerResults.length > 1) {
+							containerProgress.scanLogs.push({ message: data.message });
+						}
+						containerProgress.scannerResults = data.scannerResults;
+						containerProgress.vulnerabilities = data.vulnerabilities;
+						progress = [...progress];
+					}
+				} else if (data.type === 'blocked') {
+					// Mark container as blocked
+					const existingIndex = progress.findIndex(p => p.key === keyFor(data.containerId));
+					if (existingIndex >= 0) {
+						progress[existingIndex].step = 'blocked';
+						progress[existingIndex].success = false;
+						progress[existingIndex].scannerResults = data.scannerResults;
+						progress[existingIndex].blockReason = data.blockReason;
+						progress = [...progress];
+					}
+					acc.blockedIds.push(data.containerId);
+					currentIndex = acc.done + data.current;
+				} else if (data.type === 'complete') {
+					// Sum this env's tallies into the running summary (one env per 'complete').
+					const s = data.summary ?? { total: 0, success: 0, failed: 0, blocked: 0 };
+					summary = summary
+						? { total: summary.total + s.total, success: summary.success + s.success, failed: summary.failed + s.failed, blocked: summary.blocked + s.blocked }
+						: { ...s };
+				} else if (data.type === 'error') {
+					status = 'error';
+					errorMessage = data.error || m.containers_batchupdate_unknown_error();
+				}
+			} catch (e) {
+				console.error('Failed to process job line:', e);
+			}
+		});
+
+		acc.done += ids.length;
+	}
+
 	async function startUpdate() {
-		if (containerIds.length === 0) return;
+		// Multi: one stream per environment, in sequence; single: one stream, current env.
+		const groups: EnvGroup[] = envGroups && envGroups.length > 0
+			? envGroups
+			: [{ envId: -1, envName: '', containerIds }];
+		const total = groups.reduce((n, g) => n + g.containerIds.length, 0);
+		if (total === 0) return;
 
 		const myRunId = ++runId;
 		status = 'updating';
 		progress = [];
 		currentIndex = 0;
-		totalCount = containerIds.length;
+		totalCount = total;
 		summary = null;
 		errorMessage = '';
 
-		try {
-			const response = await fetch(appendEnvParam('/api/containers/batch-update-stream', envId), {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ containerIds, vulnerabilityCriteria })
-			});
-
-			if (!response.ok) {
-				const data = await response.json();
-				throw new Error(data.error || m.containers_batchupdate_start_failed());
-			}
-
-			const { jobId } = await response.json();
-			const successIds: string[] = [];
-			const failedIds: string[] = [];
-			const blockedIds: string[] = [];
-
-			await watchJob(jobId, (line) => {
-				// If the user closed the modal (or started another run), drop the line.
+		const acc: Accum = { successIds: [], failedIds: [], blockedIds: [], done: 0 };
+		for (const g of groups) {
+			if (myRunId !== runId) return; // modal closed between envs
+			try {
+				await streamEnv(envGroups ? g.envId : envId, g.containerIds, acc, myRunId);
+			} catch (error: any) {
+				console.error('Failed to update containers:', error);
 				if (myRunId !== runId) return;
-				try {
-					const data = line.data as any;
-					scrollTick++;
-
-					if (data.type === 'start') {
-						totalCount = data.total;
-					} else if (data.type === 'progress') {
-						currentIndex = data.current;
-
-						// Update or add progress entry
-						const existingIndex = progress.findIndex(p => p.containerId === data.containerId);
-						if (existingIndex >= 0) {
-							progress[existingIndex].step = data.step;
-							progress[existingIndex].success = data.success;
-							progress[existingIndex].error = data.error;
-							progress = [...progress]; // Trigger reactivity
-						} else {
-							progress = [...progress, {
-								containerId: data.containerId,
-								containerName: data.containerName,
-								step: data.step,
-								success: data.success,
-								error: data.error,
-								pullLogs: [],
-								scanLogs: [],
-								showLogs: true,
-							}];
-						}
-
-						// Track success/failed for onComplete callback
-						if (data.success === true) {
-							successIds.push(data.containerId);
-						} else if (data.success === false && data.step === 'failed') {
-							failedIds.push(data.containerId);
-						}
-					} else if (data.type === 'pull_log') {
-					const pullStatus = pullLogStatus({ status: data.pullStatus, message: data.pullMessage }) ?? data.pullStatus;
-						// Add pull log to the container's log list
-						const containerProgress = progress.find(p => p.containerId === data.containerId);
-						if (containerProgress) {
-							// For layer progress, update existing entry or add new
-							if (data.pullId) {
-								const existingLog = containerProgress.pullLogs.find((l: any) => l.id === data.pullId);
-								if (existingLog) {
-									existingLog.status = pullStatus;
-									existingLog.progress = data.pullProgress;
-								} else {
-									containerProgress.pullLogs.push({
-										status: pullStatus,
-										id: data.pullId,
-										progress: data.pullProgress
-									});
-								}
-							} else {
-								// General status message (no layer ID)
-								containerProgress.pullLogs.push({
-									status: pullStatus
-								});
-							}
-							progress = [...progress]; // Trigger reactivity
-						}
-					} else if (data.type === 'scan_start') {
-						// Update step to scanning
-						const containerProgress = progress.find(p => p.containerId === data.containerId);
-						if (containerProgress) {
-							containerProgress.step = 'scanning';
-							progress = [...progress];
-						}
-					} else if (data.type === 'scan_log') {
-						// Add scan log to the container's log list
-						const containerProgress = progress.find(p => p.containerId === data.containerId);
-						if (containerProgress) {
-							containerProgress.scanLogs.push({
-								scanner: data.scanner,
-								message: data.message
-							});
-							progress = [...progress];
-						}
-					} else if (data.type === 'scan_complete') {
-						// Store scan result, individual scanner results, and vulnerabilities
-						const containerProgress = progress.find(p => p.containerId === data.containerId);
-						if (containerProgress) {
-							// Add combined summary log when multiple scanners were used
-							if (data.message && data.scannerResults && data.scannerResults.length > 1) {
-								containerProgress.scanLogs.push({ message: data.message });
-							}
-							containerProgress.scannerResults = data.scannerResults;
-							containerProgress.vulnerabilities = data.vulnerabilities;
-							progress = [...progress];
-						}
-					} else if (data.type === 'blocked') {
-						// Mark container as blocked
-						const existingIndex = progress.findIndex(p => p.containerId === data.containerId);
-						if (existingIndex >= 0) {
-							progress[existingIndex].step = 'blocked';
-							progress[existingIndex].success = false;
-							progress[existingIndex].scannerResults = data.scannerResults;
-							progress[existingIndex].blockReason = data.blockReason;
-							progress = [...progress];
-						}
-						blockedIds.push(data.containerId);
-						currentIndex = data.current;
-					} else if (data.type === 'complete') {
-						status = 'complete';
-						summary = data.summary;
-						for (const item of progress) {
-							item.showLogs = false;
-						}
-						onComplete({ success: successIds, failed: failedIds, blocked: blockedIds });
-					} else if (data.type === 'error') {
-						status = 'error';
-						errorMessage = data.error || m.containers_batchupdate_unknown_error();
+				if (envGroups) {
+					// One environment could not start (offline / error). Mark its containers
+					// failed and carry on with the rest, mirroring scan-all's drop-not-fail.
+					for (const id of g.containerIds) {
+						const key = progressKey(g.envId, id);
+						if (progress.some(p => p.key === key)) continue;
+						acc.failedIds.push(id);
+						progress = [...progress, {
+							key,
+							envId: g.envId,
+							containerId: id,
+							containerName: containerNames.get(id) ?? id,
+							step: 'failed',
+							success: false,
+							error: error.message || m.containers_batchupdate_failed(),
+							pullLogs: [],
+							scanLogs: [],
+							showLogs: false,
+						}];
 					}
-				} catch (e) {
-					console.error('Failed to process job line:', e);
+					summary = summary
+						? { ...summary, total: summary.total + g.containerIds.length, failed: summary.failed + g.containerIds.length }
+						: { total: g.containerIds.length, success: 0, failed: g.containerIds.length, blocked: 0 };
+					acc.done += g.containerIds.length;
+					currentIndex = acc.done;
+				} else {
+					status = 'error';
+					errorMessage = error.message || m.containers_batchupdate_failed();
+					return;
 				}
-			});
-		} catch (error: any) {
-			console.error('Failed to update containers:', error);
-			if (myRunId !== runId) return;
-			status = 'error';
-			errorMessage = error.message || m.containers_batchupdate_failed();
+			}
 		}
+
+		if (myRunId !== runId) return;
+		status = 'complete';
+		if (!summary) summary = { total, success: acc.successIds.length, failed: acc.failedIds.length, blocked: acc.blockedIds.length };
+		for (const item of progress) item.showLogs = false;
+		onComplete({ success: acc.successIds, failed: acc.failedIds, blocked: acc.blockedIds });
 	}
 
 	function handleClose() {
@@ -324,8 +418,8 @@
 		}
 	}
 
-	function toggleLogs(containerId: string) {
-		const item = progress.find(p => p.containerId === containerId);
+	function toggleLogs(key: string) {
+		const item = progress.find(p => p.key === key);
 		if (item) {
 			item.showLogs = !item.showLogs;
 			progress = [...progress];
@@ -348,12 +442,13 @@ const severityOrder: Record<string, number> = { critical: 0, high: 1, medium: 2,
 		}
 	}
 
-	async function forceUpdateContainer(containerId: string) {
-		const item = progress.find(p => p.containerId === containerId);
+	async function forceUpdateContainer(key: string) {
+		const item = progress.find(p => p.key === key);
 		if (!item || item.step !== 'blocked') return;
+		const containerId = item.containerId;
 
 		// Mark as force-updating
-		forceUpdating = new Set([...forceUpdating, containerId]);
+		forceUpdating = new Set([...forceUpdating, key]);
 
 		// Reset container state
 		item.step = 'pulling';
@@ -363,7 +458,7 @@ const severityOrder: Record<string, number> = { critical: 0, high: 1, medium: 2,
 		progress = [...progress];
 
 		try {
-			const response = await fetch(appendEnvParam('/api/containers/batch-update-stream', envId), {
+			const response = await fetch(appendEnvParam('/api/containers/batch-update-stream', item.envId ?? envId), {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ containerIds: [containerId], vulnerabilityCriteria: 'never' })
@@ -416,7 +511,7 @@ const severityOrder: Record<string, number> = { critical: 0, high: 1, medium: 2,
 			item.error = error.message || m.containers_batchupdate_force_failed();
 			progress = [...progress];
 		} finally {
-			forceUpdating = new Set([...forceUpdating].filter(id => id !== containerId));
+			forceUpdating = new Set([...forceUpdating].filter((k) => k !== key));
 		}
 	}
 
@@ -424,9 +519,16 @@ const severityOrder: Record<string, number> = { critical: 0, high: 1, medium: 2,
 		totalCount > 0 ? Math.round((currentIndex / totalCount) * 100) : 0
 	);
 
+	// Total containers to update: the per-env groups in multi, else the flat list.
+	const totalToUpdate = $derived(
+		envGroups && envGroups.length > 0
+			? envGroups.reduce((n, g) => n + g.containerIds.length, 0)
+			: containerIds.length
+	);
+
 	// Start update when modal opens
 	$effect(() => {
-		if (open && status === 'idle' && containerIds.length > 0) {
+		if (open && status === 'idle' && totalToUpdate > 0) {
 			startUpdate();
 		}
 	});
@@ -478,7 +580,7 @@ const severityOrder: Record<string, number> = { critical: 0, high: 1, medium: 2,
 				{:else if status === 'error'}
 					{m.containers_batchupdate_status_failed()}
 				{:else}
-					{m.containers_batchupdate_preparing({ count: containerIds.length })}
+					{m.containers_batchupdate_preparing({ count: totalToUpdate })}
 				{/if}
 			</Dialog.Description>
 		</Dialog.Header>
@@ -519,7 +621,7 @@ const severityOrder: Record<string, number> = { critical: 0, high: 1, medium: 2,
 				{/if}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div bind:this={progressListEl} onscroll={handleProgressScroll} class="border rounded-lg divide-y flex-1 min-h-0 overflow-auto">
-					{#each filteredProgress as item (item.containerId)}
+					{#each filteredProgress as item (item.key)}
 						{@const StepIcon = getStepIcon(item.step)}
 						{@const isActive = item.step !== 'done' && item.step !== 'failed' && item.step !== 'blocked'}
 						{@const hasLogs = item.pullLogs.length > 0 || item.scanLogs.length > 0 || (item.vulnerabilities && item.vulnerabilities.length > 0)}
@@ -550,14 +652,14 @@ const severityOrder: Record<string, number> = { critical: 0, high: 1, medium: 2,
 								{:else if item.step === 'failed'}
 									<XCircle class="w-4 h-4 text-red-600 shrink-0" />
 								{:else if item.step === 'blocked'}
-									{#if forceUpdating.has(item.containerId)}
+									{#if forceUpdating.has(item.key)}
 										<Loader2 class="w-4 h-4 text-blue-500 shrink-0 animate-spin" />
 									{:else}
 										<Button
 											variant="ghost"
 											size="sm"
 											class="h-6 px-2 text-xs text-amber-600 hover:text-amber-700 hover:bg-amber-50 dark:hover:bg-amber-950/50"
-											onclick={() => forceUpdateContainer(item.containerId)}
+											onclick={() => forceUpdateContainer(item.key)}
 										>
 											{m.containers_batchupdate_update_anyway()}
 										</Button>
@@ -566,7 +668,7 @@ const severityOrder: Record<string, number> = { critical: 0, high: 1, medium: 2,
 								{#if hasLogs}
 									<button
 										type="button"
-										onclick={() => toggleLogs(item.containerId)}
+										onclick={() => toggleLogs(item.key)}
 										class="p-1 hover:bg-muted rounded cursor-pointer"
 										title={item.showLogs ? m.containers_batchupdate_hide_logs() : m.containers_batchupdate_show_logs()}
 									>

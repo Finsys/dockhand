@@ -3,7 +3,7 @@
 	import { TogglePill } from '$lib/components/ui/toggle-pill';
 	import CronEditor from '$lib/components/cron-editor.svelte';
 	import VulnerabilityCriteriaSelector, { type VulnerabilityCriteria } from '$lib/components/VulnerabilityCriteriaSelector.svelte';
-	import { currentEnvironment } from '$lib/stores/environment';
+	import { fallbackEnv } from '$lib/stores/environment-scope';
 	import { Ship, Cable, ExternalLink, AlertTriangle, Info } from 'lucide-svelte';
 	import type { SystemContainerType } from '$lib/types';
 	import { m } from '$lib/paraglide/messages.js';
@@ -13,6 +13,8 @@
 		cronExpression: string;
 		vulnerabilityCriteria: VulnerabilityCriteria;
 		systemContainer?: SystemContainerType | null;
+		/** The container's environment; defaults to the current one. */
+		envId?: number | null;
 		onenablechange?: (enabled: boolean) => void;
 		oncronchange?: (cron: string) => void;
 		oncriteriachange?: (criteria: VulnerabilityCriteria) => void;
@@ -23,6 +25,7 @@
 		cronExpression = $bindable(),
 		vulnerabilityCriteria = $bindable(),
 		systemContainer = null,
+		envId = null,
 		onenablechange,
 		oncronchange,
 		oncriteriachange
@@ -39,7 +42,8 @@
 
 	async function checkScannerSettings() {
 		try {
-			const envParam = $currentEnvironment ? `env=${$currentEnvironment.id}&` : '';
+			const targetEnvId = envId ?? $fallbackEnv?.id;
+			const envParam = targetEnvId ? `env=${targetEnvId}&` : '';
 			const response = await fetch(`/api/settings/scanner?${envParam}settingsOnly=true`);
 			if (response.ok) {
 				const data = await response.json();

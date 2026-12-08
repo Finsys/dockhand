@@ -15,6 +15,7 @@ import { deniesEnvScope } from '$lib/server/env-scope';
 /**
  * @openapi
  * summary: List compose stacks for one environment (internal, external, and git)
+ * description: When the environment's Docker daemon cannot be reached the list is empty and the response carries the header X-Dockhand-Env-Error: unreachable, so a client can tell an unreachable host from one with no stacks.
  * query: env:integer Environment id
  * resp-403: Permission denied (needs stacks:view)
  * resp-404: Environment not found
@@ -77,9 +78,10 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		if (error instanceof EnvironmentNotFoundError) {
 			return json({ error: 'Environment not found' }, { status: 404 });
 		}
-		// Silently return empty for connection errors (offline environments)
+		// Unreachable daemon: empty list plus a header so the multi-environment view can
+		// tell an unreachable host from one that genuinely has no stacks.
 		if (error instanceof DockerConnectionError) {
-			return json([]);
+			return json([], { headers: { 'X-Dockhand-Env-Error': 'unreachable' } });
 		}
 		console.error('Error listing compose stacks:', error);
 		return json([]);

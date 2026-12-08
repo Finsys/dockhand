@@ -14,12 +14,13 @@
 	import WhatsNewModal from '$lib/components/WhatsNewModal.svelte';
 	import SecurityExposureModal from '$lib/components/SecurityExposureModal.svelte';
 	import { SidebarProvider, SidebarTrigger } from '$lib/components/ui/sidebar';
-	import { connectSSE, disconnectSSE } from '$lib/stores/events';
-	import { currentEnvironment, environments } from '$lib/stores/environment';
+	import { environments } from '$lib/stores/environment';
+	import { onScopeRoute } from '$lib/stores/environment-scope';
+	import { isScopeRoute } from '$lib/utils/header-routes';
 	import { licenseStore, daysUntilExpiry, expiryMessage } from '$lib/stores/license';
 	import { heldByLapsedLicence } from '$lib/utils/licence-hold';
 	import { get } from 'svelte/store';
-	import { authStore } from '$lib/stores/auth';
+	import { authStore, resetUserViewState } from '$lib/stores/auth';
 	import { extractPath, isSessionExpiryCandidate } from '$lib/utils/session-expiry';
 	import { themeStore, applyTheme } from '$lib/stores/theme';
 	import { gridPreferencesStore } from '$lib/stores/grid-preferences';
@@ -38,7 +39,6 @@
 	const noSidebar = $derived(isLoginPage || isDocsPage);
 
 	let { children, data } = $props();
-	let envId = $state<number | null>(null);
 	let commandPaletteOpen = $state(false);
 	// Said once, at the top: a lapsed licence refuses every read, so each page would
 	// otherwise report it separately as an empty table or a request that failed.
@@ -69,12 +69,6 @@
 
 	// Detect if Mac for keyboard hint
 	const isMac = typeof navigator !== 'undefined' && navigator.platform?.toUpperCase().indexOf('MAC') >= 0;
-
-	// Subscribe to environment changes using $effect
-	$effect(() => {
-		const env = $currentEnvironment;
-		envId = env?.id ?? null;
-	});
 
 	// Initialize theme after auth state is known
 	$effect(() => {
@@ -122,9 +116,6 @@
 		// Initialize grid preferences
 		gridPreferencesStore.init();
 
-		// Connect to SSE for real-time Docker events (global)
-		connectSSE(envId);
-
 		// Check enterprise license status, and again whenever somebody comes back to
 		// the page - a licence activated elsewhere is only visible after asking again.
 		licenseStore.check();
@@ -160,6 +151,7 @@
 						const auth = get(authStore);
 						if (auth.authEnabled && !auth.authenticated && window.location.pathname !== '/login') {
 							toast.error(m.layout_session_expired());
+							resetUserViewState();
 							goto('/login');
 						}
 					} finally {
@@ -174,7 +166,6 @@
 
 		return () => {
 			window.fetch = originalFetch;
-			disconnectSSE();
 			stopWatchingLicense();
 		};
 	});
@@ -234,6 +225,9 @@
 			checkWhatsNew();
 		}
 	});
+
+	// The dialogs' environment fallback depends on whether a scope page is on screen.
+	$effect(() => onScopeRoute.set(isScopeRoute($page.url.pathname)));
 </script>
 
 <svelte:head>
@@ -251,7 +245,7 @@
 		<AppSidebar />
 		<MainContent>
 			<header class="h-14 shrink-0 flex items-center justify-between gap-4 border-b bg-background px-4">
-				<div class="flex items-center gap-2 min-w-0">
+				<div class="flex items-center gap-2 min-w-0 flex-1">
 					<SidebarTrigger class="md:hidden shrink-0" />
 					<HostInfo />
 				</div>

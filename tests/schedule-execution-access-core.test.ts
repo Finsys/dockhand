@@ -1,7 +1,9 @@
 import { describe, test, expect } from 'bun:test';
 import {
 	resourceForScheduleType,
-	viewableScheduleTypes
+	viewableScheduleTypes,
+	viewableTypesByEnv,
+	executionVisible
 } from '../src/lib/server/schedule-execution-access-core';
 
 // Mirror of ALL_SCHEDULE_TYPES (db.ts) -- kept local so this stays a pure test
@@ -83,3 +85,35 @@ describe('viewableScheduleTypes', () => {
 		expect(allowed).not.toContain('stack_deploy');
 	});
 });
+
+describe('per-environment visibility of executions', () => {
+	// env 1: everything; env 2: schedules only; env 3: nothing.
+	const grants: Record<number, string[]> = { 1: ['schedules', 'stacks', 'backups'], 2: ['schedules'], 3: [] };
+	const canIn = async (resource: string, env: number) => grants[env].includes(resource);
+
+	test('each environment gets the types its own grants allow', async () => {
+		const byEnv = await viewableTypesByEnv([1, 2, 3], canIn, ALL);
+		expect(byEnv.get(1)).toBeNull();
+		expect(byEnv.get(2)).toContain('container_update');
+		expect(byEnv.get(2)).not.toContain('backup');
+		expect(byEnv.get(2)).not.toContain('stack_deploy');
+		expect(byEnv.get(3)).toEqual([]);
+	});
+
+	test('a row shows only where its type is viewable in its own environment', async () => {
+		const byEnv = await viewableTypesByEnv([1, 2, 3], canIn, ALL);
+		expect(executionVisible({ environmentId: 1, scheduleType: 'backup' }, byEnv)).toBe(true);
+		expect(executionVisible({ environmentId: 2, scheduleType: 'container_update' }, byEnv)).toBe(true);
+		expect(executionVisible({ environmentId: 2, scheduleType: 'backup' }, byEnv)).toBe(false);
+		expect(executionVisible({ environmentId: 3, scheduleType: 'container_update' }, byEnv)).toBe(false);
+		expect(executionVisible({ environmentId: 9, scheduleType: 'container_update' }, byEnv)).toBe(false);
+		expect(executionVisible({ environmentId: null, scheduleType: 'system_cleanup' }, byEnv)).toBe(true);
+	});
+
+	test('a single requested type narrows every environment to that type', async () => {
+		const byEnv = await viewableTypesByEnv([1, 2], canIn, ['backup']);
+		expect(byEnv.get(1)).toBeNull();
+		expect(byEnv.get(2)).toEqual([]);
+	});
+});
+

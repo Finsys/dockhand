@@ -2,6 +2,12 @@
 	<title>{m.nav_images()} - Dockhand</title>
 </svelte:head>
 
+<script module lang="ts">
+	import { createViewCache } from '$lib/utils/view-cache';
+	// Last rows shown, kept across visits so the list renders at once (see view-cache.ts).
+	const viewCache = createViewCache<{ rows: unknown[]; failed: { envId: number; envName: string; error: string }[] }>();
+</script>
+
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import { page } from '$app/stores';
@@ -35,10 +41,20 @@
 	import PushToRegistryModal from './PushToRegistryModal.svelte';
 	import PruneBuildCachePopover from './PruneBuildCachePopover.svelte';
 	import ImagePullModal from '$lib/components/ImagePullModal.svelte';
+	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
 	import type { ImageInfo } from '$lib/types';
+	import { batchItemKey, type BatchItem } from '$lib/utils/batch-groups-core';
 	import { currentEnvironment, environments, appendEnvParam, clearStaleEnvironment } from '$lib/stores/environment';
+	import { environmentScope, environmentsInScope } from '$lib/stores/environment-scope';
+	// The environments store's first-fetch flag, so the no-environment empty state
+	// never flashes before the environment list has loaded.
+	const environmentsLoaded = environments.loaded;
+	import { fetchScopedResource } from '$lib/stores/scoped-fetch';
+	import { singleFlight, progressiveRows, replaceEnvRows, createEnvFetchGuard } from '$lib/utils/scoped-fetch-core';
+	import { viewScopeKey } from '$lib/utils/view-cache';
+	import { rowKeyOf, envOfRow } from '$lib/utils/scoped-row-core';
 	import CreateContainerModal from '../containers/CreateContainerModal.svelte';
-	import { onDockerEvent, isImageListChange } from '$lib/stores/events';
+	import { onDockerEvent, onScopedDockerEvents, isImageListChange } from '$lib/stores/events';
 	import { canAccess } from '$lib/stores/auth';
 	import { formatDate, appSettings } from '$lib/stores/settings';
 	import { readJobResponse } from '$lib/utils/sse-fetch';
@@ -52,7 +68,7 @@
 
 	let { data } = $props();
 
-	type SortField = 'name' | 'size' | 'created' | 'tags';
+	type SortField = 'name' | 'size' | 'created' | 'tags' | 'environment';
 	type SortDirection = 'asc' | 'desc';
 
 	interface Registry {
@@ -65,6 +81,11 @@
 
 	interface GroupedImage {
 		repoName: string;
+		/** Set in the multi-environment view: the environment this group's images live in. */
+		envId?: number;
+		envName?: string;
+		/** The grid/selection key: repoName in the single view, env-qualified in the multi view. */
+		rowKey?: string;
 		tags: Array<{
 			tag: string;
 			fullRef: string;
@@ -79,6 +100,7 @@
 		}>;
 		totalSize: number;
 		latestCreated: number;
+		/** Selection keys of the group's images: the image id, env-qualified in the multi view. */
 		imageIds: Set<string>;
 		containers: number;
 	}
@@ -91,13 +113,74 @@
 			   url.includes('registry.hub.docker.com');
 	}
 
-	let images = $state<ImageInfo[]>([]);
-	let loading = $state(true);
+	// Several environments ticked in the selector show together. Every image row then
+	// carries its own envId; groups and per-row actions go to that environment.
+	const multi = $derived($environmentScope.length >= 2);
+	type ImageRow = ImageInfo & { envId?: number; envName?: string };
+	/** Selection key: the same image id on two environments must stay two selections. */
+	const imgKey = (img: ImageRow) => batchItemKey({ id: img.id, envId: multi ? img.envId : undefined });
+
+	const cachedView = viewCache.get(viewScopeKey($environmentScope, $currentEnvironment?.id));
+	let images = $state<ImageRow[]>((cachedView?.rows as ImageRow[]) ?? []);
+	let loading = $state(!cachedView);
 	let envId = $state<number | null>(null);
+	// The `env` query value for the vulnerability endpoints: the scoped list in the multi
+	// view (so counts/findings/scan-all span every ticked env), the single env otherwise.
+	const vulnEnvParam = $derived(multi ? $environmentScope.join(',') : (envId !== null ? String(envId) : null));
+	const vulnHasEnv = $derived(vulnEnvParam !== null && vulnEnvParam !== '');
+	let scopeFailed = $state<{ envId: number; envName: string; error: string }[]>(cachedView?.failed ?? []);
+	// The environment the open modal / running action acts in (the group's env in multi).
+	let actionEnvId = $state<number | null>(null);
+
+	/** The group's key: repoName in the single view, env-qualified in the multi view. */
+	function groupKey(g: GroupedImage): string {
+		return multi ? (g.rowKey ?? rowKeyOf(true, g.envId, g.repoName)) : g.repoName;
+	}
+	/** The environment a group's images live in: its own in the multi view (never a fallback), the page's otherwise. */
+	function envOfGroup(g: GroupedImage): number | null {
+		return envOfRow(g, multi ? null : envId);
+	}
+	/** The group's environment NAME, resolved live so it is never a bare id mid-load. */
+	function envLabelGroup(g: GroupedImage): string {
+		const id = g.envId;
+		return (id != null ? $environments.find((e) => e.id === id)?.name : undefined) ?? g.envName ?? '';
+	}
+	/** The export-spinner marker for a tag, env-qualified in the multi view. */
+	function exportMarkerFor(g: GroupedImage, fullRef: string): string {
+		return rowKeyOf(multi, envOfGroup(g), fullRef);
+	}
 
 	// Polling interval - module scope for cleanup in onDestroy
 	let refreshInterval: ReturnType<typeof setInterval> | null = null;
-	let unsubscribeDockerEvent: (() => void) | null = null;
+	// List changes come live: the current environment's stream in the single view, one
+	// stream for all ticked environments in the multi view (a burst refetches the hosts it
+	// came from, once).
+	let eventRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+	const eventEnvs = new Set<number>();
+	// Keyed by a string so a re-emitted but unchanged scope does not reopen the streams.
+	const eventScopeKey = $derived(multi ? [...$environmentScope].sort((a, b) => a - b).join(',') : '');
+	$effect(() => {
+		const scope = eventScopeKey ? eventScopeKey.split(',').map(Number) : null;
+		const stop = scope
+			? onScopedDockerEvents(scope, (env, event) => {
+					if (!isImageListChange(event)) return;
+					eventEnvs.add(env);
+					if (eventRefreshTimer) clearTimeout(eventRefreshTimer);
+					eventRefreshTimer = setTimeout(() => {
+						eventRefreshTimer = null;
+						const ids = [...eventEnvs];
+						eventEnvs.clear();
+						refetchScopedEnvs(ids);
+					}, 300);
+				})
+			: onDockerEvent((event) => {
+					if (envId && isImageListChange(event)) fetchImages();
+				});
+		return () => {
+			stop();
+			if (eventRefreshTimer) clearTimeout(eventRefreshTimer);
+		};
+	});
 
 	// Registry state
 	let registries = $state<Registry[]>([]);
@@ -212,12 +295,12 @@
 	// Meta (total + filter options) — fetched on env change without pulling findings,
 	// so the Images page stays light for users who never open the Vulnerabilities tab.
 	async function fetchVulnMeta() {
-		if (envId === null) {
+		if (!vulnHasEnv) {
 			vulnBadgeTotal = null;
 			return;
 		}
 		try {
-			const res = await fetch(appendEnvParam('/api/vulnerabilities/count', envId));
+			const res = await fetch(`/api/vulnerabilities/count?env=${encodeURIComponent(vulnEnvParam!)}`);
 			if (res.ok) {
 				const data = await res.json();
 				vulnBadgeTotal = data.total ?? 0;
@@ -236,7 +319,7 @@
 	// silently dropped from the other (export would export a different set).
 	function vulnFilterParams(): URLSearchParams {
 		const p = new URLSearchParams();
-		if (envId !== null) p.set('env', String(envId));
+		if (vulnEnvParam) p.set('env', vulnEnvParam);
 		p.set('sort', vulnSort);
 		p.set('dir', vulnDir);
 		if (vulnSearch.trim()) p.set('q', vulnSearch.trim());
@@ -263,7 +346,7 @@
 		// would otherwise keep the last non-zero range.
 		vulnVisibleStart = 1;
 		vulnVisibleEnd = 0;
-		if (envId === null) { vulnList.clear(); vulnFetched = false; return; }
+		if (!vulnHasEnv) { vulnList.clear(); vulnFetched = false; return; }
 		vulnList.reset();
 	}
 
@@ -341,22 +424,33 @@
 
 	// Multi-select state
 	let selectedImages = $state<Set<string>>(new Set());
+	// A selection belongs to the environments it was made in: the same names and ids
+	// exist on other hosts, so a switch must not carry it over.
+	const selectionEnvKey = $derived(multi ? $environmentScope.join(',') : String($currentEnvironment?.id ?? ''));
+	let selectionEnvKeySeen = '';
+	$effect(() => {
+		if (selectionEnvKey !== selectionEnvKeySeen) {
+			selectionEnvKeySeen = selectionEnvKey;
+			selectedImages = new Set();
+		}
+	});
 
 	// Batch operation modal state
 	let showBatchOpModal = $state(false);
 	let batchOpTitle = $state('');
 	let batchOpOperation = $state('');
-	let batchOpItems = $state<Array<{ id: string; name: string }>>([]);
+	let batchOpItems = $state<BatchItem[]>([]);
 	let batchOpTotalSize = $state<number | undefined>(undefined);
 
 	// Copy ID state
 	let copiedId = $state<string | null>(null);
 	let copyIdFailed = $state(false);
 
-	async function copyImageId(imageId: string) {
+	// The feedback is keyed by the row (env + value): the same image shows on two hosts.
+	async function copyImageId(imageId: string, rowKey: string) {
 		const ok = await copyToClipboard(imageId);
 		if (ok) {
-			copiedId = imageId;
+			copiedId = rowKey;
 			pendingTimeouts.push(setTimeout(() => copiedId = null, 2000));
 		} else {
 			copyIdFailed = true;
@@ -366,10 +460,10 @@
 
 	// Copy digest-pinned reference (repo:tag@sha256:...).
 	let copiedPinned = $state<string | null>(null);
-	async function copyPinnedRef(pinnedRef: string) {
+	async function copyPinnedRef(pinnedRef: string, rowKey: string) {
 		const ok = await copyToClipboard(pinnedRef);
 		if (ok) {
-			copiedPinned = pinnedRef;
+			copiedPinned = rowKey;
 			pendingTimeouts.push(setTimeout(() => copiedPinned = null, 2000));
 		}
 	}
@@ -380,13 +474,14 @@
 	// Addressed by image id, not by name: an encoded slash in "repo/image" is decoded
 	// before the route is matched, so a name splits into two path segments and nothing
 	// matches. The id has no slash, and the endpoint names the download from its inspect.
-	async function exportImage(imageRef: string, imageId: string, imageName: string) {
-		exportingId = imageRef;
+	async function exportImage(imageRef: string, imageId: string, imageName: string, env: number | null = multi ? null : envId) {
+		const marker = rowKeyOf(multi, env, imageRef);
+		exportingId = marker;
 		try {
 			const compress = $appSettings.downloadFormat === 'tar.gz';
 			const url = appendEnvParam(
 				`/api/images/${encodeURIComponent(imageId)}/export?compress=${compress}&tag=${encodeURIComponent(imageName)}`,
-				envId
+				env
 			);
 
 			const link = document.createElement('a');
@@ -402,7 +497,7 @@
 			toast.error(m.images_list_toast_export_failed({ name: imageName }));
 		} finally {
 			pendingTimeouts.push(setTimeout(() => {
-				if (exportingId === imageRef) exportingId = null;
+				if (exportingId === marker) exportingId = null;
 			}, 2000));
 		}
 	}
@@ -410,6 +505,21 @@
 	// Group images by repository name
 	const groupedImages = $derived.by(() => {
 		const groups = new Map<string, GroupedImage>();
+		// In the multi view, the same repo name on two hosts must stay two rows, so the
+		// group key (and each group's identity) is qualified by the image's environment.
+		const keyFor = (image: ImageRow, repoName: string) =>
+			multi ? `${image.envId}\u001f${repoName}` : repoName;
+		const newGroup = (image: ImageRow, repoName: string, key: string): GroupedImage => ({
+			repoName,
+			envId: image.envId,
+			envName: image.envName,
+			rowKey: multi ? key : undefined,
+			tags: [],
+			totalSize: 0,
+			latestCreated: 0,
+			imageIds: new Set(),
+			containers: 0
+		});
 
 		for (const image of images) {
 			if (image.tags.length === 0) {
@@ -424,16 +534,9 @@
 					}
 				}
 
-				const key = repoName;
+				const key = keyFor(image, repoName);
 				if (!groups.has(key)) {
-					groups.set(key, {
-						repoName,
-						tags: [],
-						totalSize: 0,
-						latestCreated: 0,
-						imageIds: new Set(),
-						containers: 0
-					});
+					groups.set(key, newGroup(image, repoName, key));
 				}
 				const group = groups.get(key)!;
 				group.tags.push({
@@ -448,7 +551,7 @@
 				});
 				group.totalSize = Math.max(group.totalSize, image.size);
 				group.latestCreated = Math.max(group.latestCreated, image.created);
-				group.imageIds.add(image.id);
+				group.imageIds.add(imgKey(image));
 				group.containers += image.containers;
 			} else {
 				for (const fullTag of image.tags) {
@@ -456,18 +559,12 @@
 					const repoName = colonIndex > 0 ? fullTag.slice(0, colonIndex) : fullTag;
 					const tagPart = colonIndex > 0 ? fullTag.slice(colonIndex + 1) : 'latest';
 
-					if (!groups.has(repoName)) {
-						groups.set(repoName, {
-							repoName,
-							tags: [],
-							totalSize: 0,
-							latestCreated: 0,
-							imageIds: new Set(),
-							containers: 0
-						});
+					const key = keyFor(image, repoName);
+					if (!groups.has(key)) {
+						groups.set(key, newGroup(image, repoName, key));
 					}
 
-					const group = groups.get(repoName)!;
+					const group = groups.get(key)!;
 					// Avoid duplicate tags
 					if (!group.tags.some(t => t.fullRef === fullTag)) {
 						group.tags.push({
@@ -484,10 +581,10 @@
 					group.totalSize = Math.max(group.totalSize, image.size);
 					group.latestCreated = Math.max(group.latestCreated, image.created);
 					// Only add containers count once per unique image ID
-					if (!group.imageIds.has(image.id)) {
+					if (!group.imageIds.has(imgKey(image))) {
 						group.containers += image.containers;
 					}
-					group.imageIds.add(image.id);
+					group.imageIds.add(imgKey(image));
 				}
 			}
 		}
@@ -551,6 +648,9 @@
 				case 'tags':
 					cmp = a.tags.length - b.tags.length;
 					break;
+				case 'environment':
+					cmp = (a.envName ?? '').localeCompare(b.envName ?? '');
+					break;
 			}
 			// Secondary sort by name for stability when primary values are equal
 			if (cmp === 0 && sortField !== 'name') {
@@ -575,7 +675,7 @@
 	);
 
 	const selectedInFilter = $derived(
-		images.filter(img => selectedImages.has(img.id) && allFilteredImageIds.has(img.id))
+		images.filter(img => selectedImages.has(imgKey(img)) && allFilteredImageIds.has(imgKey(img)))
 	);
 
 	function toggleSelectAll() {
@@ -617,13 +717,21 @@
 			   !url.includes('registry.hub.docker.com');
 	}));
 
+	const imagesGuard = createEnvFetchGuard();
+
 	async function fetchImages() {
+		if (multi) return fetchScopedImagesOnce();
+		const cacheKey = viewScopeKey([], envId);
+		// A slow load for env A must not repaint the list after a switch to env B.
+		const token = imagesGuard.begin(envId);
+		// The same env already loading: it finishes, then loads once more (see the guard).
+		if (!token) return;
 		// Only show loading skeleton on initial load
 		const isInitialLoad = images.length === 0;
 		if (isInitialLoad) loading = true;
 		try {
 			const url = appendEnvParam('/api/images', envId);
-			const response = await fetch(url);
+			const response = await fetch(url, { signal: token.signal });
 			if (!response.ok) {
 				// Handle stale environment ID (e.g., after database reset)
 				if (response.status === 404 && envId) {
@@ -633,9 +741,75 @@
 				}
 				throw new Error(`HTTP ${response.status}: ${response.statusText}`);
 			}
-			images = await response.json();
+			const data = await response.json();
+			// The scope can flip to multi, or the env can change, while this single-env fetch
+			// is in flight; do not clobber the newer view with this environment's data.
+			if (multi || imagesGuard.isStale(token)) return;
+			images = data;
+			scopeFailed = [];
+			viewCache.set(cacheKey, { rows: data, failed: [] });
 		} catch (error) {
+			if (error instanceof DOMException && error.name === 'AbortError') return;
 			console.error('Failed to fetch images:', error);
+			toast.error(m.images_list_toast_load_images_failed());
+		} finally {
+			if (isInitialLoad && !imagesGuard.isStale(token)) loading = false;
+			if (imagesGuard.end(token)) void fetchImages();
+		}
+	}
+
+	// Fetch images for every environment in scope and show them together. Each raw image
+	// row is tagged with its environment (the grouping then keys by env + repo name).
+	// Docker events and scope changes can fire faster than a whole scope loads: one load
+	// at a time, the rest coalesce into one more, so an older load never lands last.
+	const fetchScopedImagesOnce = singleFlight(fetchScopedImages);
+	async function imagesOf(id: number, signal?: AbortSignal): Promise<ImageInfo[]> {
+		const res = await fetch(appendEnvParam('/api/images', id), { signal });
+		if (!res.ok) throw new Error(`HTTP ${res.status}`);
+		// An unreachable daemon answers 200 with an empty body and this header;
+		// throw so the env lands in `failed` instead of looking empty.
+		if (res.headers.get('X-Dockhand-Env-Error') === 'unreachable') throw new Error('unreachable');
+		return (await res.json()) as ImageInfo[];
+	}
+
+	// A list event from one host refetches that host only and swaps its rows in.
+	async function refetchScopedEnvs(ids: number[]) {
+		const wanted = ids.filter((id) => $environmentScope.includes(id));
+		if (!multi || wanted.length === 0) return;
+		const merged = await fetchScopedResource<ImageInfo>(wanted, (id) => imagesOf(id), (img) => img.id);
+		if (!multi) return;
+		const next = replaceEnvRows({ rows: images, failed: scopeFailed }, { envIds: wanted, rows: merged.rows.map(({ rowKey, ...img }) => img) as ImageRow[], failed: merged.failed }, $environmentScope);
+		images = next.rows;
+		scopeFailed = next.failed;
+	}
+
+	async function fetchScopedImages(signal?: AbortSignal) {
+		const cacheKey = viewScopeKey($environmentScope, envId);
+		const isInitialLoad = images.length === 0;
+		if (isInitialLoad) loading = true;
+		try {
+			const merged = await fetchScopedResource<ImageInfo>(
+				$environmentScope,
+				(id) => imagesOf(id, signal),
+				(img) => img.id,
+				signal,
+				(partial, pending) => {
+					if (!multi || signal?.aborted) return;
+					const done = partial.rows.map(({ rowKey, ...img }) => img) as ImageRow[];
+					images = progressiveRows(done, images, pending);
+					scopeFailed = partial.failed;
+					if (isInitialLoad) loading = false;
+				}
+			);
+			// The image grouping keys by env + repo name, so the rowKey from the merge is
+			// not needed on the raw rows; keep only the env tagging.
+			if (!multi || signal?.aborted) return;
+			const rows = merged.rows.map(({ rowKey, ...img }) => img) as ImageRow[];
+			images = rows;
+			scopeFailed = merged.failed;
+			viewCache.set(cacheKey, { rows, failed: merged.failed });
+		} catch (error) {
+			console.error('Failed to fetch images across environments:', error);
 			toast.error(m.images_list_toast_load_images_failed());
 		} finally {
 			if (isInitialLoad) loading = false;
@@ -655,6 +829,19 @@
 	}
 
 	async function fetchScannerSettings() {
+		if (multi) {
+			const ids = $environmentScope;
+			const entries = await Promise.all(ids.map(async (id) => {
+				try {
+					const res = await fetch(`/api/settings/scanner?settingsOnly=true&env=${id}`);
+					return [id, res.ok && (await res.json()).settings.scanner !== 'none'] as const;
+				} catch {
+					return [id, false] as const;
+				}
+			}));
+			scannerByEnv = Object.fromEntries(entries);
+			return;
+		}
 		if (envId === null) {
 			scannerEnabled = false;
 			return;
@@ -670,6 +857,10 @@
 			scannerEnabled = false;
 		}
 	}
+	// Multi view: each environment's own scanner decides for its rows.
+	let scannerByEnv = $state<Record<number, boolean>>({});
+	const scanOn = (g: GroupedImage) => (multi ? !!scannerByEnv[envOfGroup(g) ?? -1] : scannerEnabled);
+	const anyScanner = $derived(multi ? Object.values(scannerByEnv).some(Boolean) : scannerEnabled);
 
 	// Track if initial fetch has been done
 	let initialFetchDone = $state(false);
@@ -677,27 +868,54 @@
 	$effect(() => {
 		const env = $currentEnvironment;
 		const newEnvId = env?.id ?? null;
+		// The multi view refetches on scope changes; the current env changing there fetches nothing.
+		if (multi && initialFetchDone) {
+			envId = newEnvId;
+			return;
+		}
 
 		// Only fetch if environment actually changed or this is initial load
 		if (env && (newEnvId !== envId || !initialFetchDone)) {
 			envId = newEnvId;
 			initialFetchDone = true;
+			// Mark the scope the mount fetch covers so the scope effect does not refetch it.
+			lastScopeKey = $environmentScope.join(',');
 			fetchImages();
 			fetchScannerSettings();
 			fetchVulnMeta(); // badge total + filter options; findings load lazily on tab open
 			vulnFetched = false; // env changed → the lazy-load effect below re-fetches if the vuln tab is active
 		} else if (!env) {
 			// No environment - clear data and stop loading
+			imagesGuard.abort();
 			envId = null;
 			images = [];
 			loading = false;
 		}
 	});
 
+	// The multi view follows the ticked environments: refetch on scope change. The env effect
+	// records the mounted scope first, so the first run here is a no-op on mount.
+	let lastScopeKey = $state<string | null>(null);
+	$effect(() => {
+		const key = $environmentScope.join(',');
+		if (!initialFetchDone || key === lastScopeKey) return;
+		lastScopeKey = key;
+		scopeFailed = [];
+		// A run for the previous scope must not hold the new one back on a slow host.
+		fetchScopedImagesOnce.abort();
+		fetchImages();
+		fetchScannerSettings();
+		// The vulnerability tab's env set follows the scope too: refresh its badge/options,
+		// and its findings when the tab is open, so it merges the newly scoped environments.
+		fetchVulnMeta();
+		vulnFetched = false;
+		if (activeTab === 'vulnerabilities') fetchVulnerabilities();
+	});
+
 	// Lazy-load the first page the first time the Vulnerabilities tab is opened
 	// (or re-opened after an env change), so the Images page stays light otherwise.
 	$effect(() => {
-		if (activeTab === 'vulnerabilities' && envId !== null && !vulnFetched && !vulnList.loading) {
+		if (activeTab === 'vulnerabilities' && vulnHasEnv && !vulnFetched && !vulnList.loading) {
 			fetchVulnerabilities();
 		}
 	});
@@ -713,7 +931,7 @@
 		// Track all filter/sort inputs.
 		vulnSearch; vulnSeverityFilter; vulnImageFilter; vulnContainerFilter; vulnStackFilter; vulnSort; vulnDir;
 		if (!vulnFilterReady) { vulnFilterReady = true; return; }
-		if (activeTab === 'vulnerabilities' && envId !== null && vulnFetched) {
+		if (activeTab === 'vulnerabilities' && vulnHasEnv && vulnFetched) {
 			if (vulnFilterTimer) clearTimeout(vulnFilterTimer);
 			vulnFilterTimer = setTimeout(() => { vulnFilterTimer = null; fetchVulnerabilities(); }, 200);
 		}
@@ -726,7 +944,9 @@
 			const displayName = img.tags.length > 0
 				? img.tags[0]
 				: img.id.slice(7, 19);
-			return { id: img.id, name: displayName };
+			return multi
+				? { id: img.id, name: displayName, envId: img.envId, envName: img.envName }
+				: { id: img.id, name: displayName };
 		});
 		batchOpTotalSize = selectedInFilter.reduce((sum, img) => sum + img.size, 0);
 		showBatchOpModal = true;
@@ -793,17 +1013,18 @@
 		pendingTimeouts.push(setTimeout(() => { pruneUnusedStatus = 'idle'; }, 3000));
 	}
 
-	async function removeImage(id: string, tagName: string) {
+	async function removeImage(id: string, tagName: string, env: number | null = multi ? null : envId) {
+		const key = rowKeyOf(multi, env, id);
 		deleteError = null;
-		const imageSize = images.find(img => img.id === id)?.size;
+		const imageSize = images.find(img => img.id === id && (!multi || img.envId === env))?.size;
 		try {
-			const response = await fetch(appendEnvParam(`/api/images/${encodeURIComponent(id)}?force=true`, envId), { method: 'DELETE' });
+			const response = await fetch(appendEnvParam(`/api/images/${encodeURIComponent(id)}?force=true`, env), { method: 'DELETE' });
 			if (!response.ok) {
 				const data = await response.json();
-				deleteError = { id, message: data.error || 'Failed to delete image' };
+				deleteError = { id: key, message: data.error || 'Failed to delete image' };
 				toast.error(m.images_list_toast_delete_failed({ name: tagName }));
 				pendingTimeouts.push(setTimeout(() => {
-					if (deleteError?.id === id) deleteError = null;
+					if (deleteError?.id === key) deleteError = null;
 				}, 5000));
 				return;
 			}
@@ -811,17 +1032,18 @@
 			await fetchImages();
 		} catch (error) {
 			console.error('Failed to remove image:', error);
-			deleteError = { id, message: 'Failed to delete image' };
+			deleteError = { id: key, message: 'Failed to delete image' };
 			toast.error(m.images_list_toast_delete_failed({ name: tagName }));
 			pendingTimeouts.push(setTimeout(() => {
-				if (deleteError?.id === id) deleteError = null;
+				if (deleteError?.id === key) deleteError = null;
 			}, 5000));
 		}
 	}
 
-	function openTagModal(imageId: string, currentName: string) {
+	function openTagModal(imageId: string, currentName: string, env: number | null = multi ? null : envId) {
 		tagImageId = imageId;
 		tagImageCurrentName = currentName;
+		actionEnvId = env;
 		if (currentName.includes(':')) {
 			const parts = currentName.split(':');
 			tagNewRepo = parts.slice(0, -1).join(':');
@@ -838,7 +1060,7 @@
 		tagging = true;
 		const newTag = `${tagNewRepo.trim()}:${tagNewTag.trim()}`;
 		try {
-			const response = await fetch(appendEnvParam(`/api/images/${encodeURIComponent(tagImageId)}/tag`, envId), {
+			const response = await fetch(appendEnvParam(`/api/images/${encodeURIComponent(tagImageId)}/tag`, multi ? actionEnvId : envId), {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ repo: tagNewRepo.trim(), tag: tagNewTag.trim() })
@@ -858,24 +1080,28 @@
 		}
 	}
 
-	function openPushModal(imageId: string, tagName: string) {
+	function openPushModal(imageId: string, tagName: string, env: number | null = multi ? null : envId) {
 		pushingImage = { id: imageId, tag: tagName };
+		actionEnvId = env;
 		showPushModal = true;
 	}
 
-	function openRunModal(tagName: string) {
+	function openRunModal(tagName: string, env: number | null = multi ? null : envId) {
 		prefilledImage = tagName;
+		actionEnvId = env;
 		showRunModal = true;
 	}
 
-	function openHistoryModal(imageId: string, imageName: string) {
+	function openHistoryModal(imageId: string, imageName: string, env: number | null = multi ? null : envId) {
 		historyImageId = imageId;
 		historyImageName = imageName;
+		actionEnvId = env;
 		showHistoryModal = true;
 	}
 
-	function openScanModal(tagName: string) {
+	function openScanModal(tagName: string, env: number | null = multi ? null : envId) {
 		scanImageName = tagName;
+		actionEnvId = env;
 		showScanModal = true;
 	}
 
@@ -903,7 +1129,7 @@
 
 	// Handle tab visibility changes (e.g., user switches back from another tab)
 	function handleVisibilityChange() {
-		if (document.visibilityState === 'visible' && envId) {
+		if (document.visibilityState === 'visible' && (multi || envId)) {
 			fetchImages();
 		}
 	}
@@ -920,14 +1146,8 @@
 		document.addEventListener('visibilitychange', handleVisibilityChange);
 		document.addEventListener('resume', handleVisibilityChange);
 
-		unsubscribeDockerEvent = onDockerEvent((event) => {
-			if (envId && isImageListChange(event)) {
-				fetchImages();
-			}
-		});
-
 		refreshInterval = setInterval(() => {
-			if (envId) fetchImages();
+			if (multi || envId) fetchImages();
 		}, 30000);
 
 		// Note: In Svelte 5, cleanup must be in onDestroy, not returned from onMount
@@ -935,6 +1155,9 @@
 
 	// Cleanup on component destroy
 	onDestroy(() => {
+		// A load in flight must not finish, or run once more, after the page is gone.
+		imagesGuard.abort();
+		fetchScopedImagesOnce.abort();
 		// Clear polling interval
 		if (refreshInterval) {
 			clearInterval(refreshInterval);
@@ -942,10 +1165,6 @@
 		}
 
 		// Unsubscribe from Docker events
-		if (unsubscribeDockerEvent) {
-			unsubscribeDockerEvent();
-			unsubscribeDockerEvent = null;
-		}
 
 		document.removeEventListener('visibilitychange', handleVisibilityChange);
 		document.removeEventListener('resume', handleVisibilityChange);
@@ -1021,7 +1240,7 @@
 					</Select.Item>
 				</Select.Content>
 			</Select.Root>
-			{#if $canAccess('images', 'remove')}
+			{#if $canAccess('images', 'remove') && !multi}
 			<ConfirmPopover
 				localized
 				open={confirmPrune}
@@ -1088,7 +1307,8 @@
 				{m.images_list_pull()}
 			</Button>
 			{/if}
-			{#if $canAccess('images', 'load')}
+			<!-- No target picker for a tar load, so it is single-env like prune -->
+			{#if !multi && $canAccess('images', 'load')}
 			<Button size="sm" variant="outline" onclick={() => loadFileInput?.click()} disabled={loadingImage}>
 				<Upload class="w-3.5 h-3.5 mr-1.5" />
 				{loadingImage ? m.images_list_loading() : m.images_list_load_from_tar()}
@@ -1166,7 +1386,7 @@
 					<RefreshCw class="w-3.5 h-3.5 {vulnList.loading ? 'animate-spin' : ''}" />
 					{m.containers_list_refresh()}
 				</Button>
-				{#if scannerEnabled}
+				{#if anyScanner}
 					<Button size="sm" variant="secondary" onclick={() => showVulnScanModal = true}>
 						<ShieldCheck class="w-3.5 h-3.5" />
 						{m.images_list_vuln_scan_all()}
@@ -1180,6 +1400,13 @@
 	<Tabs.Root value={activeTab} onValueChange={handleTabChange} class="w-full flex-1 min-h-0 flex flex-col gap-2">
 		<Tabs.Content value="images" class="flex-1 min-h-0 flex flex-col gap-2">
 		{#if activeTab === 'images'}
+
+	{#if scopeFailed.length > 0}
+		<div class="shrink-0 flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
+			<AlertTriangle class="w-3.5 h-3.5 shrink-0" />
+			{m.hostinfo_scope_load_failed({ names: scopeFailed.map((f) => f.envName).join(', ') })}
+		</div>
+	{/if}
 
 	<!-- Selection bar - only occupies space when something is selected -->
 	{#if selectedImages.size > 0}
@@ -1210,7 +1437,7 @@
 	</div>
 	{/if}
 
-	{#if !loading && ($environments.length === 0 || !$currentEnvironment)}
+	{#if !loading && ($environmentsLoaded && $environments.length === 0 || (!multi && !$currentEnvironment && $environmentsLoaded && $environmentScope.length === 0))}
 		<NoEnvironment />
 	{:else if !loading && images.length === 0}
 		<EmptyState
@@ -1221,19 +1448,22 @@
 	{:else}
 		<DataGrid
 			data={sortedGroups}
-			keyField="repoName"
+			keyField={multi ? 'rowKey' : 'repoName'}
 			gridId="images"
+			virtualizeAbove={100}
 			loading={loading}
 			expandable
 			bind:expandedKeys={expandedRepos}
+			showColumns={multi ? ['environment'] : []}
+			hideColumns={multi ? [] : ['environment']}
 			sortState={{ field: sortField, direction: sortDirection }}
 			onSortChange={(state) => {
 				sortField = state.field as SortField;
 				sortDirection = state.direction;
 			}}
-			onRowClick={(group) => toggleRepo(group.repoName)}
+			onRowClick={(group) => toggleRepo(groupKey(group as GroupedImage))}
 			rowClass={(group) => {
-				const isExp = expandedRepos.has(group.repoName);
+				const isExp = expandedRepos.has(groupKey(group as GroupedImage));
 				return isExp ? 'bg-muted/40' : '';
 			}}
 		>
@@ -1285,7 +1515,7 @@
 			{/snippet}
 			{#snippet cell(column, group, rowState)}
 				{#if column.id === 'select'}
-					<!-- Custom selection on image IDs -->
+					<!-- Custom selection on the group's image keys -->
 					<button
 						type="button"
 						onclick={(e) => {
@@ -1346,6 +1576,12 @@
 					<span class="text-xs">{formatSize(group.totalSize)}</span>
 				{:else if column.id === 'updated'}
 					<span class="text-xs text-muted-foreground">{formatImageDate(group.latestCreated)}</span>
+				{:else if column.id === 'environment'}
+					{@const envRow = $environments.find((e) => e.id === envOfGroup(group))}
+					<span class="flex items-center gap-1.5 text-xs truncate">
+						{#if envRow}<EnvironmentIcon icon={envRow.icon || 'globe'} envId={envRow.id} class="w-3.5 h-3.5 shrink-0 text-muted-foreground" />{/if}
+						<span class="truncate">{envLabelGroup(group)}</span>
+					</span>
 				{:else if column.id === 'actions'}
 					<!-- Quick actions for first tag only when collapsed -->
 					{#if !rowState.isExpanded && group.tags.length > 0}
@@ -1355,17 +1591,17 @@
 							{#if $canAccess('containers', 'create')}
 							<button
 								type="button"
-								onclick={() => openRunModal(firstTag.fullRef)}
+								onclick={() => openRunModal(firstTag.fullRef, envOfGroup(group))}
 								title={m.images_list_run_container()}
 								class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 							>
 								<Play class="grid-action-icon grid-action-start text-muted-foreground hover:text-green-600" />
 							</button>
 							{/if}
-							{#if scannerEnabled && $canAccess('images', 'inspect')}
+							{#if scanOn(group) && $canAccess('images', 'inspect')}
 							<button
 								type="button"
-								onclick={() => openScanModal(firstTag.fullRef)}
+								onclick={() => openScanModal(firstTag.fullRef, envOfGroup(group))}
 								title={m.images_list_scan_vulnerabilities()}
 								class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 							>
@@ -1375,7 +1611,7 @@
 							{#if $canAccess('images', 'push')}
 							<button
 								type="button"
-								onclick={() => openPushModal(firstTag.imageId, firstTag.fullRef)}
+								onclick={() => openPushModal(firstTag.imageId, firstTag.fullRef, envOfGroup(group))}
 								title={m.images_list_push_to_registry()}
 								class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 							>
@@ -1405,13 +1641,13 @@
 									{#if tagInfo.digestShort && tagInfo.pinnedRef}
 										<button
 											type="button"
-											onclick={() => copyPinnedRef(tagInfo.pinnedRef!)}
+											onclick={() => copyPinnedRef(tagInfo.pinnedRef!, `${groupKey(group)}|${tagInfo.pinnedRef}`)}
 											class="inline-flex items-center gap-1 hover:bg-muted px-1 py-0.5 rounded transition-colors cursor-pointer text-muted-foreground hover:text-foreground"
-											title={copiedPinned === tagInfo.pinnedRef ? m.images_list_copied() : m.images_list_copy_pinned_ref()}
+											title={copiedPinned === `${groupKey(group)}|${tagInfo.pinnedRef}` ? m.images_list_copied() : m.images_list_copy_pinned_ref()}
 										>
 											<ShieldCheck class="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
 											<code class="text-2xs">{tagInfo.digestShort}</code>
-											{#if copiedPinned === tagInfo.pinnedRef}
+											{#if copiedPinned === `${groupKey(group)}|${tagInfo.pinnedRef}`}
 												<Check class="w-3 h-3 text-green-500" />
 											{:else}
 												<Copy class="w-3 h-3" />
@@ -1422,12 +1658,12 @@
 							{:else if column.id === 'id'}
 								<button
 									type="button"
-									onclick={() => copyImageId(tagInfo.imageId)}
+									onclick={() => copyImageId(tagInfo.imageId, `${groupKey(group)}|${tagInfo.imageId}`)}
 									class="inline-flex items-center gap-1 hover:bg-muted px-1 py-0.5 rounded transition-colors cursor-pointer"
-									title={copiedId === tagInfo.imageId ? m.images_list_copied() : m.images_list_copy_full_id()}
+									title={copiedId === `${groupKey(group)}|${tagInfo.imageId}` ? m.images_list_copied() : m.images_list_copy_full_id()}
 								>
 									<code class="text-2xs text-muted-foreground">{tagInfo.imageId.slice(7, 19)}</code>
-									{#if copiedId === tagInfo.imageId}
+									{#if copiedId === `${groupKey(group)}|${tagInfo.imageId}`}
 										<Check class="w-3 h-3 text-green-500" />
 									{/if}
 								</button>
@@ -1456,7 +1692,7 @@
 									{#if $canAccess('images', 'inspect')}
 									<button
 										type="button"
-										onclick={() => openHistoryModal(tagInfo.imageId, tagInfo.fullRef)}
+										onclick={() => openHistoryModal(tagInfo.imageId, tagInfo.fullRef, envOfGroup(group))}
 										title={m.images_list_view_layers()}
 										class="p-1 rounded hover:bg-muted transition-colors cursor-pointer"
 									>
@@ -1466,17 +1702,17 @@
 									{#if $canAccess('containers', 'create')}
 									<button
 										type="button"
-										onclick={() => openRunModal(tagInfo.fullRef)}
+										onclick={() => openRunModal(tagInfo.fullRef, envOfGroup(group))}
 										title={m.images_list_run_container()}
 										class="p-1 rounded hover:bg-muted transition-colors cursor-pointer"
 									>
 										<Play class="grid-action-icon grid-action-start text-muted-foreground hover:text-green-600" />
 									</button>
 									{/if}
-									{#if scannerEnabled && $canAccess('images', 'inspect')}
+									{#if scanOn(group) && $canAccess('images', 'inspect')}
 									<button
 										type="button"
-										onclick={() => openScanModal(tagInfo.fullRef)}
+										onclick={() => openScanModal(tagInfo.fullRef, envOfGroup(group))}
 										title={m.images_list_scan_vulnerabilities()}
 										class="p-1 rounded hover:bg-muted transition-colors cursor-pointer"
 									>
@@ -1486,7 +1722,7 @@
 									{#if $canAccess('images', 'push')}
 									<button
 										type="button"
-										onclick={() => openPushModal(tagInfo.imageId, tagInfo.fullRef)}
+										onclick={() => openPushModal(tagInfo.imageId, tagInfo.fullRef, envOfGroup(group))}
 										title={m.images_list_push_to_registry()}
 										class="p-1 rounded hover:bg-muted transition-colors cursor-pointer"
 									>
@@ -1496,10 +1732,10 @@
 									{#if $canAccess('images', 'inspect')}
 									<button
 										type="button"
-										onclick={() => exportImage(tagInfo.fullRef, tagInfo.imageId, tagInfo.fullRef)}
+										onclick={() => exportImage(tagInfo.fullRef, tagInfo.imageId, tagInfo.fullRef, envOfGroup(group))}
 										title={m.images_list_export_as({ format: $appSettings.downloadFormat })}
-										class="p-1 rounded hover:bg-muted transition-colors cursor-pointer {exportingId === tagInfo.fullRef ? 'animate-pulse' : ''}"
-										disabled={exportingId === tagInfo.fullRef}
+										class="p-1 rounded hover:bg-muted transition-colors cursor-pointer {exportingId === exportMarkerFor(group, tagInfo.fullRef) ? 'animate-pulse' : ''}"
+										disabled={exportingId === exportMarkerFor(group, tagInfo.fullRef)}
 									>
 										<Download class="grid-action-icon grid-action-transfer text-muted-foreground hover:text-foreground" />
 									</button>
@@ -1507,7 +1743,7 @@
 									{#if $canAccess('images', 'build')}
 									<button
 										type="button"
-										onclick={() => openTagModal(tagInfo.imageId, tagInfo.fullRef)}
+										onclick={() => openTagModal(tagInfo.imageId, tagInfo.fullRef, envOfGroup(group))}
 										title={m.images_list_tag_image()}
 										class="p-1 rounded hover:bg-muted transition-colors cursor-pointer"
 									>
@@ -1518,13 +1754,13 @@
 									<div class="relative">
 										<ConfirmPopover
 											localized
-											open={confirmDeleteId === tagInfo.fullRef}
+											open={confirmDeleteId === groupKey(group) + '\u001f' + tagInfo.fullRef}
 											action={m.confirm_action_delete()}
 											itemType={m.images_item_image()}
 											itemName={tagInfo.fullRef}
 											title={m.containers_list_remove()}
-											onConfirm={() => removeImage(tagInfo.imageId, tagInfo.fullRef)}
-											onOpenChange={(open) => confirmDeleteId = open ? tagInfo.fullRef : null}
+											onConfirm={() => removeImage(tagInfo.imageId, tagInfo.fullRef, envOfGroup(group))}
+											onOpenChange={(open) => confirmDeleteId = open ? groupKey(group) + '\u001f' + tagInfo.fullRef : null}
 										>
 											{#snippet children({ open })}
 												<Trash2 class="grid-action-icon grid-action-delete {open ? 'text-destructive' : 'text-muted-foreground hover:text-destructive'}" />
@@ -1546,8 +1782,9 @@
 	<Tabs.Content value="vulnerabilities" class="flex-1 min-h-0 flex flex-col">
 		{#if activeTab === 'vulnerabilities'}
 			<VulnerabilitiesTab
-				{envId}
-				{scannerEnabled}
+				envId={multi ? null : envId}
+				{multi}
+				scannerEnabled={anyScanner}
 				findings={vulnList.items}
 				summary={vulnSummary}
 				loading={vulnList.loading}
@@ -1565,13 +1802,19 @@
 </div>
 
 <!-- Vulnerability Scan-all Modal -->
-<VulnerabilityScanModal bind:open={showVulnScanModal} {envId} envName={$currentEnvironment?.name} onComplete={refreshVulnerabilities} />
+<VulnerabilityScanModal
+	bind:open={showVulnScanModal}
+	envId={multi ? null : envId}
+	envParam={vulnEnvParam}
+	envName={multi ? m.hostinfo_environments_count({ count: $environmentScope.length }) : $currentEnvironment?.name}
+	onComplete={refreshVulnerabilities}
+/>
 
 <!-- Pull Image Modal -->
 <ImagePullModal
 	bind:open={showPullModal}
 	{registries}
-	{envId}
+	envId={multi ? null : envId}
 	envHasScanning={scannerEnabled}
 	showDeleteButton={true}
 	onComplete={fetchImages}
@@ -1584,7 +1827,7 @@
 		imageId={pushingImage.id}
 		imageName={pushingImage.tag}
 		{registries}
-		{envId}
+		envId={multi ? actionEnvId : envId}
 		onComplete={fetchImages}
 	/>
 {/if}
@@ -1594,6 +1837,7 @@
 	bind:open={showHistoryModal}
 	imageId={historyImageId}
 	imageName={historyImageName}
+	envId={multi ? actionEnvId : envId}
 />
 
 <!-- Create Container Modal -->
@@ -1603,6 +1847,8 @@
 	onSuccess={() => showRunModal = false}
 	{prefilledImage}
 	skipPullTab={true}
+	envChoices={$environmentsInScope}
+	initialEnvId={multi ? actionEnvId : null}
 />
 
 <!-- Vulnerability Scan Modal -->
@@ -1610,7 +1856,7 @@
 	bind:open={showScanModal}
 	imageName={scanImageName}
 	mode="scan"
-	{envId}
+	envId={multi ? actionEnvId : envId}
 	onComplete={refreshVulnerabilities}
 />
 

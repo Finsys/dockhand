@@ -10,19 +10,27 @@ import { countFindings, countFindingsByImage, listScannedImageNames, EMPTY_COUNT
 import { groupVulnerabilityCounts, type VulnGroup, type VulnGroupBy } from '$lib/server/vulnerability-groups-core';
 import { listImages, listContainers, DockerConnectionError, EnvironmentNotFoundError } from '$lib/server/docker';
 import { flattenScansToFindings, filterFindings, sortFindings } from '$lib/utils/vulnerability';
+import { tagFindingsWithEnv, sumSummaries, unionOptions } from '$lib/utils/vulnerabilities-merge-core';
+import { mapLimit } from '$lib/utils/container-scope-core';
 import { pickScanDisplayName } from '$lib/server/scanner-output-core';
 import type { Finding, FindingContainer, VulnerabilitySummary, ScanRow, FindingFilter, SortField } from '$lib/utils/vulnerability';
 import {
 	aggregateCache, inflight, metaCache, metaInflight, currentMetaEpoch,
+	mergedViewCache,
 	CACHE_TTL_MS, MAX_VIEWS, MAX_ENVS,
 	invalidateVulnerabilitiesCache,
-	type CacheEntry, type AggregatedVulnerabilities, type VulnerabilitiesMeta
+	type CacheEntry, type MergedView, type AggregatedVulnerabilities, type VulnerabilitiesMeta
 } from '$lib/server/vulnerabilities-cache';
 
 // Re-export the shared client/server helpers so existing importers keep working.
 export type { Finding, FindingContainer, VulnerabilitySummary, ScanRow };
 export type { AggregatedVulnerabilities, VulnerabilitiesMeta };
 export { flattenScansToFindings, invalidateVulnerabilitiesCache };
+
+// How many environments to aggregate at once in the multi-env fan-outs below. On a cold
+// cache each per-env call does live Docker I/O, so a wide scope must not open one round-trip
+// per environment at once. Matches the list-page fan-out bound (scoped-fetch/container-scope).
+const ENV_FANOUT_CONCURRENCY = 4;
 
 export async function aggregateVulnerabilities(envIdNum: number): Promise<AggregatedVulnerabilities> {
 	const scans = await getAllLatestScans(envIdNum);
@@ -368,6 +376,92 @@ export async function getVulnerabilitiesPage(envIdNum: number, query: Vulnerabil
 			imagesScanned: meta.summary.imagesScanned,
 			totalImages: meta.summary.totalImages
 		}
+	};
+}
+
+function mergedViewKey(envIds: number[], query: VulnerabilitiesQuery): string {
+	return `${[...envIds].sort((a, b) => a - b).join(',')}¬${viewKey(query)}`;
+}
+
+/**
+ * Build (or reuse) the full merged+tagged+sorted multi-env finding set + severity counts for
+ * a scope and query. Memoized within the cache window so repeated scroll pages reuse the
+ * merge+sort work instead of re-tagging and re-sorting the whole scope on every window - the
+ * multi path then costs the same per-page slice as the single-env one.
+ */
+export async function getMergedFindings(
+	envs: { id: number; name: string }[],
+	query: VulnerabilitiesQuery
+): Promise<MergedView> {
+	const key = mergedViewKey(envs.map((e) => e.id), query);
+	const cached = mergedViewCache.get(key);
+	if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
+		mergedViewCache.delete(key);
+		mergedViewCache.set(key, cached); // LRU touch
+		return cached;
+	}
+
+	const perEnv = await mapLimit(envs, ENV_FANOUT_CONCURRENCY, async (e) =>
+		tagFindingsWithEnv(await getFilteredSortedFindings(e.id, query), e.id, e.name)
+	);
+	const all = perEnv.flat();
+	// Re-sort the concatenated set with the same comparator the single-env path uses, so
+	// the merged order matches what each env shows on its own.
+	const view = query.sort ? sortFindings(all, query.sort, query.dir ?? 'asc') : all;
+
+	let critical = 0, high = 0, medium = 0, low = 0;
+	for (const f of view) {
+		switch ((f.severity || '').toLowerCase()) {
+			case 'critical': critical++; break;
+			case 'high': high++; break;
+			case 'medium': medium++; break;
+			case 'low': low++; break;
+		}
+	}
+
+	const entry: MergedView = { at: Date.now(), view, counts: { critical, high, medium, low } };
+	if (mergedViewCache.size >= MAX_VIEWS) {
+		const oldest = mergedViewCache.keys().next().value;
+		if (oldest !== undefined) mergedViewCache.delete(oldest);
+	}
+	mergedViewCache.set(key, entry);
+	return entry;
+}
+
+/**
+ * The multi-environment version of getVulnerabilitiesPage: fan out the per-env filtered
+ * findings, tag each with its environment (and an env-qualified key), merge, re-sort
+ * globally with the same comparator, then page. The merged set is memoized (getMergedFindings),
+ * so a scroll page costs the same per-page slice as the single-env path.
+ */
+export async function getVulnerabilitiesPageMulti(
+	envs: { id: number; name: string }[],
+	query: VulnerabilitiesQuery
+): Promise<PagedVulnerabilities> {
+	const { view, counts } = await getMergedFindings(envs, query);
+	const { critical, high, medium, low } = counts;
+
+	const offset = Math.max(0, query.offset ?? 0);
+	const limit = query.limit ?? view.length;
+
+	const metas = await mapLimit(envs, ENV_FANOUT_CONCURRENCY, (e) => getVulnerabilitiesMeta(e.id));
+	const imagesScanned = metas.reduce((n, m) => n + m.summary.imagesScanned, 0);
+	const totalImages = metas.reduce((n, m) => n + m.summary.totalImages, 0);
+
+	return {
+		findings: view.slice(offset, offset + limit),
+		total: view.length,
+		summary: { total: view.length, critical, high, medium, low, imagesScanned, totalImages }
+	};
+}
+
+/** The multi-environment version of getVulnerabilitiesMeta: sum the counts, union the options. */
+export async function getVulnerabilitiesMetaMulti(envIds: number[]): Promise<VulnerabilitiesMeta> {
+	const metas = await mapLimit(envIds, ENV_FANOUT_CONCURRENCY, (id) => getVulnerabilitiesMeta(id));
+	return {
+		total: metas.reduce((n, m) => n + m.total, 0),
+		summary: sumSummaries(metas.map((m) => m.summary)),
+		options: unionOptions(metas.map((m) => m.options))
 	};
 }
 

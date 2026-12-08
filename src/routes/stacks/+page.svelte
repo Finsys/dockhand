@@ -2,7 +2,21 @@
 	<title>{m.nav_stacks()} - Dockhand</title>
 </svelte:head>
 
+<script module lang="ts">
+	import { createViewCache } from '$lib/utils/view-cache';
+	// Last rows shown, kept across visits so the list renders at once (see view-cache.ts).
+	const viewCache = createViewCache<{
+		rows: unknown[];
+		failed: { envId: number; envName: string; error: string }[];
+		sources: Record<string, any>;
+		counts: Record<string, number>;
+		tags: Record<string, number[]>;
+		icons: Record<string, string>;
+	}>();
+</script>
+
 <script lang="ts">
+	import type { BatchItem } from '$lib/utils/batch-groups-core';
 	import { matchesStackFilter } from '$lib/utils/grid-filters';
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { goto, afterNavigate } from '$app/navigation';
@@ -17,6 +31,7 @@
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import * as Popover from '$lib/components/ui/popover';
 	import MultiSelectFilter from '$lib/components/MultiSelectFilter.svelte';
+	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
 	import { Play, Square, Trash2, Plus, ArrowBigDown, Pencil, ExternalLink, GitBranch, RefreshCw, Loader2, FileCode, FileOutput, Box, RotateCcw, ScrollText, Terminal, Eye, Network, HardDrive, Heart, HeartPulse, HeartOff, ChevronsUpDown, ChevronsDownUp, Rocket, AlertTriangle, X, Layers, Pause, CircleDashed, Skull, FolderOpen, Variable, Clock, RotateCw, Import, Ship, Cable, LayoutPanelLeft, Rows3, GripVertical, Globe, CircleArrowUp, NotepadText, Tag, Copy, Check, Pin } from 'lucide-svelte';
 	import { formatPorts } from '$lib/utils/port-format';
 	import { formatUptime } from '$lib/i18n/time';
@@ -60,8 +75,18 @@
 	import VersionUpdateModal from '$lib/components/VersionUpdateModal.svelte';
 	import LogsPanel from '../logs/LogsPanel.svelte';
 	import { currentEnvironment, environments, appendEnvParam, clearStaleEnvironment } from '$lib/stores/environment';
-	import { onDockerEvent, isContainerListChange } from '$lib/stores/events';
-	import { canAccess, isAdmin } from '$lib/stores/auth';
+	import { environmentScope, environmentsInScope, enterEnvironment } from '$lib/stores/environment-scope';
+	// The environments store's first-fetch flag, so the no-environment empty state
+	// never flashes before the environment list has loaded.
+	const environmentsLoaded = environments.loaded;
+	import { fetchScopedResource } from '$lib/stores/scoped-fetch';
+	import { singleFlight, progressiveRows, replaceEnvRows, replaceEnvKeys, keepNewerEnvs, pickEnvKeys, createEnvFetchGuard } from '$lib/utils/scoped-fetch-core';
+	import { rowKeyOf, envOfRow, rowEnvLabel } from '$lib/utils/scoped-row-core';
+	import { viewScopeKey } from '$lib/utils/view-cache';
+	import { onContainerChange } from '$lib/stores/container-events';
+	import { forEachLimited } from '$lib/utils/container-scope-core';
+	import { affectsContainerList, createEnvThrottle } from '$lib/utils/container-change-core';
+	import { canAccess, isAdmin, canBrowseDockhandHost } from '$lib/stores/auth';
 	import { readJobResponse } from '$lib/utils/sse-fetch';
 	import { EmptyState, NoEnvironment } from '$lib/components/ui/empty-state';
 	import PageHeader from '$lib/components/PageHeader.svelte';
@@ -75,17 +100,35 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import { splitAtName } from '$lib/i18n/split';
 
-	type SortField = 'name' | 'containers' | 'status' | 'cpu' | 'memory' | 'diskRead' | 'diskWrite' | 'netRx' | 'netTx';
+	type SortField = 'name' | 'containers' | 'status' | 'environment' | 'cpu' | 'memory' | 'diskRead' | 'diskWrite' | 'netRx' | 'netTx';
 	type SortDirection = 'asc' | 'desc';
 
-	let stacks = $state<ComposeStackInfo[]>([]);
+	// Several environments ticked in the selector show together. Every stack row then
+	// carries its own envId, and per-row actions go to that environment (envOf). The single
+	// view streams its stats; the multi view polls each environment's shared stats cache.
+	const multi = $derived($environmentScope.length >= 2);
+	type Row = ComposeStackInfo & { envId?: number; envName?: string; rowKey?: string };
+
+	/** The environment a stack row belongs to: its own in the multi view (never a fallback), the page's otherwise. */
+	function envOf(s: { envId?: number } | null | undefined): number | null {
+		return envOfRow(s, multi ? null : envId);
+	}
+	/** The grid/selection key AND the source-map key for a stack: env-qualified in multi. */
+	function keyOf(s: Row): string {
+		return multi ? (s.rowKey ?? rowKeyOf(true, s.envId, s.name)) : s.name;
+	}
+	/** The row's environment NAME, resolved live so it is never a bare id mid-load. */
+	const envLabel = (row: Row) => rowEnvLabel(row, $environments);
+
+	const cachedView = viewCache.get(viewScopeKey($environmentScope, $currentEnvironment?.id));
+	let stacks = $state<Row[]>((cachedView?.rows as Row[]) ?? []);
+	let scopeFailed = $state<{ envId: number; envName: string; error: string }[]>(cachedView?.failed ?? []);
 	// Container IDs whose last update check failed this session (e.g. registry
 	// rate-limited), with the error text for the tooltip — session-only (#1255).
 	let failedUpdateCheckIds = $state<Set<string>>(new Set());
 	let failedUpdateCheckErrors = $state<Map<string, string>>(new Map());
-	let stackSources = $state<Record<string, { sourceType: string; composePath?: string | null; repository?: any; gitStack?: any; icon?: string | null }>>({});
-	let stackEnvVarCounts = $state<Record<string, number>>({});
-	let gitStacks = $state<any[]>([]);
+	let stackSources = $state<Record<string, { sourceType: string; composePath?: string | null; repository?: any; gitStack?: any; icon?: string | null }>>(cachedView?.sources ?? {});
+	let stackEnvVarCounts = $state<Record<string, number>>(cachedView?.counts ?? {});
 	let copiedWebhookStackId = $state<number | null>(null);
 
 	function copyWebhookUrl(stackId: number) {
@@ -102,20 +145,25 @@
 	let gitCredentials = $state<any[]>([]);
 	// User-set per-container icon overrides for the current env (name -> icon), so a
 	// stack's expanded container list shows the same custom icons as the containers page (#1471).
-	let iconOverrides = $state<Record<string, string>>({});
+	let iconOverrides = $state<Record<string, string>>(cachedView?.icons ?? {});
 	let containerStats = $state<Map<string, ContainerStats>>(new Map());
 	let containerStatsHistory = $state<Map<string, { cpu: number[]; mem: number[]; netRx: number[]; netTx: number[]; diskR: number[]; diskW: number[] }>>(new Map());
-	let statsUpdateCount = $state(0); // Force reactivity counter
 	const MAX_HISTORY = 20;
-	let loading = $state(true);
+	let loading = $state(!cachedView);
 	let showCreateModal = $state(false);
 	let showEditModal = $state(false);
 	let showGitModal = $state(false);
 	let showImportModal = $state(false);
 	let editingStackName = $state('');
+	// The environment the edited/viewed stack lives in (its own in the multi view),
+	// used for the source lookup and the modal's env-scoped operations.
+	let editingStackEnvId = $state<number | null>(null);
+	let editingStackOwn = $state(false);
 	let stackModalReadonly = $state(false);
 	let stackModalGitInfo = $state<{ commit?: string; url?: string; branch?: string } | null>(null);
 	let editingGitStack = $state<any>(null);
+	// The environment the git modal operates in (the row's env in the multi view).
+	let editingGitStackEnvId = $state<number | null>(null);
 	let convertingStackName = $state<string | null>(null);
 	let untrackedStackName = $state<string | null>(null);
 	let envId = $state<number | null>(null);
@@ -125,7 +173,7 @@
 	// transiently reads an empty editingStackName.
 	let editStackConvertHandler = $derived.by<(() => void) | null>(() => {
 		if (!editingStackName) return null;
-		const sourceType = getStackSource(editingStackName).sourceType;
+		const sourceType = getStackSourceInEnv(editingStackName, editingStackEnvId).sourceType;
 		const allowed =
 			(sourceType === 'internal' && $canAccess('stacks', 'edit')) ||
 			(sourceType === 'external' && $canAccess('stacks', 'create'));
@@ -133,7 +181,7 @@
 	});
 
 	// User-defined tags: assignments (name -> tagId[]) + catalog + filter.
-	let tagsMap = $state<Record<string, number[]>>({});
+	let tagsMap = $state<Record<string, number[]>>(cachedView?.tags ?? {});
 	let tagCatalog = $state<UserTag[]>([]);
 	// The catalogue has actually been fetched. Until then the tag picker is only
 	// half-built, so a saved selection must not be measured against it.
@@ -142,7 +190,7 @@
 	// Tags assigned in Dockhand, plus the ones the stack's containers name in their
 	// dockhand.tags labels - so a stack started outside Dockhand is tagged too.
 	function tagsFor(stack: { name: string; labelTags?: LabelTagSpec[] }): UserTag[] {
-		const assigned = (tagsMap[stack.name] ?? [])
+		const assigned = (tagsMap[keyOf(stack as Row)] ?? [])
 			.map((id) => tagById.get(id))
 			.filter((t): t is UserTag => !!t);
 		return mergeNamedTags(assigned, stack.labelTags, tagCatalog, isKnownIconName);
@@ -227,6 +275,26 @@
 		// Stale filter ids are dropped against filterTags, which knows the label
 		// tags on screen as well as the catalog.
 	}
+	// Load only the global tag catalogue (the multi view merges per-env assignments
+	// itself, so it must not go through loadTags which overwrites tagsMap).
+	async function loadTagCatalog() {
+		tagOrder.init();
+		try {
+			const res = await fetch('/api/tags');
+			tagCatalog = res.ok ? (await res.json()).tags : [];
+		} catch { tagCatalog = []; }
+		tagsLoaded = true;
+	}
+	// Assignments in multi come merged per environment from the scoped fetch, so a
+	// reload there must not go through loadTags (one env, bare-name keys).
+	function reloadTags() {
+		if (multi) {
+			loadTagCatalog();
+			fetchScopedStacksOnce();
+		} else {
+			loadTags(envId);
+		}
+	}
 	async function createTag(name: string, color: UserTagColor, icon: string | null): Promise<UserTag | null> {
 		try {
 			const res = await fetch('/api/tags', {
@@ -235,14 +303,16 @@
 			});
 			if (!res.ok) return null;
 			const tag = await res.json();
-			await loadTags(envId);
+			await (multi ? loadTagCatalog() : loadTags(envId));
 			return tag;
 		} catch { return null; }
 	}
-	async function applyStackTags(stackName: string, tagIds: number[]) {
-		tagsMap = { ...tagsMap, [stackName]: tagIds };
+	async function applyStackTags(stack: Row, tagIds: number[]) {
+		// Key the optimistic update by the row key (env-qualified in multi) so it lands
+		// where the display reads it, and PUT to the stack's own environment.
+		tagsMap = { ...tagsMap, [keyOf(stack)]: tagIds };
 		try {
-			await fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(stackName)}/tags`, envId), {
+			await fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(stack.name)}/tags`, envOf(stack)), {
 				method: 'PUT', headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ tagIds })
 			});
@@ -270,19 +340,22 @@
 	});
 
 	// Single-container update (mirrors the containers page action)
+	// The environment a per-container action in an expanded stack row acts in (the
+	// stack's env in the multi view, the current one otherwise).
+	let containerActionEnvId = $state<number | null>(null);
 	let showBatchUpdateModal = $state(false);
 	let singleUpdateContainerId = $state<string | null>(null);
 	let singleUpdateContainerName = $state<string | null>(null);
 
 	// Version-update (semver) release-notes modal — opened from a container's Tag badge.
 	let versionModalContainer = $state<StackContainer | null>(null);
-	let versionModalStack = $state<ComposeStackInfo | null>(null);
+	let versionModalStack = $state<Row | null>(null);
 	function openVersionModal(container: StackContainer, stack: ComposeStackInfo) {
 		versionModalContainer = container;
 		versionModalStack = stack;
 	}
 	const versionModalComposeStack = $derived(
-		versionModalStack && getStackSource(versionModalStack.name).sourceType === 'internal' && $canAccess('stacks', 'edit')
+		versionModalStack && getStackSource(versionModalStack).sourceType === 'internal' && $canAccess('stacks', 'edit')
 			? versionModalStack.name
 			: null
 	);
@@ -314,9 +387,10 @@
 		}
 	}
 
-	function updateSingleContainer(containerId: string, containerName: string) {
+	function updateSingleContainer(containerId: string, containerName: string, env: number | null = multi ? null : envId) {
 		singleUpdateContainerId = containerId;
 		singleUpdateContainerName = containerName;
+		containerActionEnvId = env;
 		showBatchUpdateModal = true;
 	}
 
@@ -329,13 +403,28 @@
 		fetchStacks();
 	}
 
-	// Derived: current environment details for reactive port URL generation
-	const currentEnvDetails = $derived($environments.find(e => e.id === $currentEnvironment?.id) ?? null);
-
 	// Polling intervals - module scope for cleanup in onDestroy
 	let stacksInterval: ReturnType<typeof setInterval> | null = null;
 	let statsInterval: ReturnType<typeof setInterval> | null = null;
-	let unsubscribeDockerEvent: (() => void) | null = null;
+	let unsubscribeContainerChange: (() => void) | null = null;
+	// List refreshes from container changes: at most one every 1.5s and never overlapping,
+	// so a busy fleet does not keep rebuilding the whole grid.
+	const changeRefresh = createEnvThrottle(1500, async (ids) => {
+		if (multi) {
+			// Only the hosts the changes came from.
+			const changed = ids.filter((id) => $environmentScope.includes(id));
+			// A slow host keeps its own refetch running, but holds the next one back 5s at most.
+			if (changed.length > 0) {
+				await Promise.race([
+					Promise.all([refetchScopedStackEnvs(changed), fetchScopedStats(changed)]),
+					new Promise((r) => setTimeout(r, 5000))
+				]);
+			}
+		} else if (envId !== null && ids.includes(envId)) {
+			fetchStats();
+			await fetchStacks();
+		}
+	});
 
 	// Helper: extract host from URL (e.g., tcp://192.168.1.4:2376 -> 192.168.1.4)
 	function extractHostFromUrl(urlString: string): string | null {
@@ -352,9 +441,9 @@
 		}
 	}
 
-	// Helper: get clickable URL for a port
-	function getPortUrl(publicPort: number): string | null {
-		const env = currentEnvDetails;
+	/** Link for a published port on the host of the row's environment. */
+	function getPortUrl(publicPort: number, envIdForRow: number | null): string | null {
+		const env = $environments.find((e) => e.id === envIdForRow);
 		if (!env) return null;
 
 		// Priority 1: Use publicIp if configured
@@ -388,7 +477,46 @@
 
 	let statsFetching = false;
 
+	/** Merge a batch of samples into the stats map and the per-container history. */
+	function applyStats(batch: ContainerStats[]) {
+		const stats = new Map(containerStats);
+		const historyMap = new Map(containerStatsHistory);
+		for (const stat of batch) {
+			if (!stat.id) continue;
+			stats.set(stat.id, stat);
+			const history = historyMap.get(stat.id) || { cpu: [], mem: [], netRx: [], netTx: [], diskR: [], diskW: [] };
+			historyMap.set(stat.id, {
+				cpu: [...history.cpu.slice(-(MAX_HISTORY - 1)), stat.cpuPercent],
+				mem: [...history.mem.slice(-(MAX_HISTORY - 1)), stat.memoryPercent],
+				netRx: [...history.netRx.slice(-(MAX_HISTORY - 1)), stat.networkRx],
+				netTx: [...history.netTx.slice(-(MAX_HISTORY - 1)), stat.networkTx],
+				diskR: [...history.diskR.slice(-(MAX_HISTORY - 1)), stat.blockRead],
+				diskW: [...history.diskW.slice(-(MAX_HISTORY - 1)), stat.blockWrite]
+			});
+		}
+		containerStats = stats;
+		containerStatsHistory = historyMap;
+	}
+
+	// The multi view reads every scoped environment's stats from the server's shared
+	// per-environment cache, the same one the containers page uses.
+	// Per env, so one hung host only skips its own refreshes, never the others'.
+	const scopedStatsInFlight = new Set<number>();
+	async function fetchScopedStats(only?: number[]) {
+		const ids = (only ?? $environmentScope).filter((id) => $environmentScope.includes(id) && !scopedStatsInFlight.has(id));
+		for (const id of ids) scopedStatsInFlight.add(id);
+		await forEachLimited(ids, 4, async (id) => {
+			try {
+				const res = await fetch(appendEnvParam('/api/containers/stats', id));
+				if (res.ok) applyStats(await res.json());
+			} finally {
+				scopedStatsInFlight.delete(id);
+			}
+		});
+	}
+
 	async function fetchStats() {
+		if (multi) return fetchScopedStats();
 		// Skip if previous fetch is still in-flight
 		if (statsFetching) return;
 
@@ -429,22 +557,7 @@
 								const stat: ContainerStats = JSON.parse(line.slice(6));
 								if (!stat.id) continue;
 
-								// Merge into existing stats map
-								containerStats = new Map(containerStats).set(stat.id, stat);
-
-								// Append to history
-								const newHistory = new Map(containerStatsHistory);
-								const history = newHistory.get(stat.id) || { cpu: [], mem: [], netRx: [], netTx: [], diskR: [], diskW: [] };
-								history.cpu = [...history.cpu.slice(-(MAX_HISTORY - 1)), stat.cpuPercent];
-								history.mem = [...history.mem.slice(-(MAX_HISTORY - 1)), stat.memoryPercent];
-								history.netRx = [...history.netRx.slice(-(MAX_HISTORY - 1)), stat.networkRx];
-								history.netTx = [...history.netTx.slice(-(MAX_HISTORY - 1)), stat.networkTx];
-								history.diskR = [...history.diskR.slice(-(MAX_HISTORY - 1)), stat.blockRead];
-								history.diskW = [...history.diskW.slice(-(MAX_HISTORY - 1)), stat.blockWrite];
-								newHistory.set(stat.id, history);
-								containerStatsHistory = newHistory;
-
-								statsUpdateCount++;
+								applyStats([stat]);
 							} catch {
 								// Skip malformed data
 							}
@@ -579,28 +692,37 @@
 
 	// Inline logs panel state
 	interface ActiveLogs {
+		/** env + container id: the same id can show on two environments backed by one daemon. */
+		key: string;
 		containerId: string;
 		containerName: string;
+		envId: number | null;
 	}
 	let activeLogs = $state<ActiveLogs[]>([]);
 	let currentLogsContainerId = $state<string | null>(null);
 
-	function hasActiveLogs(containerId: string): boolean {
-		return activeLogs.some(l => l.containerId === containerId);
+	/** Per-card state key: the row's environment plus the container id. */
+	function cardKey(env: number | null | undefined, containerId: string): string {
+		return rowKeyOf(multi, env, containerId);
 	}
 
-	function showContainerLogs(container: { id: string; name: string }) {
-		if (hasActiveLogs(container.id)) {
-			currentLogsContainerId = container.id;
-		} else {
-			activeLogs = [...activeLogs, { containerId: container.id, containerName: container.name }];
-			currentLogsContainerId = container.id;
+	function showContainerLogs(container: { id: string; name: string }, env: number | null) {
+		const key = cardKey(env, container.id);
+		if (!activeLogs.some(l => l.key === key)) {
+			activeLogs = [...activeLogs, { key, containerId: container.id, containerName: container.name, envId: env }];
 		}
+		currentLogsContainerId = key;
 	}
 
-	function closeLogs(containerId: string) {
-		activeLogs = activeLogs.filter(l => l.containerId !== containerId);
-		if (currentLogsContainerId === containerId) {
+	/** /logs and /terminal show the current environment, so make the row's env current first. */
+	function openOnEnv(path: string, env: number | null) {
+		if (env != null) enterEnvironment(env, true);
+		goto(path);
+	}
+
+	function closeLogs(key: string) {
+		activeLogs = activeLogs.filter(l => l.key !== key);
+		if (currentLogsContainerId === key) {
 			currentLogsContainerId = null;
 		}
 	}
@@ -671,6 +793,8 @@
 	// that will be removed and offers "remove stack" vs "remove stack + files").
 	let showDeleteModal = $state(false);
 	let deleteStackName = $state('');
+	// The environment the stack being deleted lives in (its own in the multi view).
+	let deleteStackEnvId = $state<number | null>(null);
 
 	// Stack operation loading state
 	let stackActionLoading = $state<string | null>(null);
@@ -693,14 +817,18 @@
 	let composeOutputExitCode = $state<number | undefined>(undefined);
 
 	let composeOutputStackName = $state<string | undefined>(undefined);
+	// The environment the running action targets (its own in the multi view), for the
+	// output panel's env-scoped actions and source-icon lookup.
+	let composeOutputEnvId = $state<number | null>(null);
 
 	// `op` gates the log popover per the user's Settings choice (#1558): the output is
 	// always buffered (so it's ready if needed), but the popover only opens for ops the
 	// user opted into. `op` omitted = always show (deploy/git paths that pass no op).
 	// finishComposeOutput force-opens it on failure, so a quiet op still surfaces errors.
-	function startComposeOutput(title: string, stackName?: string, op?: StackLogOperation) {
+	function startComposeOutput(title: string, stackName?: string, op?: StackLogOperation, env: number | null = multi ? null : envId) {
 		composeOutputTitle = title;
 		composeOutputStackName = stackName;
+		composeOutputEnvId = env;
 		composeOutputLines = [];
 		composeOutputRunning = true;
 		composeOutputOpen = op === undefined || shouldShowStackLog($appSettings.stackLogOperations, op);
@@ -778,6 +906,16 @@
 
 	// Multi-select state
 	let selectedStacks = $state<Set<string>>(new Set());
+	// A selection belongs to the environments it was made in: the same names and ids
+	// exist on other hosts, so a switch must not carry it over.
+	const selectionEnvKey = $derived(multi ? $environmentScope.join(',') : String($currentEnvironment?.id ?? ''));
+	let selectionEnvKeySeen = '';
+	$effect(() => {
+		if (selectionEnvKey !== selectionEnvKeySeen) {
+			selectionEnvKeySeen = selectionEnvKey;
+			selectedStacks = new Set();
+		}
+	});
 	let confirmBulkStart = $state(false);
 	let confirmBulkStop = $state(false);
 	let confirmBulkDown = $state(false);
@@ -788,7 +926,10 @@
 	let showBatchOpModal = $state(false);
 	let batchOpTitle = $state('');
 	let batchOpOperation = $state('');
-	let batchOpItems = $state<Array<{ id: string; name: string }>>([]);
+	let batchOpItems = $state<BatchItem[]>([]);
+	// A batch item; in multi it carries its environment so the batch runs there.
+	const batchItemOf = (s: Row): BatchItem =>
+		multi ? { id: s.name, name: s.name, envId: s.envId, envName: s.envName } : { id: s.name, name: s.name };
 
 	// Filtered and sorted stacks
 	const filteredStacks = $derived.by(() => {
@@ -827,7 +968,10 @@
 					cmp = a.containers.length - b.containers.length;
 					break;
 				case 'status':
-					cmp = getDisplayStatus(a).localeCompare(getDisplayStatus(b));
+					cmp = getDisplayStatus(a as Row).localeCompare(getDisplayStatus(b as Row));
+					break;
+				case 'environment':
+					cmp = ((a as Row).envName ?? '').localeCompare((b as Row).envName ?? '');
 					break;
 				case 'cpu':
 					const cpuA = getStackStats(a)?.cpuPercent ?? -1;
@@ -864,13 +1008,13 @@
 
 	// Check if all filtered stacks are selected
 	const allFilteredSelected = $derived(
-		filteredStacks.length > 0 && filteredStacks.every(s => selectedStacks.has(s.name))
+		filteredStacks.length > 0 && filteredStacks.every(s => selectedStacks.has(keyOf(s as Row)))
 	);
 	const someFilteredSelected = $derived(
-		filteredStacks.some(s => selectedStacks.has(s.name)) && !allFilteredSelected
+		filteredStacks.some(s => selectedStacks.has(keyOf(s as Row))) && !allFilteredSelected
 	);
 	const selectedInFilter = $derived(
-		filteredStacks.filter(s => selectedStacks.has(s.name))
+		filteredStacks.filter(s => selectedStacks.has(keyOf(s as Row)))
 	);
 
 	// Count by status for selected stacks
@@ -879,9 +1023,9 @@
 
 	function toggleSelectAll() {
 		if (allFilteredSelected) {
-			filteredStacks.forEach(s => selectedStacks.delete(s.name));
+			filteredStacks.forEach(s => selectedStacks.delete(keyOf(s as Row)));
 		} else {
-			filteredStacks.forEach(s => selectedStacks.add(s.name));
+			filteredStacks.forEach(s => selectedStacks.add(keyOf(s as Row)));
 		}
 		selectedStacks = new Set(selectedStacks);
 	}
@@ -902,35 +1046,35 @@
 	function bulkStart() {
 		batchOpTitle = m.stacks_list_batch_starting({ count: selectedStopped.length });
 		batchOpOperation = 'start';
-		batchOpItems = selectedStopped.map(s => ({ id: s.name, name: s.name }));
+		batchOpItems = selectedStopped.map(batchItemOf);
 		showBatchOpModal = true;
 	}
 
 	function bulkStop() {
 		batchOpTitle = m.stacks_list_batch_stopping({ count: selectedRunning.length });
 		batchOpOperation = 'stop';
-		batchOpItems = selectedRunning.map(s => ({ id: s.name, name: s.name }));
+		batchOpItems = selectedRunning.map(batchItemOf);
 		showBatchOpModal = true;
 	}
 
 	function bulkDown() {
 		batchOpTitle = m.stacks_list_batch_bringing_down({ count: selectedRunning.length });
 		batchOpOperation = 'down';
-		batchOpItems = selectedRunning.map(s => ({ id: s.name, name: s.name }));
+		batchOpItems = selectedRunning.map(batchItemOf);
 		showBatchOpModal = true;
 	}
 
 	function bulkRestart() {
 		batchOpTitle = m.stacks_list_batch_restarting({ count: selectedRunning.length });
 		batchOpOperation = 'restart';
-		batchOpItems = selectedRunning.map(s => ({ id: s.name, name: s.name }));
+		batchOpItems = selectedRunning.map(batchItemOf);
 		showBatchOpModal = true;
 	}
 
 	function bulkRemove() {
 		batchOpTitle = m.stacks_list_batch_removing({ count: selectedInFilter.length });
 		batchOpOperation = 'remove';
-		batchOpItems = selectedInFilter.map(s => ({ id: s.name, name: s.name }));
+		batchOpItems = selectedInFilter.map(batchItemOf);
 		showBatchOpModal = true;
 	}
 
@@ -978,7 +1122,7 @@
 	}
 
 	function expandAll() {
-		expandedStacks = new Set(stacks.map(s => s.name));
+		expandedStacks = new Set(stacks.map((s) => keyOf(s)));
 		saveExpandedState();
 	}
 
@@ -988,7 +1132,7 @@
 	}
 
 	// Check if all stacks are expanded
-	const allExpanded = $derived(stacks.length > 0 && stacks.every(s => expandedStacks.has(s.name)));
+	const allExpanded = $derived(stacks.length > 0 && stacks.every((s) => expandedStacks.has(keyOf(s))));
 	const someExpanded = $derived(expandedStacks.size > 0);
 
 	// Debounce search input
@@ -1025,23 +1169,52 @@
 	$effect(() => {
 		const env = $currentEnvironment;
 		const newEnvId = env?.id ?? null;
+		// The multi view refetches on scope changes; the current env changing there fetches nothing.
+		if (multi && initialFetchDone) {
+			envId = newEnvId;
+			return;
+		}
 
 		// Only fetch if environment actually changed or this is initial load
 		if (env && (newEnvId !== envId || !initialFetchDone)) {
 			envId = newEnvId;
 			initialFetchDone = true;
+			// Mark the scope the mount fetch covers so the scope effect does not refetch it.
+			lastScopeKey = $environmentScope.join(',');
 			fetchStacks();
 			fetchStats();
-			loadScannerSettings();
-			loadTags(newEnvId);
+			// Multi: assignments come merged per env from the scoped fetch, never one env's map.
+			if (!multi) {
+				loadScannerSettings();
+				loadTags(newEnvId);
+			}
 		} else if (!env) {
 			// No environment - clear data and stop loading
+			stacksGuard.abort();
 			envId = null;
 			stacks = [];
 			containerStats = new Map();
 			tagsMap = {};
 			tagCatalog = [];
 			loading = false;
+		}
+	});
+
+	// The multi view follows the ticked environments: refetch on scope change. The env effect
+	// records the mounted scope first, so the first run here is a no-op on mount.
+	let lastScopeKey = $state<string | null>(null);
+	$effect(() => {
+		const key = $environmentScope.join(',');
+		if (!initialFetchDone || key === lastScopeKey) return;
+		lastScopeKey = key;
+		scopeFailed = [];
+		// A run for the previous scope must not hold the new one back on a slow host.
+		fetchScopedStacksOnce.abort();
+		fetchStacks();
+		fetchStats();
+		if (!multi) {
+			loadScannerSettings();
+			loadTags(envId);
 		}
 	});
 
@@ -1071,6 +1244,23 @@
 	// Update-available lives in the shared pending_container_updates table (same
 	// one the containers page clears); failed-check state is session-only.
 	async function dismissStackUpdates() {
+		if (multi) {
+			// Clear each scoped env's held updates; an env that fails is reported, the rest clear.
+			const failed: string[] = [];
+			await Promise.all($environmentScope.map(async (eid) => {
+				try {
+					const response = await fetch(`/api/containers/pending-updates?env=${eid}`, { method: 'DELETE' });
+					if (!response.ok) throw new Error();
+				} catch {
+					failed.push($environments.find((e) => e.id === eid)?.name ?? String(eid));
+				}
+			}));
+			if (failed.length) toast.error(`${m.containers_list_toast_clear_updates_failed()} (${failed.join(', ')})`);
+			failedUpdateCheckIds = new Set();
+			failedUpdateCheckErrors = new Map();
+			await fetchStacks();
+			return;
+		}
 		const id = $currentEnvironment?.id;
 		if (!id) return;
 		try {
@@ -1085,90 +1275,238 @@
 		}
 	}
 
+	// Fetch one environment's stacks plus the source/git/icon metadata, and fold the git
+	// details into the source map. Returns the stack rows and the by-name source/count
+	// maps for that environment; shared by the single and multi fetch paths.
+	async function fetchStacksForEnv(env: number | null, signal?: AbortSignal): Promise<{
+		stacks: ComposeStackInfo[];
+		sources: Record<string, any>;
+		counts: Record<string, number>;
+		icons: Record<string, string>;
+		unreachable: boolean;
+	} | null> {
+		const [stacksRes, sourcesRes, gitStacksRes, iconsRes] = await Promise.all([
+			fetch(appendEnvParam('/api/stacks', env), { signal }),
+			fetch(appendEnvParam('/api/stacks/sources', env), { signal }),
+			fetch(appendEnvParam('/api/git/stacks', env), { signal }),
+			fetch(appendEnvParam('/api/container-icons', env), { signal })
+		]);
+		// Stale environment id (e.g. after a database reset): refresh the list and skip.
+		if (stacksRes.status === 404 && env) {
+			console.warn(`[Stacks] Got 404 for env ${env}, refreshing environments`);
+			clearStaleEnvironment(env);
+			environments.refresh();
+			return null;
+		}
+		const safeJson = async (res: Response, fallback: any) => {
+			try {
+				return await res.json();
+			} catch {
+				console.warn(`[Stacks] Failed to parse response from ${res.url}`);
+				return fallback;
+			}
+		};
+		const dockerStacks = await safeJson(stacksRes, []);
+		const sourcesData = await safeJson(sourcesRes, {});
+		const gitStacksData = await safeJson(gitStacksRes, []);
+		if (gitStacksData?.error) {
+			console.error('Git stacks API error:', gitStacksData.error, 'Status:', gitStacksRes.status);
+		}
+		const sources: Record<string, any> = sourcesData && !sourcesData.error ? sourcesData : {};
+		const gits = Array.isArray(gitStacksData) ? gitStacksData : [];
+		for (const gs of gits) {
+			if (!sources[gs.stackName]) {
+				sources[gs.stackName] = { sourceType: 'git', repository: gs.repository, gitStack: gs };
+			} else if (sources[gs.stackName].sourceType === 'git') {
+				sources[gs.stackName].gitStack = gs;
+			}
+		}
+		const counts: Record<string, number> = {};
+		for (const [name, src] of Object.entries(sources as Record<string, { envVarCount?: number }>)) {
+			if (src && typeof src.envVarCount === 'number' && src.envVarCount > 0) counts[name] = src.envVarCount;
+		}
+		return {
+			stacks: Array.isArray(dockerStacks) ? dockerStacks : [],
+			sources,
+			counts,
+			icons: iconsRes.ok ? await iconsRes.json() : {},
+			unreachable: stacksRes.headers.get('X-Dockhand-Env-Error') === 'unreachable'
+		};
+	}
+
+	const stacksGuard = createEnvFetchGuard();
+
 	async function fetchStacks() {
+		if (multi) return fetchScopedStacksOnce();
+		// A slow load for env A must not repaint the list after a switch to env B.
+		const token = stacksGuard.begin(envId);
+		// The same env already loading: it finishes, then loads once more (see the guard).
+		if (!token) return;
 		// Show loading skeleton on initial load or when environment changes, but not on refreshes
 		if (lastLoadedEnvId !== envId) {
 			loading = true;
 		}
+		const cacheKey = viewScopeKey([], envId);
 		try {
-			const [stacksRes, sourcesRes, gitStacksRes, iconsRes] = await Promise.all([
-				fetch(appendEnvParam('/api/stacks', envId)),
-				fetch(appendEnvParam('/api/stacks/sources', envId)),
-				fetch(appendEnvParam('/api/git/stacks', envId)),
-				fetch(appendEnvParam('/api/container-icons', envId))
-			]);
-			iconOverrides = iconsRes.ok ? await iconsRes.json() : {};
-
-			// Handle stale environment ID (e.g., after database reset)
-			if (stacksRes.status === 404 && envId) {
-				console.warn(`[Stacks] Got 404 for env ${envId}, refreshing environments`);
-				clearStaleEnvironment(envId);
-				environments.refresh();
-				return;
-			}
-
-			// Safe JSON parsing - handle potential non-JSON responses
-			const safeJson = async (res: Response, fallback: any) => {
-				try {
-					return await res.json();
-				} catch {
-					console.warn(`[Stacks] Failed to parse response from ${res.url}`);
-					return fallback;
-				}
-			};
-
-			const dockerStacks = await safeJson(stacksRes, []);
-			const sourcesData = await safeJson(sourcesRes, {});
-			const gitStacksData = await safeJson(gitStacksRes, []);
-
-			// Debug logging
-			if (gitStacksData?.error) {
-				console.error('Git stacks API error:', gitStacksData.error, 'Status:', gitStacksRes.status);
-			}
-
-			// Ensure responses are valid before using them
-			stackSources = sourcesData && !sourcesData.error ? sourcesData : {};
-			gitStacks = Array.isArray(gitStacksData) ? gitStacksData : [];
-
-			// Add gitStack details to all git-based stacks
-			// Note: The API already includes undeployed stacks from the database,
-			// so we just need to attach the gitStack object for additional metadata
-			for (const gs of gitStacks) {
-				if (!stackSources[gs.stackName]) {
-					// Git stack not in sources yet - create source entry
-					stackSources[gs.stackName] = {
-						sourceType: 'git',
-						repository: gs.repository,
-						gitStack: gs
-					};
-				} else if (stackSources[gs.stackName].sourceType === 'git') {
-					// Git stack already in sources - add gitStack object
-					stackSources[gs.stackName].gitStack = gs;
-				}
-			}
-
-			stacks = dockerStacks;
-
-			// Env-var counts come from /api/stacks/sources (envVarCount per stack) - no
-			// per-stack /env fetch needed for the list badge.
-			const counts: Record<string, number> = {};
-			for (const [name, src] of Object.entries(sourcesData as Record<string, { envVarCount?: number }>)) {
-				if (src && typeof src.envVarCount === 'number' && src.envVarCount > 0) {
-					counts[name] = src.envVarCount;
-				}
-			}
-			stackEnvVarCounts = counts;
+			const res = await fetchStacksForEnv(envId, token.signal);
+			if (!res) return;
+			// The scope can flip to multi, or the env can change, while this single-env fetch
+			// is in flight; do not clobber the newer view with this environment's data.
+			if (multi || stacksGuard.isStale(token)) return;
+			iconOverrides = res.icons;
+			stackSources = res.sources;
+			stacks = res.stacks;
+			stackEnvVarCounts = res.counts;
+			scopeFailed = [];
+			viewCache.set(cacheKey, { rows: res.stacks, failed: [], sources: res.sources, counts: res.counts, tags: {}, icons: res.icons });
 		} catch (error) {
+			if (error instanceof DOMException && error.name === 'AbortError') return;
 			console.error('Failed to fetch stacks:', error);
 			toast.error(m.stacks_list_toast_load_failed());
 		} finally {
-			loading = false;
-			lastLoadedEnvId = envId;
+			if (!stacksGuard.isStale(token)) {
+				loading = false;
+				lastLoadedEnvId = envId;
+			}
+			if (stacksGuard.end(token)) void fetchStacks();
 		}
 	}
 
-	function getStackSource(stackName: string) {
-		return stackSources[stackName] || { sourceType: 'external' };
+	// Fetch stacks for every environment in scope and show them together. Source and
+	// env-var maps are keyed by the row key (env + name) so same-named stacks on two
+	// hosts keep their own source; icons merge (icon override ids do not collide).
+	// Docker events and scope changes can fire faster than a whole scope loads: one load
+	// at a time, the rest coalesce into one more, so an older load never lands last.
+	const fetchScopedStacksOnce = singleFlight(fetchScopedStacks);
+	interface StackExtras {
+		sources: Record<string, any>;
+		counts: Record<string, number>;
+		tags: Record<string, number[]>;
+		icons: Record<string, string>;
+	}
+	const newStackExtras = (): StackExtras => ({ sources: {}, counts: {}, tags: {}, icons: {} });
+
+	/** One environment's stacks; its sources, env-var counts, tags and icons go into `into`, keyed by row key. */
+	async function loadStackEnv(id: number, into: StackExtras, signal?: AbortSignal): Promise<ComposeStackInfo[]> {
+		const res = await fetchStacksForEnv(id, signal);
+		if (!res) return [];
+		// An unreachable daemon answers 200 with this header; throw so the env
+		// lands in `failed` instead of looking like a host with no stacks.
+		if (res.unreachable) throw new Error('unreachable');
+		for (const [name, src] of Object.entries(res.sources)) into.sources[rowKeyOf(true, id, name)] = src;
+		for (const [name, c] of Object.entries(res.counts)) into.counts[rowKeyOf(true, id, name)] = c;
+		// Stack tag assignments are per-env; key them by the row key so the
+		// per-row tag chips and editor read the right environment's tags.
+		try {
+			const tagRes = await fetch(appendEnvParam('/api/stack-tags', id), { signal });
+			if (tagRes.ok) {
+				const perEnv = (await tagRes.json()) as Record<string, number[]>;
+				for (const [name, ids] of Object.entries(perEnv)) into.tags[rowKeyOf(true, id, name)] = ids;
+			}
+		} catch { /* one env's tags failing must not sink the rest */ }
+		// Icon overrides are per env and container name; key them like the rows.
+		for (const [name, icon] of Object.entries(res.icons)) into.icons[rowKeyOf(true, id, name)] = icon;
+		return res.stacks;
+	}
+
+	// A container change on one host refetches that host's stacks only and swaps them in.
+	// When each env's last per-host refetch started: a full load that started earlier must not
+	// write its older rows over them.
+	const envRefetchStartedAt = new Map<number, number>();
+	// The scope the last full load was for; a load for another scope shows the skeleton.
+	let lastScopedLoadKey: string | null = cachedView ? viewScopeKey($environmentScope, $currentEnvironment?.id) : null;
+
+	/** A row-key map without the given environments' entries. */
+	function omitEnvKeys<V>(map: Record<string, V>, envIds: number[]): Record<string, V> {
+		if (envIds.length === 0) return map;
+		const keep = pickEnvKeys(map, envIds);
+		return Object.fromEntries(Object.entries(map).filter(([k]) => !(k in keep)));
+	}
+
+	async function refetchScopedStackEnvs(ids: number[]) {
+		const wanted = ids.filter((id) => $environmentScope.includes(id));
+		if (!multi || wanted.length === 0) return;
+		const startedAt = performance.now();
+		const extras = newStackExtras();
+		const merged = await fetchScopedResource<ComposeStackInfo>(wanted, (id) => loadStackEnv(id, extras), (s) => s.name);
+		if (!multi) return;
+		const next = replaceEnvRows({ rows: stacks, failed: scopeFailed }, { envIds: wanted, rows: merged.rows as Row[], failed: merged.failed }, $environmentScope);
+		stacks = next.rows;
+		scopeFailed = next.failed;
+		stackSources = replaceEnvKeys(stackSources, wanted, extras.sources);
+		stackEnvVarCounts = replaceEnvKeys(stackEnvVarCounts, wanted, extras.counts);
+		tagsMap = replaceEnvKeys(tagsMap, wanted, extras.tags);
+		iconOverrides = replaceEnvKeys(iconOverrides, wanted, extras.icons);
+		for (const id of wanted) envRefetchStartedAt.set(id, startedAt);
+	}
+
+	async function fetchScopedStacks(signal?: AbortSignal) {
+		const cacheKey = viewScopeKey($environmentScope, envId);
+		const loadStartedAt = performance.now();
+		// Hosts refetched after this load started show newer rows than it reads: keep those.
+		const newerEnvs = () => $environmentScope.filter((id) => (envRefetchStartedAt.get(id) ?? -1) > loadStartedAt);
+		// Background refreshes keep the rows on screen; a new scope or an empty list shows the skeleton.
+		if (stacks.length === 0 || cacheKey !== lastScopedLoadKey) loading = true;
+		try {
+			const extras = newStackExtras();
+			const { sources: mergedSources, counts: mergedCounts, tags: mergedTags, icons: mergedIcons } = extras;
+			const merged = await fetchScopedResource<ComposeStackInfo>(
+				$environmentScope,
+				(id) => loadStackEnv(id, extras, signal),
+				(s) => s.name,
+				signal,
+				(partial, pending) => {
+					if (!multi || signal?.aborted) return;
+					const newer = newerEnvs();
+					const done = partial.rows.filter((r) => !newer.includes((r as Row).envId as number)) as Row[];
+					stacks = progressiveRows(done, stacks, [...pending, ...newer]);
+					// Keep what is on screen for the envs still loading or refetched meanwhile;
+					// the final write replaces the rest.
+					const merge = <V,>(shown: Record<string, V>, loaded: Record<string, V>) => ({ ...shown, ...omitEnvKeys(loaded, newer) });
+					stackSources = merge(stackSources, mergedSources);
+					stackEnvVarCounts = merge(stackEnvVarCounts, mergedCounts);
+					tagsMap = merge(tagsMap, mergedTags);
+					iconOverrides = merge(iconOverrides, mergedIcons);
+					scopeFailed = [...partial.failed.filter((f) => !newer.includes(f.envId)), ...scopeFailed.filter((f) => newer.includes(f.envId))];
+					loading = false;
+				}
+			);
+			if (!multi || signal?.aborted) return;
+			const newer = newerEnvs();
+			const final = keepNewerEnvs({ rows: merged.rows as Row[], failed: merged.failed }, { rows: stacks, failed: scopeFailed }, newer, $environmentScope);
+			const keep = <V,>(loaded: Record<string, V>, shown: Record<string, V>) => replaceEnvKeys(loaded, newer, pickEnvKeys(shown, newer));
+			stacks = final.rows;
+			stackSources = keep(mergedSources, stackSources);
+			stackEnvVarCounts = keep(mergedCounts, stackEnvVarCounts);
+			tagsMap = keep(mergedTags, tagsMap);
+			iconOverrides = keep(mergedIcons, iconOverrides);
+			scopeFailed = final.failed;
+			lastScopedLoadKey = cacheKey;
+			viewCache.set(cacheKey, { rows: final.rows, failed: final.failed, sources: stackSources, counts: stackEnvVarCounts, tags: tagsMap, icons: iconOverrides });
+			// The catalogue is global; load it once so the picker and chips can resolve ids.
+			if (!tagsLoaded) await loadTagCatalog();
+		} catch (error) {
+			console.error('Failed to fetch stacks across environments:', error);
+			toast.error(m.stacks_list_toast_load_failed());
+		} finally {
+			loading = false;
+		}
+	}
+
+	// Source lookup is keyed by the row key (env-qualified in the multi view) so two
+	// stacks sharing a name on different hosts never read each other's source. Callers
+	// pass the stack row; a bare name is accepted for the single view.
+	function sourceKeyFor(stack: Row | string): string {
+		if (typeof stack === 'string') return stack; // single view only: multi keys carry the env
+		return keyOf(stack);
+	}
+	function getStackSource(stack: Row | string) {
+		return stackSources[sourceKeyFor(stack)] || { sourceType: 'external' };
+	}
+	/** Source for a stack by name in a specific environment (the edit/view modal path). */
+	function getStackSourceInEnv(name: string, env: number | null) {
+		const key = multi ? rowKeyOf(true, env, name) : name;
+		return stackSources[key] || { sourceType: 'external' };
 	}
 
 	function getStackSystemType(stack: ComposeStackInfo): 'dockhand' | 'hawser' | null {
@@ -1181,15 +1519,18 @@
 		return null;
 	}
 
-	function getDisplayStatus(stack: ComposeStackInfo): string {
-		if (stack.status === 'created' && getStackSource(stack.name).sourceType === 'git') {
+	function getDisplayStatus(stack: Row): string {
+		if (stack.status === 'created' && getStackSource(stack).sourceType === 'git') {
 			return 'not deployed';
 		}
 		return stack.status;
 	}
 
-	async function openGitModal(gitStack?: any, stackName?: string | null, isUntracked = false) {
+	async function openGitModal(gitStack?: any, stackName?: string | null, isUntracked = false, env: number | null = multi ? null : envId) {
 		editingGitStack = gitStack || null;
+		// The environment the git operation targets: an existing git stack carries its
+		// own, otherwise the convert/create path passes the row's env.
+		editingGitStackEnvId = gitStack?.environmentId ?? env;
 		convertingStackName = isUntracked ? null : stackName || null;
 		untrackedStackName = isUntracked ? stackName || null : null;
 		// Fetch repositories and credentials before opening modal
@@ -1211,7 +1552,7 @@
 	async function convertGitStackToLocal(stackName: string, gitStackId: number) {
 		operationError = null;
 		try {
-			const response = await fetch(appendEnvParam(`/api/git/stacks/${gitStackId}/detach`, envId), {
+			const response = await fetch(appendEnvParam(`/api/git/stacks/${gitStackId}/detach`, multi ? editingGitStackEnvId : envId), {
 				method: 'POST'
 			});
 
@@ -1239,22 +1580,22 @@
 	}
 
 	async function convertLocalStackToGit(stackName: string) {
-		const isUntracked = getStackSource(stackName).sourceType === 'external';
+		const isUntracked = getStackSourceInEnv(stackName, editingStackEnvId).sourceType === 'external';
 		operationError = null;
 		showEditModal = false;
 		editingStackName = '';
 		// Let the edit dialog finish closing (its focus/escape layer) before opening the
 		// git dialog, so a dropdown-item selection inside it does not dismiss the new one.
 		await tick();
-		await openGitModal(null, stackName, isUntracked);
+		await openGitModal(null, stackName, isUntracked, editingStackEnvId);
 	}
 
-	async function startStack(name: string) {
+	async function startStack(name: string, env: number | null = multi ? null : envId) {
 		operationError = null;
-		stackActionLoading = name;
-		startComposeOutput(m.stacks_list_output_starting({ name }), name, 'start');
+		stackActionLoading = multi ? rowKeyOf(true, env, name) : name;
+		startComposeOutput(m.stacks_list_output_starting({ name }), name, 'start', env);
 		try {
-			const response = await fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(name)}/start`, envId), { method: 'POST' });
+			const response = await fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(name)}/start`, env), { method: 'POST' });
 			const data = await readJobResponse(response, appendComposeOutputLine);
 			finishComposeOutput(
 				typeof data.output === 'string' ? data.output : undefined,
@@ -1278,12 +1619,12 @@
 		}
 	}
 
-	async function stopStack(name: string) {
+	async function stopStack(name: string, env: number | null = multi ? null : envId) {
 		operationError = null;
-		stackActionLoading = name;
-		startComposeOutput(m.stacks_list_output_stopping({ name }), name, 'stop');
+		stackActionLoading = multi ? rowKeyOf(true, env, name) : name;
+		startComposeOutput(m.stacks_list_output_stopping({ name }), name, 'stop', env);
 		try {
-			const response = await fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(name)}/stop`, envId), { method: 'POST' });
+			const response = await fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(name)}/stop`, env), { method: 'POST' });
 			const data = await readJobResponse(response, appendComposeOutputLine);
 			finishComposeOutput(
 				typeof data.output === 'string' ? data.output : undefined,
@@ -1307,12 +1648,12 @@
 		}
 	}
 
-	async function restartStack(name: string, mode: 'restart' | 'ordered' | 'recreate' = 'restart') {
+	async function restartStack(name: string, mode: 'restart' | 'ordered' | 'recreate' = 'restart', env: number | null = multi ? null : envId) {
 		operationError = null;
-		stackActionLoading = name;
-		startComposeOutput(mode === 'recreate' ? m.stacks_list_output_recreating({ name }) : m.stacks_list_output_restarting({ name }), name, 'restart');
+		stackActionLoading = multi ? rowKeyOf(true, env, name) : name;
+		startComposeOutput(mode === 'recreate' ? m.stacks_list_output_recreating({ name }) : m.stacks_list_output_restarting({ name }), name, 'restart', env);
 		try {
-			let url = appendEnvParam(`/api/stacks/${encodeURIComponent(name)}/restart`, envId);
+			let url = appendEnvParam(`/api/stacks/${encodeURIComponent(name)}/restart`, env);
 			if (mode === 'recreate' || mode === 'ordered') {
 				url += (url.includes('?') ? '&' : '?') + `mode=${mode}`;
 			}
@@ -1342,10 +1683,10 @@
 		}
 	}
 
-	async function redeployStack(name: string, options: { pull: boolean; respectPullPolicy?: boolean; build: boolean; pullBase?: boolean; forceRecreate: boolean }) {
+	async function redeployStack(name: string, options: { pull: boolean; respectPullPolicy?: boolean; build: boolean; pullBase?: boolean; forceRecreate: boolean }, env: number | null = multi ? null : envId) {
 		operationError = null;
-		stackActionLoading = name;
-		startComposeOutput(m.stacks_list_output_redeploying({ name }), name, 'deploy');
+		stackActionLoading = multi ? rowKeyOf(true, env, name) : name;
+		startComposeOutput(m.stacks_list_output_redeploying({ name }), name, 'deploy', env);
 		// Record which redeploy options were chosen so the log shows them (they are not
 		// otherwise visible once the popover closes).
 		const chosen = [
@@ -1357,7 +1698,7 @@
 		].filter(Boolean);
 		appendComposeOutputLine(m.stacks_list_output_options({ options: chosen.length ? chosen.join(', ') : m.stacks_list_output_option_none() }));
 		try {
-			const response = await fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(name)}/deploy`, envId), {
+			const response = await fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(name)}/deploy`, env), {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(options)
@@ -1389,13 +1730,13 @@
 		}
 	}
 
-	async function downStack(name: string) {
+	async function downStack(name: string, env: number | null = multi ? null : envId) {
 		operationError = null;
-		stackActionLoading = name;
-		stackDownLoading = name;
-		startComposeOutput(m.stacks_list_output_bringing_down({ name }), name, 'down');
+		stackActionLoading = multi ? rowKeyOf(true, env, name) : name;
+		stackDownLoading = multi ? rowKeyOf(true, env, name) : name;
+		startComposeOutput(m.stacks_list_output_bringing_down({ name }), name, 'down', env);
 		try {
-			const response = await fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(name)}/down`, envId), { method: 'POST' });
+			const response = await fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(name)}/down`, env), { method: 'POST' });
 			const data = await readJobResponse(response, appendComposeOutputLine);
 			finishComposeOutput(
 				typeof data.output === 'string' ? data.output : undefined,
@@ -1420,7 +1761,7 @@
 		}
 	}
 
-	function viewStackLogs(stack: ComposeStackInfo) {
+	function viewStackLogs(stack: Row) {
 		// Navigate to logs page with all containers from the stack (grouped mode)
 		// Use containerDetails for full info, or fall back to containers (which is already string[])
 		const containerIds = stack.containerDetails
@@ -1428,16 +1769,15 @@
 			.filter((id): id is string => !!id)
 			.join(',') || stack.containers?.filter(Boolean).join(',');
 		if (containerIds) {
-			const url = appendEnvParam(`/logs?containers=${containerIds}&stack=${encodeURIComponent(stack.name)}`, envId);
-			goto(url);
+			openOnEnv(`/logs?containers=${containerIds}&stack=${encodeURIComponent(stack.name)}`, envOf(stack));
 		}
 	}
 
-	async function removeStack(name: string, opts: { deleteFiles: boolean; deleteVolumes: boolean }) {
+	async function removeStack(name: string, opts: { deleteFiles: boolean; deleteVolumes: boolean }, env: number | null = multi ? null : envId) {
 		operationError = null;
 		try {
 			const params = `force=true${opts.deleteVolumes ? '&volumes=true' : ''}${opts.deleteFiles ? '' : '&files=false'}`;
-			const response = await fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(name)}?${params}`, envId), { method: 'DELETE' });
+			const response = await fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(name)}?${params}`, env), { method: 'DELETE' });
 			if (!response.ok) {
 				const data = await response.json();
 				const errorMsg = data.error || m.stacks_list_error_remove();
@@ -1459,16 +1799,19 @@
 		}
 	}
 
-	function editStack(name: string) {
-		editingStackName = name;
+	function editStack(stack: Row) {
+		editingStackName = stack.name;
+		editingStackEnvId = envOf(stack);
+		editingStackOwn = !!stack.ownStack;
 		stackModalReadonly = false;
 		showEditModal = true;
 	}
 
-	function viewGitStack(name: string) {
-		editingStackName = name;
+	function viewGitStack(stack: Row) {
+		editingStackName = stack.name;
+		editingStackEnvId = envOf(stack);
 		stackModalReadonly = true;
-		const src = getStackSource(name);
+		const src = getStackSource(stack);
 		// Effective branch: per-stack override wins, else repository default
 		// (shared with the server-side resolver in src/lib/git-stack-branch.ts).
 		const eff = effectiveStackBranch(src?.gitStack ?? null, src?.repository ?? undefined);
@@ -1552,18 +1895,19 @@
 	// Container actions
 	let containerActionLoading = $state<string | null>(null);
 
-	async function startContainer(containerId: string, e: Event) {
+	async function startContainer(containerId: string, e: Event, env: number | null = multi ? null : envId) {
+		const ck = cardKey(env, containerId);
 		e.stopPropagation();
 		operationError = null;
-		containerActionLoading = containerId;
+		containerActionLoading = ck;
 		try {
-			const response = await fetch(appendEnvParam(`/api/containers/${containerId}/start`, envId), { method: 'POST' });
+			const response = await fetch(appendEnvParam(`/api/containers/${containerId}/start`, env), { method: 'POST' });
 			if (!response.ok) {
 				const data = await response.json();
 				const errorMsg = data.error || m.containers_list_error_start();
-				operationError = { id: containerId, message: errorMsg };
+				operationError = { id: ck, message: errorMsg };
 				toast.error(errorMsg);
-				clearErrorAfterDelay(containerId);
+				clearErrorAfterDelay(ck);
 				return;
 			}
 			toast.success(m.stacks_list_toast_container_started());
@@ -1571,25 +1915,26 @@
 		} catch (error) {
 			console.error('Failed to start container:', error);
 			const errorMsg = error instanceof Error ? error.message : m.containers_list_error_start();
-			operationError = { id: containerId, message: errorMsg };
+			operationError = { id: ck, message: errorMsg };
 			toast.error(errorMsg);
-			clearErrorAfterDelay(containerId);
+			clearErrorAfterDelay(ck);
 		} finally {
 			containerActionLoading = null;
 		}
 	}
 
-	async function stopContainer(containerId: string) {
+	async function stopContainer(containerId: string, env: number | null = multi ? null : envId) {
+		const ck = cardKey(env, containerId);
 		operationError = null;
-		containerActionLoading = containerId;
+		containerActionLoading = ck;
 		try {
-			const response = await fetch(appendEnvParam(`/api/containers/${containerId}/stop`, envId), { method: 'POST' });
+			const response = await fetch(appendEnvParam(`/api/containers/${containerId}/stop`, env), { method: 'POST' });
 			if (!response.ok) {
 				const data = await response.json();
 				const errorMsg = data.error || m.containers_list_error_stop();
-				operationError = { id: containerId, message: errorMsg };
+				operationError = { id: ck, message: errorMsg };
 				toast.error(errorMsg);
-				clearErrorAfterDelay(containerId);
+				clearErrorAfterDelay(ck);
 				return;
 			}
 			toast.success(m.stacks_list_toast_container_stopped());
@@ -1597,25 +1942,26 @@
 		} catch (error) {
 			console.error('Failed to stop container:', error);
 			const errorMsg = error instanceof Error ? error.message : m.containers_list_error_stop();
-			operationError = { id: containerId, message: errorMsg };
+			operationError = { id: ck, message: errorMsg };
 			toast.error(errorMsg);
-			clearErrorAfterDelay(containerId);
+			clearErrorAfterDelay(ck);
 		} finally {
 			containerActionLoading = null;
 		}
 	}
 
-	async function restartContainer(containerId: string) {
+	async function restartContainer(containerId: string, env: number | null = multi ? null : envId) {
+		const ck = cardKey(env, containerId);
 		operationError = null;
-		containerActionLoading = containerId;
+		containerActionLoading = ck;
 		try {
-			const response = await fetch(appendEnvParam(`/api/containers/${containerId}/restart`, envId), { method: 'POST' });
+			const response = await fetch(appendEnvParam(`/api/containers/${containerId}/restart`, env), { method: 'POST' });
 			if (!response.ok) {
 				const data = await response.json();
 				const errorMsg = data.error || m.containers_list_error_restart();
-				operationError = { id: containerId, message: errorMsg };
+				operationError = { id: ck, message: errorMsg };
 				toast.error(errorMsg);
-				clearErrorAfterDelay(containerId);
+				clearErrorAfterDelay(ck);
 				return;
 			}
 			toast.success(m.stacks_list_toast_container_restarted());
@@ -1623,25 +1969,26 @@
 		} catch (error) {
 			console.error('Failed to restart container:', error);
 			const errorMsg = error instanceof Error ? error.message : m.containers_list_error_restart();
-			operationError = { id: containerId, message: errorMsg };
+			operationError = { id: ck, message: errorMsg };
 			toast.error(errorMsg);
-			clearErrorAfterDelay(containerId);
+			clearErrorAfterDelay(ck);
 		} finally {
 			containerActionLoading = null;
 		}
 	}
 
-	async function pauseContainer(containerId: string) {
+	async function pauseContainer(containerId: string, env: number | null = multi ? null : envId) {
+		const ck = cardKey(env, containerId);
 		operationError = null;
-		containerActionLoading = containerId;
+		containerActionLoading = ck;
 		try {
-			const response = await fetch(appendEnvParam(`/api/containers/${containerId}/pause`, envId), { method: 'POST' });
+			const response = await fetch(appendEnvParam(`/api/containers/${containerId}/pause`, env), { method: 'POST' });
 			if (!response.ok) {
 				const data = await response.json();
 				const errorMsg = data.error || m.containers_list_error_pause();
-				operationError = { id: containerId, message: errorMsg };
+				operationError = { id: ck, message: errorMsg };
 				toast.error(errorMsg);
-				clearErrorAfterDelay(containerId);
+				clearErrorAfterDelay(ck);
 				return;
 			}
 			toast.success(m.stacks_list_toast_container_paused());
@@ -1649,26 +1996,27 @@
 		} catch (error) {
 			console.error('Failed to pause container:', error);
 			const errorMsg = error instanceof Error ? error.message : m.containers_list_error_pause();
-			operationError = { id: containerId, message: errorMsg };
+			operationError = { id: ck, message: errorMsg };
 			toast.error(errorMsg);
-			clearErrorAfterDelay(containerId);
+			clearErrorAfterDelay(ck);
 		} finally {
 			containerActionLoading = null;
 		}
 	}
 
-	async function unpauseContainer(containerId: string, e: Event) {
+	async function unpauseContainer(containerId: string, e: Event, env: number | null = multi ? null : envId) {
+		const ck = cardKey(env, containerId);
 		e.stopPropagation();
 		operationError = null;
-		containerActionLoading = containerId;
+		containerActionLoading = ck;
 		try {
-			const response = await fetch(appendEnvParam(`/api/containers/${containerId}/unpause`, envId), { method: 'POST' });
+			const response = await fetch(appendEnvParam(`/api/containers/${containerId}/unpause`, env), { method: 'POST' });
 			if (!response.ok) {
 				const data = await response.json();
 				const errorMsg = data.error || m.containers_list_error_unpause();
-				operationError = { id: containerId, message: errorMsg };
+				operationError = { id: ck, message: errorMsg };
 				toast.error(errorMsg);
-				clearErrorAfterDelay(containerId);
+				clearErrorAfterDelay(ck);
 				return;
 			}
 			toast.success(m.stacks_list_toast_container_unpaused());
@@ -1676,25 +2024,26 @@
 		} catch (error) {
 			console.error('Failed to unpause container:', error);
 			const errorMsg = error instanceof Error ? error.message : m.containers_list_error_unpause();
-			operationError = { id: containerId, message: errorMsg };
+			operationError = { id: ck, message: errorMsg };
 			toast.error(errorMsg);
-			clearErrorAfterDelay(containerId);
+			clearErrorAfterDelay(ck);
 		} finally {
 			containerActionLoading = null;
 		}
 	}
 
-	async function removeContainer(containerId: string) {
+	async function removeContainer(containerId: string, env: number | null = multi ? null : envId) {
+		const ck = cardKey(env, containerId);
 		operationError = null;
-		containerActionLoading = containerId;
+		containerActionLoading = ck;
 		try {
-			const response = await fetch(appendEnvParam(`/api/containers/${containerId}?force=true`, envId), { method: 'DELETE' });
+			const response = await fetch(appendEnvParam(`/api/containers/${containerId}?force=true`, env), { method: 'DELETE' });
 			if (!response.ok) {
 				const data = await response.json();
 				const errorMsg = data.error || m.containers_list_error_remove();
-				operationError = { id: containerId, message: errorMsg };
+				operationError = { id: ck, message: errorMsg };
 				toast.error(errorMsg);
-				clearErrorAfterDelay(containerId);
+				clearErrorAfterDelay(ck);
 				return;
 			}
 			toast.success(m.stacks_list_toast_container_removed());
@@ -1702,23 +2051,25 @@
 		} catch (error) {
 			console.error('Failed to remove container:', error);
 			const errorMsg = error instanceof Error ? error.message : m.containers_list_error_remove();
-			operationError = { id: containerId, message: errorMsg };
+			operationError = { id: ck, message: errorMsg };
 			toast.error(errorMsg);
-			clearErrorAfterDelay(containerId);
+			clearErrorAfterDelay(ck);
 		} finally {
 			containerActionLoading = null;
 		}
 	}
 
-	function inspectContainer(containerId: string, containerName: string) {
+	function inspectContainer(containerId: string, containerName: string, env: number | null = multi ? null : envId) {
 		inspectContainerId = containerId;
 		inspectContainerName = containerName;
+		containerActionEnvId = env;
 		showInspectModal = true;
 	}
 
-	function browseFiles(containerId: string, containerName: string) {
+	function browseFiles(containerId: string, containerName: string, env: number | null = multi ? null : envId) {
 		fileBrowserContainerId = containerId;
 		fileBrowserContainerName = containerName;
+		containerActionEnvId = env;
 		showFileBrowserModal = true;
 	}
 
@@ -1764,7 +2115,7 @@
 
 	// Handle tab visibility changes (e.g., user switches back from another tab)
 	function handleVisibilityChange() {
-		if (document.visibilityState === 'visible' && envId) {
+		if (document.visibilityState === 'visible' && (multi || envId)) {
 			fetchStacks();
 			fetchStats();
 		}
@@ -1782,9 +2133,24 @@
 			lastAppliedExpand = expandName;
 			searchInput = expandName;
 			searchQuery = expandName;
-			expandedStacks = new Set(expandedStacks).add(expandName);
-			saveExpandedState();
+			pendingExpand = expandName;
+			const envParam = Number($page.url.searchParams.get('env'));
+			pendingExpandEnv = Number.isInteger(envParam) && envParam > 0 ? envParam : null;
 		}
+	});
+	// Expands once the named stack's rows are listed (in multi, every environment's).
+	let pendingExpand = $state<string | null>(null);
+	// In multi a link may name the stack's environment: expand that one, not every namesake.
+	let pendingExpandEnv: number | null = null;
+	$effect(() => {
+		if (!pendingExpand) return;
+		const keys = stacks
+			.filter((s) => s.name === pendingExpand && (!multi || pendingExpandEnv === null || s.envId === pendingExpandEnv))
+			.map((s) => keyOf(s));
+		if (keys.length === 0) return;
+		pendingExpand = null;
+		expandedStacks = new Set([...expandedStacks, ...keys]);
+		saveExpandedState();
 	});
 
 	onMount(() => {
@@ -1797,22 +2163,22 @@
 		document.addEventListener('visibilitychange', handleVisibilityChange);
 		document.addEventListener('resume', handleVisibilityChange);
 
-		// Subscribe to container events (stacks are identified by container labels)
-		unsubscribeDockerEvent = onDockerEvent((event) => {
-			if (envId && isContainerListChange(event)) {
-				fetchStacks();
-				fetchStats();
-			}
+		// Stacks are identified by their containers' labels, so container changes from every
+		// environment drive the refresh; after a reconnect changes may have been missed.
+		unsubscribeContainerChange = onContainerChange((change) => {
+			if (change === null) {
+				if (multi || envId) { fetchStacks(); fetchStats(); }
+			} else if (affectsContainerList(change.action)) changeRefresh.push(change.envId);
 		});
 
 		// Refresh stacks every 30 seconds (use module-scope vars for cleanup)
 		stacksInterval = setInterval(() => {
-			if (envId) fetchStacks();
+			if (multi || envId) fetchStacks();
 		}, 30000);
 
 		// Refresh stats every 5 seconds (faster for resource monitoring)
 		statsInterval = setInterval(() => {
-			if (envId) fetchStats();
+			if (envId || multi) fetchStats();
 		}, 5000);
 
 		// Note: In Svelte 5, cleanup must be in onDestroy, not returned from onMount
@@ -1820,6 +2186,9 @@
 
 	// Cleanup on component destroy
 	onDestroy(() => {
+		// A load in flight must not finish, or run once more, after the page is gone.
+		stacksGuard.abort();
+		fetchScopedStacksOnce.abort();
 		// Clear pending inline-error dismiss timers
 		pendingTimeouts.forEach(clearTimeout);
 		pendingTimeouts = [];
@@ -1834,10 +2203,11 @@
 			statsInterval = null;
 		}
 
-		// Unsubscribe from Docker events
-		if (unsubscribeDockerEvent) {
-			unsubscribeDockerEvent();
-			unsubscribeDockerEvent = null;
+		// Stop following container changes
+		changeRefresh.cancel();
+		if (unsubscribeContainerChange) {
+			unsubscribeContainerChange();
+			unsubscribeContainerChange = null;
 		}
 
 		document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -1852,7 +2222,7 @@
 
 <div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
 	<div class="shrink-0 flex flex-wrap justify-between items-center gap-3 min-h-8">
-		<PageHeader icon={Layers} title={m.stacks_list_title()} count={stacks.length}>
+		<PageHeader icon={Layers} title={m.stacks_list_title()} count={filteredStacks.length} total={stacks.length} countClass="min-w-20">
 			{#if stacks.length > 0}
 				<button
 					type="button"
@@ -1886,17 +2256,33 @@
 				{m.containers_list_refresh()}
 			</Button>
 			<CheckUpdatesButton
-				{envId}
+				envId={multi ? null : envId}
+				envIds={multi ? $environmentScope : undefined}
 				hasPendingUpdates={stacks.some((s) => s.updatesAvailable)}
 				containerIds={loading ? undefined : stackContainerIds}
+				onStart={() => {
+					// A fresh multi check rebuilds the failed set; clear it before the per-env
+					// callbacks merge in, so a container that now succeeds loses its stale badge.
+					failedUpdateCheckIds = new Set();
+					failedUpdateCheckErrors = new Map();
+				}}
 				onComplete={(result) => {
 					// Record failed checks so stack containers show a "check failed" state
-					// instead of masquerading as up to date (#1255). Session-only.
+					// instead of masquerading as up to date. Session-only. In multi the
+					// callback fires once per env, so MERGE into the set onStart cleared.
 					const failed = result.failed ?? [];
-					failedUpdateCheckIds = new Set(failed.map((f) => f.containerId));
-					failedUpdateCheckErrors = new Map(failed.map((f) => [f.containerId, f.error]));
-					fetchStacks();
+					if (result.envId !== undefined) {
+						for (const f of failed) { failedUpdateCheckIds.add(f.containerId); failedUpdateCheckErrors.set(f.containerId, f.error); }
+						failedUpdateCheckIds = new Set(failedUpdateCheckIds);
+						failedUpdateCheckErrors = new Map(failedUpdateCheckErrors);
+						// The single reconciling fetch runs in onAllComplete, not per env.
+					} else {
+						failedUpdateCheckIds = new Set(failed.map((f) => f.containerId));
+						failedUpdateCheckErrors = new Map(failed.map((f) => [f.containerId, f.error]));
+						fetchStacks();
+					}
 				}}
+				onAllComplete={() => fetchStacks()}
 			/>
 			<DismissUpdatesButton
 				show={hasUpdateIndicators}
@@ -1928,13 +2314,22 @@
 					<Plus class="w-3.5 h-3.5" />
 					{m.containers_list_create()}
 				</Button>
+				{#if $canBrowseDockhandHost}
 				<Button size="sm" variant="outline" onclick={() => showImportModal = true}>
 					<Import class="w-3.5 h-3.5" />
 					{m.stacks_list_adopt()}
 				</Button>
+				{/if}
 			{/if}
 		</div>
 	</div>
+
+	{#if scopeFailed.length > 0}
+		<div class="shrink-0 flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
+			<AlertTriangle class="w-3.5 h-3.5 shrink-0" />
+			{m.hostinfo_scope_load_failed({ names: scopeFailed.map((f) => f.envName).join(', ') })}
+		</div>
+	{/if}
 
 	<!-- Selection bar - always reserve space to prevent layout shift -->
 	<div class="h-4 shrink-0">
@@ -2054,7 +2449,7 @@
 		{/if}
 	</div>
 
-	{#if !loading && ($environments.length === 0 || !$currentEnvironment)}
+	{#if !loading && ($environmentsLoaded && $environments.length === 0 || (!multi && !$currentEnvironment && $environmentsLoaded && $environmentScope.length === 0))}
 		<NoEnvironment />
 	{:else if !loading && stacks.length === 0}
 		<EmptyState
@@ -2070,10 +2465,13 @@
 		>
 		<DataGrid
 			data={filteredStacks}
-			keyField="name"
+			keyField={multi ? 'rowKey' : 'name'}
 			gridId="stacks"
+			virtualizeAbove={30}
 			loading={loading}
 			selectable
+			showColumns={multi ? ['environment'] : []}
+			hideColumns={multi ? [] : ['environment']}
 			groupBy={stackGroupBy}
 			bind:collapsedGroups={collapsedGroups}
 			ungroupedLabel={m.containers_list_untagged()}
@@ -2088,11 +2486,11 @@
 				sortDirection = state.direction;
 			}}
 			onRowClick={(stack, e) => {
-				toggleExpand(stack.name);
+				toggleExpand(keyOf(stack as Row));
 			}}
 			rowClass={(stack) => {
-				const isExp = expandedStacks.has(stack.name);
-				const isSel = selectedStacks.has(stack.name);
+				const isExp = expandedStacks.has(keyOf(stack as Row));
+				const isSel = selectedStacks.has(keyOf(stack as Row));
 				return `${isExp ? 'bg-muted/40' : ''} ${isSel ? 'bg-muted/30' : ''}`;
 			}}
 		>
@@ -2103,20 +2501,20 @@
 				<span>{group.label}</span>
 			{/snippet}
 			{#snippet cell(column, stack, rowState)}
-				{@const source = getStackSource(stack.name)}
+				{@const source = getStackSource(stack as Row)}
 				{#if column.id === 'name'}
 					{@const systemType = getStackSystemType(stack)}
 					<span class="flex items-center gap-1.5 min-w-0 w-full">
 						{#if source.icon}
-							<StackIcon icon={source.icon} stackName={stack.name} envId={$currentEnvironment?.id ?? null} class="w-4 h-4 shrink-0 text-muted-foreground" />
+							<StackIcon icon={source.icon} stackName={stack.name} envId={envOf(stack)} class="w-4 h-4 shrink-0 text-muted-foreground" />
 						{/if}
 						<button
 							type="button"
 							class="font-medium text-xs hover:text-primary hover:underline cursor-pointer text-left truncate min-w-0"
 							onclick={(e) => {
 								e.stopPropagation();
-								if (source.sourceType === 'git') viewGitStack(stack.name);
-								else editStack(stack.name);
+								if (source.sourceType === 'git') viewGitStack(stack as Row);
+								else editStack(stack as Row);
 							}}
 						>
 							{stack.name}
@@ -2138,27 +2536,27 @@
 							</Tooltip.Content>
 						</Tooltip.Root>
 					{/if}
-					{#if stackEnvVarCounts[stack.name]}
+					{#if stackEnvVarCounts[keyOf(stack as Row)]}
 						<Tooltip.Root>
 							<Tooltip.Trigger>
 								<span class="inline-flex items-center gap-0.5 shrink-0 text-2xs px-1 py-0.5 rounded bg-cyan-100 text-cyan-700 dark:bg-cyan-900/50 dark:text-cyan-300">
 									<Variable class="w-2.5 h-2.5" />
-									{stackEnvVarCounts[stack.name]}
+									{stackEnvVarCounts[keyOf(stack as Row)]}
 								</span>
 							</Tooltip.Trigger>
 							<Tooltip.Content>
-								{m.stacks_list_env_vars_configured({ count: stackEnvVarCounts[stack.name] })}
+								{m.stacks_list_env_vars_configured({ count: stackEnvVarCounts[keyOf(stack as Row)] })}
 							</Tooltip.Content>
 						</Tooltip.Root>
 					{/if}
-					{#if stack.updatesAvailable && $appSettings.highlightUpdates}
+					{#if stack.updatesAvailable && !stack.ownStack && $appSettings.highlightUpdates}
 						{#if source.sourceType === 'git' && source.gitStack}
 							<!-- Git stack: updates applied by deploying from the repo -->
 							<GitDeployProgressPopover
 								stackId={source.gitStack.id}
 								stackName={stack.name}
 								stackIcon={source.icon}
-								envId={$currentEnvironment?.id ?? null}
+								envId={envOf(stack)}
 								onComplete={fetchStacks}
 							>
 								{#snippet children()}
@@ -2179,12 +2577,12 @@
 							<!-- Internal stack: updates applied by redeploying with pull -->
 							<RedeployPopover
 								stackName={stack.name}
-								{envId}
-								stackIcon={stackSources[stack.name]?.icon}
+								envId={envOf(stack)}
+								stackIcon={stackSources[keyOf(stack as Row)]?.icon}
 								side="bottom"
 								align="start"
-								disabled={stackActionLoading === stack.name}
-								onDeploy={(options) => redeployStack(stack.name, options)}
+								disabled={stackActionLoading === keyOf(stack as Row)}
+								onDeploy={(options) => redeployStack(stack.name, options, envOf(stack))}
 							>
 								{#snippet children()}
 									<CircleArrowUp class="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -2248,9 +2646,9 @@
 						<span onclick={(e) => e.stopPropagation()} role="presentation">
 							<TagEditPopover
 								catalog={tagCatalog}
-								selected={tagsMap[stack.name] ?? []}
+								selected={tagsMap[keyOf(stack as Row)] ?? []}
 								onCreate={createTag}
-								onApply={(ids) => applyStackTags(stack.name, ids)}
+								onApply={(ids) => applyStackTags(stack as Row, ids)}
 								allowCreate={$isAdmin}
 							/>
 						</span>
@@ -2455,8 +2853,14 @@
 					<span class="text-xs text-muted-foreground">
 						{getStackVolumeCount(stack) || '-'}
 					</span>
+				{:else if column.id === 'environment'}
+					{@const envRow = $environments.find((e) => e.id === envOf(stack as Row))}
+					<span class="flex items-center gap-1.5 text-xs truncate">
+						{#if envRow}<EnvironmentIcon icon={envRow.icon || 'globe'} envId={envRow.id} class="w-3.5 h-3.5 shrink-0 text-muted-foreground" />{/if}
+						<span class="truncate">{envLabel(stack as Row)}</span>
+					</span>
 				{:else if column.id === 'status'}
-					{@const displayStatus = getDisplayStatus(stack)}
+					{@const displayStatus = getDisplayStatus(stack as Row)}
 					{@const StatusIcon = getStackStatusIcon(displayStatus)}
 					{@const stackHealth = stack.health}
 					<span class="inline-flex items-center gap-1.5 min-w-0 max-w-full">
@@ -2480,7 +2884,7 @@
 					</span>
 				{:else if column.id === 'actions'}
 					<div class="relative flex gap-1 justify-end">
-						{#if operationError?.id === stack.name && operationError?.message}
+						{#if operationError?.id === keyOf(stack as Row) && operationError?.message}
 							<div class="absolute bottom-full right-0 mb-1 z-50 bg-destructive text-destructive-foreground rounded-md shadow-lg p-2 text-xs flex items-start gap-2 max-w-lg w-max">
 								<AlertTriangle class="w-3 h-3 flex-shrink-0 mt-0.5" />
 								<span class="break-words">{operationError.message}</span>
@@ -2503,11 +2907,12 @@
 									<Pencil class="grid-action-icon grid-action-edit text-muted-foreground hover:text-purple-500" />
 								</button>
 							{/if}
+							{#if !stack.ownStack}
 							<GitDeployProgressPopover
 								stackId={source.gitStack.id}
 								stackName={stack.name}
 								stackIcon={source.icon}
-								envId={$currentEnvironment?.id ?? null}
+								envId={envOf(stack)}
 								onComplete={fetchStacks}
 							>
 								{#snippet children()}
@@ -2524,6 +2929,7 @@
 									</button>
 								{/snippet}
 							</GitDeployProgressPopover>
+							{/if}
 						{/if}
 						{#if showsManagementActions(source.sourceType, stack.status)}
 							{#if $canAccess('stacks', 'edit')}
@@ -2540,7 +2946,7 @@
 									<!-- Internal stacks (including those needing file location) -->
 									<button
 										type="button"
-										onclick={(e) => { e.stopPropagation(); editStack(stack.name); }}
+										onclick={(e) => { e.stopPropagation(); editStack(stack as Row); }}
 										title={m.containers_list_edit()}
 										class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 									>
@@ -2558,20 +2964,42 @@
 									<ScrollText class="grid-action-icon grid-action-logs text-muted-foreground hover:text-blue-500" />
 								</button>
 							{/if}
-							{#if source.sourceType !== 'git' && source.sourceType !== 'external' && $canAccess('stacks', 'start')}
+							{#if stack.ownStack}
+								<!-- Dockhand's own stack: shown dimmed, never run from here (the request would stop itself). -->
+								{@const ownDim = 'p-1 opacity-30 cursor-not-allowed'}
+								{#if $canAccess('stacks', 'start')}
+									<span class={ownDim} title={m.stacks_list_own_stack_locked()}>
+										{#if source.sourceType === 'git'}<RefreshCw class="grid-action-icon text-muted-foreground" />{:else}<Rocket class="grid-action-icon text-muted-foreground" />{/if}
+									</span>
+								{/if}
+								{#if (stack.status === 'running' || stack.status === 'partial' || stack.status === 'restarting')}
+									{#if $canAccess('stacks', 'restart')}
+										<span class={ownDim} title={m.stacks_list_own_stack_locked()}><RotateCcw class="grid-action-icon text-muted-foreground" /></span>
+									{/if}
+									{#if $canAccess('stacks', 'stop')}
+										<span class={ownDim} title={m.stacks_list_own_stack_locked()}><Square class="grid-action-icon text-muted-foreground" /></span>
+									{/if}
+								{/if}
+								{#if $canAccess('stacks', 'stop')}
+									<span class={ownDim} title={m.stacks_list_own_stack_locked()}><ArrowBigDown class="grid-action-icon text-muted-foreground" /></span>
+								{/if}
+								{#if $canAccess('stacks', 'remove')}
+									<span class={ownDim} title={m.stacks_list_own_stack_locked()}><Trash2 class="grid-action-icon text-muted-foreground" /></span>
+								{/if}
+							{:else if source.sourceType !== 'git' && source.sourceType !== 'external' && $canAccess('stacks', 'start')}
 								<RedeployPopover
 									stackName={stack.name}
-									{envId}
-									stackIcon={stackSources[stack.name]?.icon}
-									disabled={stackActionLoading === stack.name}
-									onDeploy={(options) => redeployStack(stack.name, options)}
+									envId={envOf(stack)}
+									stackIcon={stackSources[keyOf(stack as Row)]?.icon}
+									disabled={stackActionLoading === keyOf(stack as Row)}
+									onDeploy={(options) => redeployStack(stack.name, options, envOf(stack))}
 								>
 									{#snippet children()}
 										<Rocket class="grid-action-icon grid-action-start text-muted-foreground hover:text-violet-500" />
 									{/snippet}
 								</RedeployPopover>
 							{/if}
-							{#if stackActionLoading === stack.name}
+							{#if stackActionLoading === keyOf(stack as Row)}
 								<div class="p-1">
 									<Loader2 class="grid-action-icon animate-spin text-muted-foreground" />
 								</div>
@@ -2579,7 +3007,7 @@
 								{#if $canAccess('stacks', 'start')}
 									<button
 										type="button"
-										onclick={(e) => { e.stopPropagation(); startStack(stack.name); }}
+										onclick={(e) => { e.stopPropagation(); startStack(stack.name, envOf(stack)); }}
 										title={m.containers_list_start()}
 										class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 									>
@@ -2587,18 +3015,18 @@
 									</button>
 								{/if}
 							{:else}
-								{#if $canAccess('stacks', 'restart')}
-									<Popover.Root open={restartPopoverOpen[stack.name] ?? false} onOpenChange={(v) => restartPopoverOpen[stack.name] = v}>
+								{#if $canAccess('stacks', 'restart') && !stack.ownStack}
+									<Popover.Root open={restartPopoverOpen[keyOf(stack as Row)] ?? false} onOpenChange={(v) => restartPopoverOpen[keyOf(stack as Row)] = v}>
 										<Popover.Trigger asChild>
 											{#snippet child({ props })}
 												<button
 													type="button"
 													title={m.containers_list_restart()}
 													{...props}
-													onclick={(e) => { e.stopPropagation(); restartPopoverOpen[stack.name] = !restartPopoverOpen[stack.name]; }}
+													onclick={(e) => { e.stopPropagation(); restartPopoverOpen[keyOf(stack as Row)] = !restartPopoverOpen[keyOf(stack as Row)]; }}
 													class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer inline-flex items-center"
 												>
-													<RotateCcw class="grid-action-icon grid-action-restart {restartPopoverOpen[stack.name] ? 'text-amber-500' : 'text-muted-foreground hover:text-amber-500'}" />
+													<RotateCcw class="grid-action-icon grid-action-restart {restartPopoverOpen[keyOf(stack as Row)] ? 'text-amber-500' : 'text-muted-foreground hover:text-amber-500'}" />
 												</button>
 											{/snippet}
 										</Popover.Trigger>
@@ -2610,18 +3038,18 @@
 										>
 											<div class="flex flex-col gap-2 w-72">
 												<span class="flex items-center gap-1.5 text-xs text-muted-foreground">
-													<StackIcon icon={stackSources[stack.name]?.icon} stackName={stack.name} envId={$currentEnvironment?.id ?? null} class="w-4 h-4 shrink-0" />
+													<StackIcon icon={stackSources[keyOf(stack as Row)]?.icon} stackName={stack.name} envId={envOf(stack)} class="w-4 h-4 shrink-0" />
 													<span class="truncate">{splitAtName(m.stacks_list_restart_stack)[0]}<strong class="font-semibold text-foreground">{stack.name}</strong>{splitAtName(m.stacks_list_restart_stack)[1]}</span>
 												</span>
-												<button class="flex flex-col items-start gap-0.5 rounded px-2 py-1.5 text-left hover:bg-muted" onclick={() => { restartPopoverOpen[stack.name] = false; restartStack(stack.name, 'restart'); }}>
+												<button class="flex flex-col items-start gap-0.5 rounded px-2 py-1.5 text-left hover:bg-muted" onclick={() => { restartPopoverOpen[keyOf(stack as Row)] = false; restartStack(stack.name, 'restart', envOf(stack)); }}>
 													<span class="text-xs font-medium">{m.containers_list_restart()}</span>
 													<span class="text-[11px] text-muted-foreground">{m.stacks_list_restart_mode_restart_hint()}</span>
 												</button>
-												<button class="flex flex-col items-start gap-0.5 rounded px-2 py-1.5 text-left hover:bg-muted" onclick={() => { restartPopoverOpen[stack.name] = false; restartStack(stack.name, 'ordered'); }}>
+												<button class="flex flex-col items-start gap-0.5 rounded px-2 py-1.5 text-left hover:bg-muted" onclick={() => { restartPopoverOpen[keyOf(stack as Row)] = false; restartStack(stack.name, 'ordered', envOf(stack)); }}>
 													<span class="text-xs font-medium">{m.stacks_list_restart_mode_ordered()}</span>
 													<span class="text-[11px] text-muted-foreground">{m.stacks_list_restart_mode_ordered_hint()}</span>
 												</button>
-												<button class="flex flex-col items-start gap-0.5 rounded px-2 py-1.5 text-left hover:bg-muted" onclick={() => { restartPopoverOpen[stack.name] = false; restartStack(stack.name, 'recreate'); }}>
+												<button class="flex flex-col items-start gap-0.5 rounded px-2 py-1.5 text-left hover:bg-muted" onclick={() => { restartPopoverOpen[keyOf(stack as Row)] = false; restartStack(stack.name, 'recreate', envOf(stack)); }}>
 													<span class="text-xs font-medium">{m.stacks_list_restart_mode_recreate()}</span>
 													<span class="text-[11px] text-muted-foreground">{m.stacks_list_restart_mode_recreate_hint()}</span>
 												</button>
@@ -2629,19 +3057,19 @@
 										</Popover.Content>
 									</Popover.Root>
 								{/if}
-								{#if $canAccess('stacks', 'stop')}
+								{#if $canAccess('stacks', 'stop') && !stack.ownStack}
 									<ConfirmPopover
 										localized
-										open={confirmStopName === stack.name}
+										open={confirmStopName === keyOf(stack as Row)}
 										action={m.confirm_action_stop()}
 										itemType={m.stacks_item_stack()}
 										itemName={stack.name}
 										title={m.containers_list_stop()}
-										onConfirm={() => stopStack(stack.name)}
-										onOpenChange={(open) => confirmStopName = open ? stack.name : null}
+										onConfirm={() => stopStack(stack.name, envOf(stack))}
+										onOpenChange={(open) => confirmStopName = open ? keyOf(stack as Row) : null}
 									>
 										{#snippet icon()}
-											<StackIcon icon={stackSources[stack.name]?.icon} stackName={stack.name} envId={$currentEnvironment?.id ?? null} class="w-4 h-4 shrink-0" />
+											<StackIcon icon={stackSources[keyOf(stack as Row)]?.icon} stackName={stack.name} envId={envOf(stack)} class="w-4 h-4 shrink-0" />
 										{/snippet}
 										{#snippet children({ open })}
 											<Square class="grid-action-icon grid-action-stop {open ? 'text-destructive' : 'text-muted-foreground hover:text-destructive'}" />
@@ -2650,30 +3078,30 @@
 								{/if}
 							{/if}
 						{/if}
-						{#if $canAccess('stacks', 'stop') && stack.status !== 'created' && stack.status !== 'not deployed'}
+						{#if $canAccess('stacks', 'stop') && !stack.ownStack && stack.status !== 'created' && stack.status !== 'not deployed'}
 							<ConfirmPopover
 								localized
-								open={confirmDownName === stack.name}
+								open={confirmDownName === keyOf(stack as Row)}
 								action={m.stacks_list_action_down()}
 								itemType={m.stacks_item_stack()}
 								itemName={stack.name}
 								title={m.stacks_list_down_title()}
-								onConfirm={() => downStack(stack.name)}
-								onOpenChange={(open) => confirmDownName = open ? stack.name : null}
+								onConfirm={() => downStack(stack.name, envOf(stack))}
+								onOpenChange={(open) => confirmDownName = open ? keyOf(stack as Row) : null}
 							>
 								{#snippet icon()}
-									<StackIcon icon={stackSources[stack.name]?.icon} stackName={stack.name} envId={$currentEnvironment?.id ?? null} class="w-4 h-4 shrink-0" />
+									<StackIcon icon={stackSources[keyOf(stack as Row)]?.icon} stackName={stack.name} envId={envOf(stack)} class="w-4 h-4 shrink-0" />
 								{/snippet}
 								{#snippet children({ open })}
-									<ArrowBigDown class="grid-action-icon grid-action-stop {stackDownLoading === stack.name ? 'animate-bounce text-orange-500' : open ? 'text-orange-500' : 'text-muted-foreground hover:text-orange-500'}" />
+									<ArrowBigDown class="grid-action-icon grid-action-stop {stackDownLoading === keyOf(stack as Row) ? 'animate-bounce text-orange-500' : open ? 'text-orange-500' : 'text-muted-foreground hover:text-orange-500'}" />
 								{/snippet}
 							</ConfirmPopover>
 						{/if}
-						{#if $canAccess('stacks', 'remove')}
+						{#if $canAccess('stacks', 'remove') && !stack.ownStack}
 							<button
 								type="button"
 								title={m.containers_list_remove()}
-								onclick={(e) => { e.stopPropagation(); deleteStackName = stack.name; showDeleteModal = true; }}
+								onclick={(e) => { e.stopPropagation(); deleteStackName = stack.name; deleteStackEnvId = envOf(stack); showDeleteModal = true; }}
 								class="p-0.5 rounded hover:bg-muted transition-colors cursor-pointer"
 							>
 								<Trash2 class="grid-action-icon grid-action-delete text-muted-foreground hover:text-destructive" />
@@ -2688,18 +3116,19 @@
 					<div class="p-4 pl-12 shadow-inner bg-muted/30">
 						<div class="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-3">
 							{#each stack.containerDetails as container (container.id)}
-								{@const isLoading = containerActionLoading === container.id}
+								{@const ck = cardKey(envOf(stack as Row), container.id)}
+								{@const isLoading = containerActionLoading === ck}
 								<div class="p-3 rounded-lg bg-background border text-xs">
 									<div class="flex items-center gap-2 mb-2">
-										{#if $appSettings.useSelfhstIcons || iconOverrides[container.name]}
+										{#if $appSettings.useSelfhstIcons || iconOverrides[multi ? rowKeyOf(true, envOf(stack as Row), container.name) : container.name]}
 											<!-- override + its custom-icon key use the real container.name; name=
 											     stays the service for better auto-match when there is no override. -->
 											<ContainerIcon
 												image={container.image}
 												name={container.service || container.name}
-												override={iconOverrides[container.name]}
+												override={iconOverrides[multi ? rowKeyOf(true, envOf(stack as Row), container.name) : container.name]}
 												overrideKey={container.name}
-												{envId}
+												envId={envOf(stack as Row)}
 												class="w-4 h-4"
 												fallbackClass={container.state === 'running' ? 'text-emerald-500' : 'text-muted-foreground'}
 												showFallbackWhenOff
@@ -2719,7 +3148,7 @@
 														itemName={container.name}
 														position="left"
 														title={m.containers_list_update_click_title()}
-														onConfirm={() => updateSingleContainer(container.id, container.name)}
+														onConfirm={() => updateSingleContainer(container.id, container.name, envOf(stack))}
 													>
 														{#snippet children({ open })}
 															<CircleArrowUp class="w-3.5 h-3.5 shrink-0 text-amber-500 cursor-pointer" />
@@ -2837,7 +3266,6 @@
 									{#if container.state === 'running'}
 										{@const stats = containerStats.get(container.id)}
 										{@const history = containerStatsHistory.get(container.id)}
-										{#key statsUpdateCount}
 										<div class="grid grid-cols-4 gap-1.5 mb-2">
 											<!-- CPU sparkline -->
 											<div class="space-y-0">
@@ -2900,7 +3328,6 @@
 												{/if}
 											</div>
 										</div>
-										{/key}
 									{/if}
 									<div class="flex flex-wrap gap-1.5 mb-2 text-2xs">
 										<!-- Custom URL from dockhand.url label -->
@@ -2974,7 +3401,7 @@
 											{#each mappedPorts as port}
 												{@const portParsed = parseCustomUrl(container.labels?.[`dockhand.port.${port.publicPort}.url`])}
 												{@const portUrl = portParsed?.url || null}
-												{@const url = portUrl || getPortUrl(port.publicPort)}
+												{@const url = portUrl || getPortUrl(port.publicPort, envOf(stack as Row))}
 												{#if url}
 													<a
 														href={url}
@@ -3024,15 +3451,15 @@
 											<button
 												type="button"
 												title={m.stacks_list_open_logs_inline()}
-												onclick={(e) => { e.stopPropagation(); showContainerLogs(container); }}
-												class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer {currentLogsContainerId === container.id ? 'bg-muted text-blue-500' : ''}"
+												onclick={(e) => { e.stopPropagation(); showContainerLogs(container, envOf(stack as Row)); }}
+												class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer {currentLogsContainerId === ck ? 'bg-muted text-blue-500' : ''}"
 											>
-												<ScrollText class="w-3.5 h-3.5 {currentLogsContainerId === container.id ? 'text-blue-500' : 'text-muted-foreground hover:text-foreground'}" />
+												<ScrollText class="w-3.5 h-3.5 {currentLogsContainerId === ck ? 'text-blue-500' : 'text-muted-foreground hover:text-foreground'}" />
 											</button>
 											<button
 												type="button"
 												title={m.stacks_list_open_logs_full_view()}
-												onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`/logs?container=${container.id}`, envId)); }}
+												onclick={(e) => { e.stopPropagation(); openOnEnv(`/logs?container=${container.id}`, envOf(stack as Row)); }}
 												class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 											>
 												<FileOutput class="w-3.5 h-3.5 text-muted-foreground hover:text-foreground" />
@@ -3041,7 +3468,7 @@
 												<button
 													type="button"
 													title={m.stacks_list_open_terminal()}
-													onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`/terminal?container=${container.id}`, envId)); }}
+													onclick={(e) => { e.stopPropagation(); openOnEnv(`/terminal?container=${container.id}`, envOf(stack as Row)); }}
 													class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 												>
 													<Terminal class="w-3.5 h-3.5 text-muted-foreground hover:text-foreground" />
@@ -3051,7 +3478,7 @@
 												<button
 													type="button"
 													title={m.containers_list_browse_files()}
-													onclick={(e) => { e.stopPropagation(); browseFiles(container.id, container.name); }}
+													onclick={(e) => { e.stopPropagation(); browseFiles(container.id, container.name, envOf(stack)); }}
 													class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 												>
 													<FolderOpen class="w-3.5 h-3.5 text-muted-foreground hover:text-foreground" />
@@ -3060,14 +3487,14 @@
 											<button
 												type="button"
 												title={m.stacks_list_inspect_container()}
-												onclick={(e) => { e.stopPropagation(); inspectContainer(container.id, container.name); }}
+												onclick={(e) => { e.stopPropagation(); inspectContainer(container.id, container.name, envOf(stack)); }}
 												class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 											>
 												<Eye class="w-3.5 h-3.5 text-muted-foreground hover:text-foreground" />
 											</button>
 										</div>
 										<div class="relative flex gap-1">
-											{#if operationError?.id === container.id && operationError?.message}
+											{#if operationError?.id === ck && operationError?.message}
 												<div class="absolute bottom-full right-0 mb-1 z-50 bg-destructive text-destructive-foreground rounded-md shadow-lg p-2 text-xs flex items-start gap-2 max-w-lg w-max">
 													<AlertTriangle class="w-3 h-3 flex-shrink-0 mt-0.5" />
 													<span class="break-words">{operationError.message}</span>
@@ -3084,7 +3511,7 @@
 														<button
 															type="button"
 															title={m.containers_list_unpause()}
-															onclick={(e) => unpauseContainer(container.id, e)}
+															onclick={(e) => unpauseContainer(container.id, e, envOf(stack))}
 															class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 														>
 															<Play class="w-3.5 h-3.5 text-muted-foreground hover:text-emerald-500" />
@@ -3095,7 +3522,7 @@
 														<button
 															type="button"
 															title={m.containers_list_start()}
-															onclick={(e) => startContainer(container.id, e)}
+															onclick={(e) => startContainer(container.id, e, envOf(stack))}
 															class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 														>
 															<Play class="w-3.5 h-3.5 text-muted-foreground hover:text-emerald-500" />
@@ -3106,13 +3533,13 @@
 													{#if $canAccess('containers', 'restart')}
 														<ConfirmPopover
 															localized
-															open={confirmRestartContainerId === container.id}
+															open={confirmRestartContainerId === ck}
 															action={m.confirm_action_restart()}
 															itemType={m.containers_item_container()}
 															itemName={container.service}
 															title={m.containers_list_restart()}
-															onConfirm={() => restartContainer(container.id)}
-															onOpenChange={(open) => confirmRestartContainerId = open ? container.id : null}
+															onConfirm={() => restartContainer(container.id, envOf(stack))}
+															onOpenChange={(open) => confirmRestartContainerId = open ? ck : null}
 														>
 															{#snippet children({ open })}
 																<RotateCcw class="w-3.5 h-3.5 {open ? 'text-amber-500' : 'text-muted-foreground hover:text-amber-500'}" />
@@ -3122,13 +3549,13 @@
 													{#if $canAccess('containers', 'pause')}
 														<ConfirmPopover
 															localized
-															open={confirmPauseContainerId === container.id}
+															open={confirmPauseContainerId === ck}
 															action={m.confirm_action_pause()}
 															itemType={m.containers_item_container()}
 															itemName={container.service}
 															title={m.containers_list_pause()}
-															onConfirm={() => pauseContainer(container.id)}
-															onOpenChange={(open) => confirmPauseContainerId = open ? container.id : null}
+															onConfirm={() => pauseContainer(container.id, envOf(stack))}
+															onOpenChange={(open) => confirmPauseContainerId = open ? ck : null}
 														>
 															{#snippet children({ open })}
 																<Pause class="w-3.5 h-3.5 {open ? 'text-amber-500' : 'text-muted-foreground hover:text-amber-500'}" />
@@ -3138,13 +3565,13 @@
 													{#if $canAccess('containers', 'stop')}
 														<ConfirmPopover
 															localized
-															open={confirmStopContainerId === container.id}
+															open={confirmStopContainerId === ck}
 															action={m.confirm_action_stop()}
 															itemType={m.containers_item_container()}
 															itemName={container.service}
 															title={m.containers_list_stop()}
-															onConfirm={() => stopContainer(container.id)}
-															onOpenChange={(open) => confirmStopContainerId = open ? container.id : null}
+															onConfirm={() => stopContainer(container.id, envOf(stack))}
+															onOpenChange={(open) => confirmStopContainerId = open ? ck : null}
 														>
 															{#snippet children({ open })}
 																<Square class="w-3.5 h-3.5 {open ? 'text-destructive' : 'text-muted-foreground hover:text-destructive'}" />
@@ -3156,13 +3583,13 @@
 											{#if $canAccess('containers', 'remove')}
 												<ConfirmPopover
 													localized
-													open={confirmRemoveContainerId === container.id}
+													open={confirmRemoveContainerId === ck}
 													action={m.confirm_action_remove()}
 													itemType={m.containers_item_container()}
 													itemName={container.service}
 													title={m.containers_list_remove()}
-													onConfirm={() => removeContainer(container.id)}
-													onOpenChange={(open) => confirmRemoveContainerId = open ? container.id : null}
+													onConfirm={() => removeContainer(container.id, envOf(stack))}
+													onOpenChange={(open) => confirmRemoveContainerId = open ? ck : null}
 												>
 													{#snippet children({ open })}
 														<Trash2 class="w-3.5 h-3.5 {open ? 'text-destructive' : 'text-muted-foreground hover:text-destructive'}" />
@@ -3188,7 +3615,7 @@
 
 			<!-- Panels section - in vertical mode this is a column on the right with resize handle -->
 			{#if layoutMode === 'vertical' && currentLogsContainerId}
-				{@const activeLog = activeLogs.find(l => l.containerId === currentLogsContainerId)}
+				{@const activeLog = activeLogs.find(l => l.key === currentLogsContainerId)}
 				{#if activeLog}
 					<!-- Vertical resize handle -->
 					<div
@@ -3206,9 +3633,9 @@
 								containerId={activeLog.containerId}
 								containerName={activeLog.containerName}
 								visible={true}
-								envId={envId}
+								envId={activeLog.envId}
 								fillHeight={true}
-								onClose={() => closeLogs(activeLog.containerId)}
+								onClose={() => closeLogs(activeLog.key)}
 							/>
 						</div>
 					</div>
@@ -3218,14 +3645,14 @@
 
 		<!-- Panels for horizontal mode - below the table, full width -->
 		{#if layoutMode === 'horizontal' && currentLogsContainerId}
-			{@const activeLog = activeLogs.find(l => l.containerId === currentLogsContainerId)}
+			{@const activeLog = activeLogs.find(l => l.key === currentLogsContainerId)}
 			{#if activeLog}
 				<LogsPanel
 					containerId={activeLog.containerId}
 					containerName={activeLog.containerName}
 					visible={true}
-					envId={envId}
-					onClose={() => closeLogs(activeLog.containerId)}
+					envId={activeLog.envId}
+					onClose={() => closeLogs(activeLog.key)}
 				/>
 			{/if}
 		{/if}
@@ -3236,6 +3663,7 @@
 <StackModal
 	bind:open={showCreateModal}
 	mode="create"
+	envChoices={$environmentsInScope}
 	onClose={() => showCreateModal = false}
 	onSuccess={fetchStacks}
 />
@@ -3245,14 +3673,17 @@
 	bind:open={showEditModal}
 	mode="edit"
 	stackName={editingStackName}
+	envId={multi ? editingStackEnvId : envId}
+	ownStack={editingStackOwn}
 	readonly={stackModalReadonly}
 	gitInfo={stackModalGitInfo}
 	onClose={() => {
 		showEditModal = false;
 		editingStackName = '';
+		editingStackOwn = false;
 		stackModalReadonly = false;
 		stackModalGitInfo = null;
-		loadTags(envId);
+		reloadTags();
 	}}
 	onConvertToGit={editStackConvertHandler}
 	onSuccess={fetchStacks}
@@ -3263,14 +3694,15 @@
 	gitStack={editingGitStack}
 	convertStackName={convertingStackName}
 	{untrackedStackName}
-	environmentId={envId}
-	icon={editingGitStack ? (stackSources[editingGitStack.stackName]?.icon ?? null) : null}
+	environmentId={multi ? editingGitStackEnvId : envId}
+	envChoices={multi ? $environmentsInScope : []}
+	icon={editingGitStack ? (stackSources[multi ? rowKeyOf(true, editingGitStackEnvId, editingGitStack.stackName) : editingGitStack.stackName]?.icon ?? null) : null}
 	repositories={gitRepositories}
 	credentials={gitCredentials}
 	onClose={() => {
 		showGitModal = false;
 		editingGitStack = null;
-		loadTags(envId);
+		reloadTags();
 		convertingStackName = null;
 		untrackedStackName = null;
 	}}
@@ -3287,9 +3719,9 @@
 <DeleteStackModal
 	bind:open={showDeleteModal}
 	stackName={deleteStackName}
-	envId={envId ?? null}
-	stackIcon={stackSources[deleteStackName]?.icon}
-	onConfirm={(opts) => removeStack(deleteStackName, opts)}
+	envId={multi ? deleteStackEnvId : (envId ?? null)}
+	stackIcon={stackSources[multi ? rowKeyOf(true, deleteStackEnvId, deleteStackName) : deleteStackName]?.icon}
+	onConfirm={(opts) => removeStack(deleteStackName, opts, multi ? deleteStackEnvId : envId)}
 />
 
 <ComposeOutputModal
@@ -3301,21 +3733,22 @@
 	ms={composeOutputMs}
 	exitCode={composeOutputExitCode}
 	stackName={composeOutputStackName}
-	stackIcon={composeOutputStackName ? stackSources[composeOutputStackName]?.icon ?? null : null}
-	envId={$currentEnvironment?.id ?? null}
+	stackIcon={composeOutputStackName ? stackSources[multi ? rowKeyOf(true, composeOutputEnvId, composeOutputStackName) : composeOutputStackName]?.icon ?? null : null}
+	envId={multi ? composeOutputEnvId : (envId ?? null)}
 />
 
 <ContainerInspectModal
 	bind:open={showInspectModal}
 	containerId={inspectContainerId}
 	containerName={inspectContainerName}
+	envId={multi ? containerActionEnvId : envId}
 />
 
 <FileBrowserModal
 	bind:open={showFileBrowserModal}
 	containerId={fileBrowserContainerId}
 	containerName={fileBrowserContainerName}
-	envId={envId ?? undefined}
+	envId={(multi ? containerActionEnvId : envId) ?? undefined}
 	onclose={() => showFileBrowserModal = false}
 />
 
@@ -3323,8 +3756,9 @@
 	bind:open={showBatchUpdateModal}
 	containerIds={singleUpdateContainerId ? [singleUpdateContainerId] : []}
 	containerNames={singleUpdateContainerId && singleUpdateContainerName ? new Map([[singleUpdateContainerId, singleUpdateContainerName]]) : new Map()}
-	{envId}
+	envId={multi ? containerActionEnvId : envId}
 	vulnerabilityCriteria={envHasScanning ? envVulnerabilityCriteria : 'never'}
+	criteriaPerEnv={multi}
 	onClose={() => { showBatchUpdateModal = false; singleUpdateContainerId = null; singleUpdateContainerName = null; }}
 	onComplete={handleSingleUpdateComplete}
 />
@@ -3332,7 +3766,7 @@
 <VersionUpdateModal
 	bind:container={versionModalContainer}
 	newerVersion={versionModalContainer?.newerVersion ?? null}
-	{envId}
+	envId={multi ? envOf(versionModalStack) : envId}
 	composeStack={versionModalComposeStack}
 	canRedeploy={!!versionModalStack && !getStackSystemType(versionModalStack)}
 	onComposeUpdated={fetchStacks}

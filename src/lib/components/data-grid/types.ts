@@ -46,6 +46,10 @@ export interface DataGridProps<T> {
 
 	// Selection
 	selectable?: boolean;
+	/** Columns shown regardless of the saved layout (placed after the first column when the layout lacks them). */
+	showColumns?: string[];
+	/** Columns hidden regardless of the saved layout. */
+	hideColumns?: string[];
 	selectedKeys?: Set<unknown>;
 	onSelectionChange?: (keys: Set<unknown>) => void;
 

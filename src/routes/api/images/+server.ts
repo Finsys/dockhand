@@ -11,7 +11,7 @@ import type { RequestHandler } from './$types';
  * summary: List the Docker images of an environment (returns an empty array when no env is given or Docker is unreachable)
  * query: env:integer ID of the environment whose images to list (from GET /api/environments)
  * resp-200: array<{Id:string!, RepoTags:array<string>, Size:integer, Created:integer}>
- * resp-200-desc: Array of images (empty if no env is specified or the Docker connection fails)
+ * resp-200-desc: Array of images (empty if no env is specified or the Docker connection fails); when the daemon is unreachable the empty response carries the header X-Dockhand-Env-Error: unreachable so a client can tell an unreachable host from one with no images
  * resp-200-example: [{"Id":"sha256:abc123","RepoTags":["nginx:latest"],"Size":142000000,"Created":1719830400}]
  * resp-403: Permission denied, or (enterprise) no access to this environment
  * resp-404: Environment not found
@@ -46,8 +46,11 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		}
 		if (!(error instanceof DockerConnectionError)) {
 			console.error('Error listing images:', error);
+			// Return empty array instead of error to allow UI to load
+			return json([]);
 		}
-		// Return empty array instead of error to allow UI to load
-		return json([]);
+		// Unreachable daemon: empty list plus a header so the multi-environment view can
+		// tell an unreachable host from one that genuinely has no images.
+		return json([], { headers: { 'X-Dockhand-Env-Error': 'unreachable' } });
 	}
 };

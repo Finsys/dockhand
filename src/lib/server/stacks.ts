@@ -5,6 +5,7 @@
  * All lifecycle operations use docker compose commands.
  */
 
+import type { ContainerInfo } from './docker';
 import { existsSync, mkdirSync, rmSync, readdirSync, cpSync, statSync, lstatSync, readlinkSync, unlinkSync, renameSync, readFileSync, writeFileSync, realpathSync, accessSync, constants as fsConstants } from 'node:fs';
 import { attachResolvedSecrets } from './resolved-secrets.js';
 import { join, resolve, relative, dirname, basename, isAbsolute, normalize as pathNormalize, sep as pathSep } from 'node:path';
@@ -69,7 +70,8 @@ import { deleteGitStackFiles, parseEnvFileContent } from './git';
 import { isDeletableStackDir } from './stack-delete-guard';
 import { cleanPem } from '$lib/utils/pem';
 import { quoteForEnvFile } from '$lib/utils/env-file-values';
-import { rewriteComposeVolumePaths, getHostDataDir } from './host-path';
+import { rewriteComposeVolumePaths, getHostDataDir, getOwnContainerId } from './host-path';
+import { SELF_STOPPING_COMPOSE_OPS, wouldStopOwnContainer, OWN_STACK_REFUSED } from './own-container-core';
 import { compareContainerOrder } from './container-labels';
 import { stackLabelTags, type LabelTagSpec } from '$lib/utils/tags-core';
 import { pendingRowsToClear } from './pending-updates-core';
@@ -174,6 +176,8 @@ export interface ComposeStackInfo {
 	name: string;
 	containers: string[];
 	containerDetails: ContainerDetail[];
+	/** Holds the container Dockhand itself runs in (see refuseOwnStack). */
+	ownStack?: boolean;
 	status: 'running' | 'stopped' | 'partial' | 'restarting' | 'created';
 	sourceType?: StackSourceType;
 	hasComposeFile?: boolean;
@@ -1903,6 +1907,34 @@ async function executeComposeViaHawser(
 }
 
 /**
+ * Refuse an operation that would stop the container Dockhand runs in, or null to allow
+ * it. Called at the entry of every stop/restart/down/remove path, before compose or the
+ * container fallback, and again for compose `up`. Containers are found by the project
+ * label, so stacks without a compose file are covered. Not in a container: nothing to protect.
+ */
+async function refuseOwnStack(
+	operation: string,
+	stackName: string,
+	envId?: number | null
+): Promise<StackOperationResult | null> {
+	if (!SELF_STOPPING_COMPOSE_OPS.includes(operation)) return null;
+	const ownId = getOwnContainerId();
+	if (!ownId) return null;
+	let ids: string[] = [];
+	try {
+		const { dockerJsonRequest } = await import('./docker.js');
+		const filters = encodeURIComponent(JSON.stringify({ label: [`com.docker.compose.project=${stackName}`] }));
+		const containers = await dockerJsonRequest<{ Id: string }[]>(`/containers/json?all=true&filters=${filters}`, {}, envId);
+		ids = (containers ?? []).map((c) => c.Id);
+	} catch {
+		return null;
+	}
+	if (!wouldStopOwnContainer(operation, ids, ownId)) return null;
+	console.warn(`[Stack:${stackName}] Refused '${operation}': the stack contains Dockhand's own container`);
+	return { success: false, output: '', error: OWN_STACK_REFUSED };
+}
+
+/**
  * Route compose command to appropriate executor based on connection type.
  *
  * @param envVars - Non-secret environment variables (from .env file)
@@ -1919,6 +1951,9 @@ async function executeComposeCommand(
 	onLine?: (line: string) => void
 ): Promise<StackOperationResult> {
 	const { stackName, envId, forceRecreate, build, noBuildCache, pullBase, noBuild, pullPolicy, removeVolumes, stackFiles, stackFileModes, stackFilesSkipped, workingDir, composePath, envPath, useOverrideFile, serviceName, composeFileName, filesToDelete, removeFiles, keepOnHost } = options;
+
+	const refused = await refuseOwnStack(operation, stackName, envId);
+	if (refused) return refused;
 
 	// Stack deployments (including Git automation) are outside the container-update cooldown.
 
@@ -2154,13 +2189,14 @@ async function executeComposeCommand(
 // =============================================================================
 
 /**
- * List all compose stacks from Docker containers
+ * List all compose stacks from Docker containers. `listed`: the environment's containers
+ * already listed by the caller, to list once.
  */
-export async function listComposeStacks(envId?: number | null): Promise<ComposeStackInfo[]> {
+export async function listComposeStacks(envId?: number | null, listed?: Promise<ContainerInfo[]>): Promise<ComposeStackInfo[]> {
 	// Import dynamically to avoid circular dependency
 	const { listContainers } = await import('./docker.js');
 
-	const containers = await listContainers(true, envId);
+	const containers = await (listed ?? listContainers(true, envId));
 	const stacks = new Map<string, Set<string>>();
 
 	// Container IDs with a pending DIGEST image update (the classic amber icon).
@@ -2269,6 +2305,7 @@ export async function listComposeStacks(envId?: number | null): Promise<ComposeS
 			name,
 			containers: Array.from(containerIds),
 			containerDetails,
+			ownStack: stackContainers.some((c) => c.ownContainer),
 			// The union of what this stack's containers name: compose keeps a
 			// project-level label off the containers, so a service label is the only
 			// one that reaches the daemon.
@@ -2702,6 +2739,9 @@ export async function stopStack(
 	envId?: number | null,
 	onLine?: (line: string) => void
 ): Promise<StackOperationResult> {
+	const refused = await refuseOwnStack('stop', stackName, envId);
+	if (refused) return refused;
+
 	const result = await requireComposeFile(stackName, envId);
 
 	if (!result.success) {
@@ -2758,6 +2798,9 @@ export async function restartStack(
 	mode: 'restart' | 'ordered' | 'recreate' = 'restart',
 	onLine?: (line: string) => void
 ): Promise<StackOperationResult> {
+	const refused = await refuseOwnStack('restart', stackName, envId);
+	if (refused) return refused;
+
 	const result = await requireComposeFile(stackName, envId);
 
 	if (!result.success) {
@@ -2813,6 +2856,9 @@ export async function downStack(
 	removeVolumes = false,
 	onLine?: (line: string) => void
 ): Promise<StackOperationResult> {
+	const refused = await refuseOwnStack('down', stackName, envId);
+	if (refused) return refused;
+
 	const result = await requireComposeFile(stackName, envId);
 
 	if (!result.success) {
@@ -2915,6 +2961,9 @@ export async function removeStack(
 	if (!isValidStackName(stackName)) {
 		return { success: false, error: 'Invalid stack name' };
 	}
+	// Before the lock and the forced path: force must not override this refusal.
+	const refused = await refuseOwnStack('down', stackName, envId);
+	if (refused) return refused;
 	return withStackLock(stackName, async () => {
 		// A forced removal continues past a failed `docker compose down`, but that down is
 		// what removes volumes - so a swallowed failure can leave volumes behind silently.

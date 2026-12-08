@@ -58,3 +58,25 @@ export function maskOwnContainerEnv(
 export function maskEnvValues(env: string[]): string[] {
 	return env.map((entry) => (entry.includes('=') ? `${entry.slice(0, entry.indexOf('='))}=***` : entry));
 }
+
+/** Compose operations that stop or recreate a stack's containers. */
+export const SELF_STOPPING_COMPOSE_OPS: readonly string[] = ['up', 'stop', 'restart', 'down'];
+
+/**
+ * Whether a compose operation on a stack would stop the container Dockhand runs in.
+ * Compose runs inside that container, so stopping it kills the operation halfway (a
+ * recreate leaves the old container stopped and the new one under a temporary name).
+ */
+export function wouldStopOwnContainer(
+	operation: string,
+	stackContainerIds: readonly (string | null | undefined)[],
+	ownId: string | null | undefined
+): boolean {
+	return SELF_STOPPING_COMPOSE_OPS.includes(operation) && stackContainerIds.some((id) => targetsOwnContainer(id, { id: ownId }));
+}
+
+export const OWN_STACK_REFUSED =
+	'This stack contains the Dockhand container itself. Deploying, stopping, restarting or removing it from Dockhand would stop Dockhand halfway through. Use the built-in self-update, or run docker compose for this stack on the host.';
+
+export const OWN_CONTAINER_REFUSED =
+	'This is the Dockhand container itself. Stopping, pausing, removing or recreating it from Dockhand would stop Dockhand halfway through. Use the built-in self-update, or manage this container on the host.';

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import HeaderEnvPicker from '$lib/components/HeaderEnvPicker.svelte';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
 	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
@@ -6,7 +7,7 @@
 	import { Download, CheckCircle2, XCircle, ShieldCheck, ShieldAlert, ShieldX, FileText, FileJson, FileSpreadsheet, ShieldPlus } from 'lucide-svelte';
 	import { findingsToSarif } from '$lib/utils/sarif';
 	import { flattenScansToFindings } from '$lib/utils/vulnerability';
-	import { currentEnvironment } from '$lib/stores/environment';
+	import { fallbackEnv } from '$lib/stores/environment-scope';
 	import ScanTab from '$lib/components/ScanTab.svelte';
 	import type { ScanResult } from '$lib/components/ScanTab.svelte';
 	import { m } from '$lib/paraglide/messages.js';
@@ -253,7 +254,7 @@
 		scanResults.some(r => r.summary.critical > 0 || r.summary.high > 0)
 	);
 
-	const effectiveEnvId = $derived(envId ?? $currentEnvironment?.id ?? null);
+	const effectiveEnvId = $derived(envId ?? $fallbackEnv?.id ?? null);
 </script>
 
 <Dialog.Root bind:open onOpenChange={handleClose}>
@@ -277,6 +278,7 @@
 				{/if}
 				{m.images_scan_title()}
 				<code class="text-sm font-normal bg-muted px-1.5 py-0.5 rounded ml-1">{imageName}</code>
+				<HeaderEnvPicker value={effectiveEnvId} />
 			</Dialog.Title>
 		</Dialog.Header>
 

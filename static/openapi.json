@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Dockhand API",
-    "version": "1.0.59",
+    "version": "1.0.61",
     "description": "Auto-generated from src/routes/**/+server.ts by scripts/generate-openapi.ts. Path, HTTP method, tag, and auth requirement are derived automatically from the route tree and hooks.server.ts PUBLIC_PATHS. Parameters, response status codes, and request body fields are additionally auto-detected from each handler’s own source (query params via url.searchParams, status codes via status:/error(), body fields via destructuring) — adding a new endpoint therefore requires ZERO manual spec edits to show up with real params/responses. An optional, additive `@openapi` JSDoc annotation on a handler replaces the generic auto-descriptions with hand-written summaries, exact types, and examples."
   },
   "servers": [
@@ -34,6 +34,9 @@
     },
     {
       "name": "config-sets"
+    },
+    {
+      "name": "container-events"
     },
     {
       "name": "container-icons"
@@ -3198,7 +3201,7 @@
             }
           },
           "403": {
-            "description": "Permission denied, or no access to the environment"
+            "description": "Permission denied in this environment, or no access to it"
           },
           "500": {
             "description": "Failed to get auto-update setting"
@@ -3283,8 +3286,11 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid cron expression, or unknown vulnerability criteria"
+          },
           "403": {
-            "description": "Permission denied, or no access to the environment"
+            "description": "Permission denied in this environment, or no access to it"
           },
           "500": {
             "description": "Failed to save auto-update setting"
@@ -3380,7 +3386,7 @@
             }
           },
           "403": {
-            "description": "Permission denied, or no access to the environment"
+            "description": "Permission denied in this environment, or no access to it"
           },
           "500": {
             "description": "Failed to delete auto-update setting"
@@ -3462,7 +3468,7 @@
             "description": "Invalid input — missing destinationId/targetName, invalid targetName, invalid cron expression, invalid retention, or a local repository paired with a remote environment / non-backupable stack"
           },
           "403": {
-            "description": "Access denied to the requested environment (enterprise)"
+            "description": "Access denied to the requested environment, or no backups:manage in it (enterprise)"
           },
           "500": {
             "description": "Failed to create the backup configuration (persistence error)"
@@ -4032,7 +4038,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Permission denial (403, \"backups:manage\") is produced by the shared requireBackups route guard.",
+        "description": "Permission denial (403) is produced by the shared route guards - backups:manage, needed in every environment whose configs use this destination (enterprise).",
         "requestBody": {
           "required": true,
           "content": {
@@ -4129,7 +4135,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Permission denial (403, \"backups:manage\") is produced by the shared requireBackups route guard."
+        "description": "Permission denial (403) is produced by the shared route guards - backups:manage, needed in every environment whose configs use this destination (enterprise)."
       }
     },
     "/api/backup/destinations/{id}/init": {
@@ -4172,7 +4178,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Permission denial (403, \"backups:manage\") is produced by the shared requireBackups route guard."
+        "description": "Permission denial (403) is produced by the shared route guards - backups:manage, needed in every environment whose configs use this destination (enterprise)."
       }
     },
     "/api/backup/destinations/{id}/rotate-key": {
@@ -4218,7 +4224,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Permission denial (403, \"backups:manage\") is produced by the shared requireBackups route guard.",
+        "description": "Permission denial (403) is produced by the shared route guards - backups:manage, needed in every environment whose configs use this destination (enterprise).",
         "requestBody": {
           "required": true,
           "content": {
@@ -4272,9 +4278,6 @@
           "400": {
             "description": "Invalid input — invalid destination id, or an unknown task name (must be one of unlock, check, prune, stats, repair-index, repair-snapshots)"
           },
-          "403": {
-            "description": "No access to an environment whose configs use this destination (enterprise)"
-          },
           "404": {
             "description": "Destination not found"
           }
@@ -4287,7 +4290,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Permission denial (403, \"backups:manage\") is produced by the shared requireBackups route guard. Streamed via createJobResponse — a task failure never surfaces as an HTTP 500; it comes back as a 200 with a failed job result (JSON-preferring callers) or a job/SSE 'result' event with success:false (streaming callers).",
+        "description": "Permission denial (403) is produced by the shared route guards - backups:manage, needed in every environment whose configs use this destination (enterprise). Streamed via createJobResponse — a task failure never surfaces as an HTTP 500; it comes back as a 200 with a failed job result (JSON-preferring callers) or a job/SSE 'result' event with success:false (streaming callers).",
         "requestBody": {
           "required": true,
           "content": {
@@ -6450,6 +6453,33 @@
         ]
       }
     },
+    "/api/container-events": {
+      "get": {
+        "operationId": "get_api_container-events",
+        "tags": [
+          "container-events"
+        ],
+        "summary": "Stream container changes (start, stop, pause, remove, health, ...) from every environment where the caller may view containers, over Server-Sent Events",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Server-Sent Events stream (text/event-stream) emitting connected, heartbeat and change events"
+          },
+          "403": {
+            "description": "Permission denied (requires the containers:view permission)"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "description": "Fed by the server-side event collection that also records Activity, so one stream covers all environments, edge included. `connected` carries `pollEnvIds`, the environments with no live events (collection off), which a list has to poll instead. Each `change` event carries `{envId, containerId, action}`; lists refetch the named environment. A `heartbeat` keeps proxies from closing the connection."
+      }
+    },
     "/api/container-icons": {
       "get": {
         "operationId": "get_api_container-icons",
@@ -6976,7 +7006,8 @@
           {
             "bearerAuth": []
           }
-        ]
+        ],
+        "description": "When the environment's Docker daemon cannot be reached the list is empty and the response carries the header X-Dockhand-Env-Error: unreachable, so a client can tell an unreachable host from one with no containers."
       },
       "post": {
         "operationId": "post_api_containers",
@@ -7275,6 +7306,9 @@
           },
           "404": {
             "description": "Container not found"
+          },
+          "409": {
+            "description": "The container is the Dockhand container itself"
           },
           "500": {
             "description": "Failed to remove the container"
@@ -8866,6 +8900,9 @@
           "403": {
             "description": "Permission denied"
           },
+          "409": {
+            "description": "The container is the Dockhand container itself"
+          },
           "500": {
             "description": "Failed to pause the container"
           }
@@ -9393,6 +9430,9 @@
           "404": {
             "description": "Container not found"
           },
+          "409": {
+            "description": "The container is the Dockhand container itself"
+          },
           "500": {
             "description": "Failed to stop the container"
           }
@@ -9642,6 +9682,9 @@
           },
           "404": {
             "description": "Container not found"
+          },
+          "409": {
+            "description": "The container is the Dockhand container itself"
           },
           "500": {
             "description": "Failed to update the container (e.g. the image pull or recreation failed)"
@@ -10650,7 +10693,7 @@
         ],
         "responses": {
           "200": {
-            "description": "text/event-stream SSE stream (\"stat\" events per container with {id,name,cpuPercent,memoryUsage,memoryRaw,memoryCache,memoryLimit,memoryPercent,networkRx,networkTx,blockRead,blockWrite}, an \"error\" event on environment-not-found, then a final \"done\" event)"
+            "description": "text/event-stream SSE stream (\"stat\" events per container with {id,name,stack,cpuPercent,memoryUsage,memoryRaw,memoryCache,memoryLimit,memoryPercent,networkRx,networkTx,blockRead,blockWrite}, an \"error\" event on environment-not-found, then a final \"done\" event)"
           },
           "403": {
             "description": "Permission denied"
@@ -11738,7 +11781,7 @@
             }
           },
           "403": {
-            "description": "Permission denied (RBAC 'environments:view' missing)"
+            "description": "Permission denied (RBAC 'environments:view' missing in this environment)"
           },
           "404": {
             "description": "Environment not found"
@@ -11828,8 +11871,11 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid cron expression"
+          },
           "403": {
-            "description": "Permission denied (RBAC 'environments:edit' missing)"
+            "description": "Permission denied (RBAC 'environments:edit' missing in this environment)"
           },
           "404": {
             "description": "Environment not found"
@@ -11923,7 +11969,7 @@
             "description": "The prune operation itself failed (Docker error)"
           },
           "403": {
-            "description": "Permission denied (RBAC 'environments:edit' missing)"
+            "description": "Permission denied (RBAC 'environments:edit' missing in this environment)"
           },
           "404": {
             "description": "Environment not found"
@@ -13674,7 +13720,7 @@
             }
           },
           "403": {
-            "description": "Permission denied (RBAC 'environments:view' missing)"
+            "description": "Permission denied (RBAC 'environments:view' missing in this environment)"
           },
           "404": {
             "description": "Environment not found"
@@ -13777,10 +13823,10 @@
             }
           },
           "400": {
-            "description": "Minimum image age must be a whole number from 0 to 720 hours"
+            "description": "Minimum image age must be a whole number from 0 to 720 hours, an invalid cron expression, or unknown vulnerability criteria"
           },
           "403": {
-            "description": "Permission denied (RBAC 'environments:edit' missing)"
+            "description": "Permission denied (RBAC 'environments:edit' missing in this environment)"
           },
           "404": {
             "description": "Environment not found"
@@ -14116,17 +14162,20 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer"
+              "type": "string"
             },
-            "description": "Environment id — without it, an \"info\" SSE message is sent and the stream ends (from GET /api/environments)"
+            "description": "Environment id, or a comma-separated list of ids (the multi-environment view: one stream for all of them, each \"docker\" event then carries envId) - without it, an \"info\" SSE message is sent and the stream ends (from GET /api/environments)"
           }
         ],
         "responses": {
           "200": {
-            "description": "text/event-stream SSE stream (\"connected\", \"heartbeat\" every 5s, \"docker\" events with {type,action,actor,time,timeNano}, or an \"error\"/\"info\" event for edge environments, missing/unknown environment, or a lost Docker connection)"
+            "description": "text/event-stream SSE stream (\"connected\", \"heartbeat\" every 5s, \"docker\" events with {type,action,actor,time,timeNano}, or an \"error\"/\"info\" event for edge environments, missing/unknown environment, or a lost Docker connection; with a list, per-environment \"env-error\" {envId,message} while that daemon is retried and \"env-skip\" {envId} for edge environments)"
+          },
+          "400": {
+            "description": "The environment list is malformed, empty, or longer than 500"
           },
           "403": {
-            "description": "Permission denied, or no access to the environment"
+            "description": "Permission denied (activity:view on the environment, or on none of the listed ones), or no access to the environment; listed environments the caller may not watch are left out of the stream"
           }
         },
         "security": [
@@ -17447,7 +17496,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Array of images (empty if no env is specified or the Docker connection fails)",
+            "description": "Array of images (empty if no env is specified or the Docker connection fails); when the daemon is unreachable the empty response carries the header X-Dockhand-Env-Error: unreachable so a client can tell an unreachable host from one with no images",
             "content": {
               "application/json": {
                 "schema": {
@@ -24566,7 +24615,7 @@
             "description": "Invalid schedule id, invalid/unsupported type, or system_cleanup (cannot be removed)"
           },
           "403": {
-            "description": "Permission denied (removing one container start/stop time while the other stays also needs containers start and stop)"
+            "description": "Permission denied (removing one container start/stop time while the other stays also needs containers start and stop; backup types need backups:manage in the config's environment, repo_* types in every environment that uses the destination)"
           },
           "404": {
             "description": "Schedule (or backup destination, for repo_* types) not found"
@@ -24646,7 +24695,7 @@
             "description": "Invalid schedule id/type, or the triggered task itself reported failure"
           },
           "403": {
-            "description": "Permission denied (container_start/container_stop also need containers start/stop)"
+            "description": "Permission denied (container_start/container_stop also need containers start/stop; backup types need backups:manage in the config's environment, repo_* types in every environment that uses the destination; system_cleanup and deploy_log_reconcile are for administrators only under Enterprise RBAC)"
           },
           "404": {
             "description": "Schedule, backup config, or backup destination not found (or backup feature disabled)"
@@ -24723,7 +24772,7 @@
             "description": "Invalid schedule id, unsupported type, or system_cleanup/deploy_log_reconcile (cannot be paused)"
           },
           "403": {
-            "description": "Permission denied (switching a container start/stop on also needs containers start and stop)"
+            "description": "Permission denied (switching a container start/stop on also needs containers start and stop; backup types need backups:manage in the config's environment, repo_* types in every environment that uses the destination)"
           },
           "404": {
             "description": "Schedule, backup config, or backup destination not found"
@@ -25266,7 +25315,7 @@
             "description": "Invalid or unknown system schedule id"
           },
           "403": {
-            "description": "Permission denied (RBAC 'settings:edit' missing)"
+            "description": "Permission denied (RBAC 'settings:edit' missing; administrators only under Enterprise RBAC)"
           },
           "500": {
             "description": "Unexpected error while toggling the job"
@@ -26337,7 +26386,7 @@
             "description": "Successful response"
           },
           "403": {
-            "description": "Permission denied (needs settings:edit; the scanner and backup helper keys - images, default scanner args, scanner network mode and DNS - need an administrator)"
+            "description": "Permission denied (needs settings:edit; the scanner and backup helper keys - images, default scanner args, scanner network mode and DNS - and the system job keys - cleanup/retention/reconcile enabled, cron and retention values - need an administrator)"
           },
           "500": {
             "description": "Failed to save settings"
@@ -27336,7 +27385,8 @@
           {
             "bearerAuth": []
           }
-        ]
+        ],
+        "description": "The local cache is shared by every environment, so under Enterprise RBAC only an administrator clears it; others clear the environments where they hold settings:edit."
       }
     },
     "/api/settings/semver": {
@@ -27671,7 +27721,8 @@
           {
             "bearerAuth": []
           }
-        ]
+        ],
+        "description": "When the environment's Docker daemon cannot be reached the list is empty and the response carries the header X-Dockhand-Env-Error: unreachable, so a client can tell an unreachable host from one with no stacks."
       },
       "post": {
         "operationId": "post_api_stacks",
@@ -27879,7 +27930,7 @@
             }
           },
           "400": {
-            "description": "Compose down failed and force was not set"
+            "description": "Compose down failed and force was not set, or the stack holds Dockhand's own container"
           },
           "403": {
             "description": "Permission denied, or access denied to this environment, or the environment is missing or out of scope (Enterprise non-admin)"
@@ -29809,7 +29860,7 @@
             "description": "oldDir and newComposePath are required, or the source directory does not exist"
           },
           "403": {
-            "description": "Permission denied (requires stacks:edit), a supplied path is not allowed, or oldDir is not the stack's current directory, or the environment is missing or out of scope (Enterprise non-admin)"
+            "description": "Permission denied (requires stacks:edit; administrators only under Enterprise RBAC), a supplied path is not allowed, or oldDir is not the stack's current directory, or the environment is missing or out of scope (Enterprise non-admin)"
           },
           "404": {
             "description": "No stack source row for this name and environment"
@@ -30451,7 +30502,7 @@
             "description": "No stacks provided, missing environmentId, or a stack is missing name/composePath"
           },
           "403": {
-            "description": "Permission denied (requires stacks:create)"
+            "description": "Permission denied (requires stacks:create; administrators only under Enterprise RBAC)"
           },
           "500": {
             "description": "Unexpected error while adopting stacks"
@@ -30825,7 +30876,7 @@
             }
           },
           "403": {
-            "description": "Permission denied (requires stacks:create)"
+            "description": "Permission denied (requires stacks:create, and an administrator under Enterprise RBAC)"
           },
           "500": {
             "description": "Unexpected error while scanning"
@@ -31223,7 +31274,7 @@
             "description": "The path exists but is not a directory"
           },
           "403": {
-            "description": "Permission denied, or the path is protected"
+            "description": "Permission denied (an administrator under Enterprise RBAC), or the path is protected"
           },
           "404": {
             "description": "Path not found"
@@ -31279,7 +31330,7 @@
             "description": "Path is missing, not absolute, or contains \"..\""
           },
           "403": {
-            "description": "Permission denied, or the path is protected"
+            "description": "Permission denied (an administrator under Enterprise RBAC), or the path is protected"
           },
           "409": {
             "description": "Path already exists"
@@ -31378,7 +31429,7 @@
             "description": "Path is missing, points to a directory, or the file exceeds 10MB"
           },
           "403": {
-            "description": "Permission denied, or the path is protected"
+            "description": "Permission denied (an administrator under Enterprise RBAC), or the path is protected"
           },
           "404": {
             "description": "File not found"
@@ -33974,8 +34025,18 @@
         "tags": [
           "vulnerabilities"
         ],
-        "summary": "A filtered, sorted page of aggregated vulnerability findings for an environment",
-        "parameters": [],
+        "summary": "A filtered, sorted page of aggregated vulnerability findings for one or several environments",
+        "parameters": [
+          {
+            "name": "env",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "One environment id, or a comma-separated list to merge findings across environments"
+          }
+        ],
         "responses": {
           "200": {
             "description": "A page of findings plus the filtered total count; a permission failure returns the status from the access check",
@@ -34023,7 +34084,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Accepts limit, offset, q, severity, image, container, stack, sort and dir query params (parsed centrally). Returns an empty page when no environment resolves."
+        "description": "Accepts limit, offset, q, severity, image, container, stack, sort and dir query params (parsed centrally). `env` may be a single id or a comma-separated list; a list merges the findings across those environments, each finding carrying its envId/envName and an env-qualified key. Environments the caller may not access are dropped from a list rather than failing the request. Returns an empty page when no environment resolves."
       }
     },
     "/api/vulnerabilities/count": {
@@ -34042,6 +34103,15 @@
               "type": "string"
             },
             "description": "Group the counts by \"container\", \"image\" or \"stack\""
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "One environment id, or a comma-separated list (without groupBy) to merge metadata across environments"
           }
         ],
         "responses": {
@@ -34129,7 +34199,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "With groupBy (container, image or stack), returns {groupBy, groups} instead - each scanned container, image or stack with its critical/high/medium/low/total counts, most severe first. A clean one is listed with zeroes; one whose image was never scanned is not listed. A stack counts each image once."
+        "description": "With groupBy (container, image or stack), returns {groupBy, groups} instead - each scanned container, image or stack with its critical/high/medium/low/total counts, most severe first. A clean one is listed with zeroes; one whose image was never scanned is not listed. A stack counts each image once. Without groupBy, `env` may be a comma-separated list to sum the counts and union the filter options across those environments (ones the caller cannot access are dropped)."
       }
     },
     "/api/vulnerabilities/export": {
@@ -34138,7 +34208,7 @@
         "tags": [
           "vulnerabilities"
         ],
-        "summary": "Export an environment's aggregated vulnerability findings as json or csv, matching the grid's filters and sort",
+        "summary": "Export one or several environments' aggregated vulnerability findings as json or csv, matching the grid's filters and sort",
         "parameters": [
           {
             "name": "format",
@@ -34148,6 +34218,15 @@
               "type": "string"
             },
             "description": "Output format — json (default) or csv"
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "One environment id, or a comma-separated list to merge the export across environments"
           }
         ],
         "responses": {
@@ -34162,7 +34241,8 @@
           {
             "bearerAuth": []
           }
-        ]
+        ],
+        "description": "`env` may be a single id or a comma-separated list; a list merges the findings across those environments (each row carrying its environment) and the csv gains an Environment column. Environments the caller cannot access are dropped from a list."
       }
     },
     "/api/vulnerabilities/scan-all": {
@@ -34171,24 +34251,27 @@
         "tags": [
           "vulnerabilities"
         ],
-        "summary": "Scan every image in an environment for vulnerabilities, streaming per-image progress as Server-Sent Events",
+        "summary": "Scan every image across one or several environments for vulnerabilities, streaming per-image progress as Server-Sent Events",
         "parameters": [
           {
             "name": "env",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer"
+              "type": "string"
             },
-            "description": "ID of the environment whose images to scan (from GET /api/environments)"
+            "description": "One environment id, or a comma-separated list to scan every image across those environments"
           }
         ],
         "responses": {
           "200": {
             "description": "A Server-Sent Events stream of progress and per-image results, ending with a summary \"result\" event"
           },
+          "400": {
+            "description": "The env query value is malformed (not a non-negative integer, or comma-separated list of them), or lists more than 500 environments"
+          },
           "403": {
-            "description": "Permission denied, or (enterprise) no access to this environment"
+            "description": "Permission denied, or (enterprise) no access to any requested environment"
           }
         },
         "security": [

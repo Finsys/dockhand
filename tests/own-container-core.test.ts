@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { targetsOwnContainer, maskOwnContainerEnv, maskEnvValues } from '../src/lib/server/own-container-core';
+import { targetsOwnContainer, maskOwnContainerEnv, maskEnvValues, wouldStopOwnContainer } from '../src/lib/server/own-container-core';
 import { inspectToCompose } from '../src/lib/utils/inspect-to-compose';
 import yaml from 'js-yaml';
 
@@ -168,5 +168,35 @@ describe('masked env with inspectToCompose', () => {
 		expect(view('guess')).not.toContain('secret');
 		// A right or a wrong guess in a retagged image gives the same answer.
 		expect(view('secret')).toBe(view('guess'));
+	});
+});
+
+describe('wouldStopOwnContainer', () => {
+	const own = 'a'.repeat(64);
+	const other = 'b'.repeat(64);
+
+	test('every operation that stops or recreates the stack is refused when it holds Dockhand', () => {
+		for (const op of ['up', 'stop', 'restart', 'down']) {
+			expect(wouldStopOwnContainer(op, [other, own], own)).toBe(true);
+		}
+	});
+
+	test('operations that leave the containers running are allowed', () => {
+		for (const op of ['start', 'pull', 'build']) {
+			expect(wouldStopOwnContainer(op, [own], own)).toBe(false);
+		}
+	});
+
+	test('a stack without Dockhand is allowed', () => {
+		expect(wouldStopOwnContainer('up', [other], own)).toBe(false);
+		expect(wouldStopOwnContainer('down', [], own)).toBe(false);
+	});
+
+	test('the short container id still matches', () => {
+		expect(wouldStopOwnContainer('stop', [own.slice(0, 12)], own)).toBe(true);
+	});
+
+	test('Dockhand not running in a container protects nothing', () => {
+		expect(wouldStopOwnContainer('up', [own], null)).toBe(false);
 	});
 });

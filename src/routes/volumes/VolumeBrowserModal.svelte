@@ -4,6 +4,8 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import FileBrowserPanel from '../containers/FileBrowserPanel.svelte';
 	import ModalHeader from '$lib/components/ModalHeader.svelte';
+	import { environments } from '$lib/stores/environment';
+	import { fallbackEnv } from '$lib/stores/environment-scope';
 	import { m } from '$lib/paraglide/messages.js';
 
 	interface VolumeUsageInfo {
@@ -20,6 +22,10 @@
 	}
 
 	let { open = $bindable(), volumeName, envId, onclose }: Props = $props();
+
+	const envName = $derived(
+		envId != null ? ($environments.find((e) => e.id === envId)?.name ?? $fallbackEnv?.name) : $fallbackEnv?.name
+	);
 
 	// Track volume usage from FileBrowserPanel
 	let volumeUsage = $state<VolumeUsageInfo[]>([]);
@@ -54,7 +60,7 @@
 <Dialog.Root bind:open onOpenChange={handleOpenChange}>
 	<Dialog.Content class="max-w-4xl h-[90vh] sm:h-[80vh] flex flex-col" onOpenAutoFocus={(e) => e.preventDefault()}>
 		<Dialog.Header>
-			<ModalHeader icon={HardDrive} title={m.volumes_browser_title()} name={volumeName}>
+			<ModalHeader icon={HardDrive} title={m.volumes_browser_title()} name={volumeName} {envName} {envId}>
 				{#snippet extra()}
 					{#if isInUse}
 						<Badge variant="secondary" class="flex items-center gap-1">

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import HeaderEnvPicker from '$lib/components/HeaderEnvPicker.svelte';
 	import { toast } from 'svelte-sonner';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
@@ -106,6 +107,7 @@
 			<Dialog.Title class="flex items-center gap-2">
 				<Link class="w-4 h-4" />
 				{m.networks_connect_title({ network: network?.name ?? '' })}
+				<HeaderEnvPicker value={envId} />
 			</Dialog.Title>
 			<Dialog.Description>
 				{m.networks_connect_description()}

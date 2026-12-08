@@ -1,4 +1,6 @@
 <script lang="ts">
+	import HeaderEnvPicker from '$lib/components/HeaderEnvPicker.svelte';
+	import { parseRegistryUrl } from '$lib/utils/registry-url';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -7,7 +9,7 @@
 	import * as Select from '$lib/components/ui/select';
 	import { CheckCircle2, XCircle, Upload, Server, Settings2, Icon, ArrowBigRight } from 'lucide-svelte';
 	import { whale } from '@lucide/lab';
-	import { currentEnvironment } from '$lib/stores/environment';
+	import { fallbackEnv } from '$lib/stores/environment-scope';
 	import PushTab from '$lib/components/PushTab.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 
@@ -66,8 +68,7 @@
 			return tag;
 		}
 		// Include both host and path (e.g., registry.example.com/organization)
-		const url = new URL(targetRegistry.url);
-		const hostWithPath = url.host + (url.pathname !== '/' ? url.pathname.replace(/\/$/, '') : '');
+		const hostWithPath = parseRegistryUrl(targetRegistry.url).fullRegistry;
 		return `${hostWithPath}/${tag}`;
 	});
 
@@ -142,7 +143,7 @@
 		}
 	}
 
-	const effectiveEnvId = $derived(envId ?? $currentEnvironment?.id ?? null);
+	const effectiveEnvId = $derived(envId ?? $fallbackEnv?.id ?? null);
 </script>
 
 <Dialog.Root bind:open onOpenChange={handleClose}>
@@ -158,6 +159,7 @@
 				{/if}
 				{m.images_push_title()}
 				<code class="text-sm font-normal bg-muted px-1.5 py-0.5 rounded ml-1">{imageName}</code>
+				<HeaderEnvPicker value={effectiveEnvId} />
 			</Dialog.Title>
 		</Dialog.Header>
 

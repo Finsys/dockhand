@@ -8,6 +8,7 @@
 	import type { DataGridRowState, DataGridSortState } from '$lib/components/data-grid/types';
 	import type { ColumnConfig } from '$lib/types';
 	import type { TileItem } from '$lib/stores/dashboard';
+	import { tileMatchesSearchConnection } from '$lib/utils/dashboard-filters';
 	import { m } from '$lib/paraglide/messages.js';
 
 	interface Props {
@@ -58,33 +59,11 @@
 	}
 
 	// Filter by search query and connection type
-	const filteredTiles = $derived.by(() => {
-		let result = tiles;
-
-		// Connection type filter
-		if (connectionFilter.length > 0) {
-			result = result.filter(t => {
-				const type = t.stats?.connectionType || 'socket';
-				return connectionFilter.includes(type);
-			});
-		}
-
-		// Search filter
-		const q = searchQuery.trim().toLowerCase();
-		if (q) {
-			result = result.filter(t => {
-				const s = t.stats;
-				if (!s) return false;
-				if (s.name.toLowerCase().includes(q)) return true;
-				if (s.host?.toLowerCase().includes(q)) return true;
-				if (connectionLabel(s.connectionType).toLowerCase().includes(q)) return true;
-				if (s.labels?.some(l => l.toLowerCase().includes(q))) return true;
-				return false;
-			});
-		}
-
-		return result;
-	});
+	// The search + connection filter is the shared predicate the grid view and the "N of M"
+	// count use, so all three agree.
+	const filteredTiles = $derived(
+		tiles.filter(t => tileMatchesSearchConnection(t, searchQuery, connectionFilter, connectionLabel))
+	);
 
 	// Sort filtered tiles
 	const sortedTiles = $derived.by(() => {

@@ -12,9 +12,13 @@
 
 	interface Props {
 		gridId: GridId;
+		/** Columns the page controls via showColumns/hideColumns (e.g. the multi-env
+		 *  Environment column): the user cannot toggle or reorder them, so they are left
+		 *  out of this list to avoid a checkbox whose state the grid overrides. */
+		managedColumns?: string[];
 	}
 
-	let { gridId }: Props = $props();
+	let { gridId, managedColumns = [] }: Props = $props();
 
 	let open = $state(false);
 	let columns = $state<ColumnPreference[]>([]);
@@ -22,7 +26,7 @@
 	// Load columns when popover opens
 	$effect(() => {
 		if (open) {
-			columns = gridPreferencesStore.getAllColumns(gridId);
+			columns = gridPreferencesStore.getAllColumns(gridId).filter((c) => !managedColumns.includes(c.id));
 		}
 	});
 

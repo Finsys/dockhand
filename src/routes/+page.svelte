@@ -16,7 +16,8 @@
 	import DraggableGrid, { type GridItemLayout } from './dashboard/DraggableGrid.svelte';
 	import EnvironmentListView from './dashboard/EnvironmentListView.svelte';
 	import { dashboardPreferences, dashboardData, GRID_COLS, GRID_ROW_HEIGHT, type TileItem } from '$lib/stores/dashboard';
-	import { currentEnvironment, environments } from '$lib/stores/environment';
+	import { environments } from '$lib/stores/environment';
+	import { enterEnvironment } from '$lib/stores/environment-scope';
 	import { IsMobile } from '$lib/hooks/is-mobile.svelte';
 	import type { EnvironmentStats } from './api/dashboard/stats/+server';
 	import { getLabelColor, getLabelBgColor } from '$lib/utils/label-colors';
@@ -27,6 +28,8 @@
 	import { mergePartialStats, definedPartialForStore } from '$lib/utils/merge-partial-stats';
 	import { diskSegmentPath, type DiskSegmentKey } from '$lib/utils/disk-segment-path';
 	import { m } from '$lib/paraglide/messages.js';
+	import { tileMatchesSearchConnection } from '$lib/utils/dashboard-filters';
+	import { sameTileIds } from '$lib/utils/dashboard-tiles-core';
 
 	const LABEL_FILTER_STORAGE_KEY = 'dockhand-dashboard-label-filter';
 
@@ -77,27 +80,21 @@
 		{ value: 'hawser-edge', label: m.dashboard_connection_edge(), icon: UndoDot }
 	];
 
-	// Count of list-filtered results (for header display)
-	const listFilteredCount = $derived.by(() => {
-		let result = filteredTiles;
-		if (listConnectionFilter.length > 0) {
-			result = result.filter(t => {
-				const type = t.stats?.connectionType || 'socket';
-				return listConnectionFilter.includes(type);
-			});
+	// The search + connection filter, shared with the list view and the count via
+	// tileMatchesSearchConnection so all three agree (the label toggles are separate, above).
+	function connectionLabelFor(type: string | undefined): string {
+		switch (type) {
+			case 'hawser-standard': return m.dashboard_connection_standard();
+			case 'hawser-edge': return m.dashboard_connection_edge();
+			case 'direct': return m.dashboard_connection_direct();
+			default: return m.dashboard_connection_socket();
 		}
-		const q = listSearchQuery.trim().toLowerCase();
-		if (q) {
-			result = result.filter(t => {
-				const s = t.stats;
-				if (!s) return false;
-				return s.name.toLowerCase().includes(q) ||
-					s.host?.toLowerCase().includes(q) ||
-					s.labels?.some(l => l.toLowerCase().includes(q));
-			});
-		}
-		return result.length;
-	});
+	}
+	const searchConnectionActive = $derived(listSearchQuery.trim().length > 0 || listConnectionFilter.length > 0);
+	const matchesFilter = (t: TileItem) => tileMatchesSearchConnection(t, listSearchQuery, listConnectionFilter, connectionLabelFor);
+
+	// Count of search/connection-filtered results (for the header "N of M" display).
+	const listFilteredCount = $derived(filteredTiles.filter(matchesFilter).length);
 
 	// Subscribe to environments store's loaded flag for quick "loaded" detection
 	// When loaded, immediately create skeleton tiles so the UI shows something useful
@@ -224,9 +221,10 @@
 		return tiles.filter(t => matchFn(t.stats?.labels || []));
 	});
 
-	// Filter grid items based on selected labels
+	// Filter grid items by the selected labels AND the search/connection filter.
 	const filteredGridItems = $derived.by(() => {
-		if (filterLabels.length === 0) {
+		const labelActive = filterLabels.length > 0;
+		if (!labelActive && !searchConnectionActive) {
 			return gridItems;
 		}
 		const matchFn = $appSettings.labelFilterMode === 'all'
@@ -234,7 +232,11 @@
 			: (tileLabels: string[]) => filterLabels.some(label => tileLabels.includes(label));
 		return gridItems.filter(item => {
 			const tile = tiles.find(t => t.id === item.id);
-			return matchFn(tile?.stats?.labels || []);
+			if (labelActive && !matchFn(tile?.stats?.labels || [])) return false;
+			// A grid item with no backing tile is hidden under an active search, matching
+			// the list view (a stray item must not survive a filter the rest obey).
+			if (searchConnectionActive && (!tile || !matchesFilter(tile))) return false;
+			return true;
 		});
 	});
 	const orderedGridItems = $derived.by(() => {
@@ -339,6 +341,8 @@
 
 	// Schedule stream reconnection with exponential backoff
 	function scheduleStreamReconnect() {
+		// A stream that fails after the page was left must not restart it elsewhere.
+		if (destroyed) return;
 		if (streamReconnectTimer) {
 			clearTimeout(streamReconnectTimer);
 		}
@@ -376,10 +380,13 @@
 			abortController.abort();
 		}
 		abortController = new AbortController();
+		const ownAbort = abortController;
 		statsStreamFetching = true;
 
-		// Set up connection timeout
+		// Set up connection timeout; aborting ownAbort (leaving the page, a newer fetch)
+		// cancels the request through the same signal.
 		const timeoutController = new AbortController();
+		ownAbort.signal.addEventListener('abort', () => timeoutController.abort(), { once: true });
 		const timeoutId = setTimeout(() => {
 			timeoutController.abort();
 		}, STREAM_CONNECT_TIMEOUT);
@@ -456,8 +463,8 @@
 									const envList = data as (EnvironmentInfo & { loading?: EnvironmentStats['loading'] })[];
 									const cachedData = dashboardData.getData();
 
-									// Only reset tiles if we had no cached data
-									if (cachedData.tiles.length === 0) {
+									// Rebuild unless the cached tiles are exactly the environments the server sent
+									if (!sameTileIds(cachedData.tiles, envList)) {
 										const newTiles = envList.map(env => ({
 											id: env.id,
 											stats: {
@@ -595,8 +602,8 @@
 
 			// Ignore abort errors from our own abortController - these are intentional
 			if (error instanceof Error && error.name === 'AbortError') {
-				// Check if this was a timeout (from timeoutController) vs intentional abort
-				if (timeoutController.signal.aborted) {
+				// A timeout, unless the request was cancelled on purpose
+				if (timeoutController.signal.aborted && !ownAbort.signal.aborted) {
 					streamError = 'Connection timed out';
 					scheduleStreamReconnect();
 				}
@@ -652,7 +659,7 @@
 	function handleTileClick(envId: number) {
 		const tile = getTileById(envId);
 		if (tile?.stats) {
-			currentEnvironment.set({ id: envId, name: tile.stats.name });
+			enterEnvironment(envId);
 			goto(`/${envClickPage}`);
 		}
 	}
@@ -661,7 +668,7 @@
 	function handleEventsClick(envId: number) {
 		const tile = getTileById(envId);
 		if (tile?.stats) {
-			currentEnvironment.set({ id: envId, name: tile.stats.name });
+			// Activity filters by ?env= itself; the ticked scope stays.
 			goto(`/activity?env=${envId}`);
 		}
 	}
@@ -671,10 +678,13 @@
 		const tile = getTileById(envId);
 		const route = diskSegmentPath(key);
 		if (tile?.stats && route) {
-			currentEnvironment.set({ id: envId, name: tile.stats.name });
+			enterEnvironment(envId);
 			goto(route);
 		}
 	}
+
+	// No dragging while a filter hides tiles: a drop could land on a hidden tile's cell.
+	const filterLocked = $derived(searchConnectionActive || filterLabels.length > 0);
 
 	function toggleLocked() {
 		locked = !locked;
@@ -939,6 +949,7 @@
 		}
 	}
 
+	let destroyed = false;
 	onMount(async () => {
 		// Listen for tab visibility changes to reconnect when user returns
 		document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -954,6 +965,7 @@
 				if (nav?.envClickPage) envClickPage = nav.envClickPage;
 			}
 		} catch { /* default env-click */ }
+		if (destroyed) return;
 
 		// Load label filter and custom label colors
 		loadLabelFilter();
@@ -961,6 +973,7 @@
 
 		// Load preferences first
 		await dashboardPreferences.load();
+		if (destroyed) return;
 
 		// Check if we have valid cached data (not invalidated)
 		const cachedData = dashboardData.getData();
@@ -977,6 +990,8 @@
 			// No cache or cache invalidated - do initial fetch
 			await fetchStatsStreaming();
 		}
+		// Left before the first load finished: onDestroy has run, start nothing.
+		if (destroyed) return;
 
 		// Connect to real-time event stream for immediate updates
 		connectEventStream();
@@ -986,6 +1001,7 @@
 	});
 
 	onDestroy(() => {
+		destroyed = true;
 		// Remove visibility change listeners
 		document.removeEventListener('visibilitychange', handleVisibilityChange);
 		document.removeEventListener('resume', handleVisibilityChange);
@@ -1058,23 +1074,21 @@
 		</div>
 
 		<div class="flex items-center gap-1">
-			<!-- List view filters (search + connection type) -->
-			{#if viewMode === 'list'}
-				<div class="flex items-center gap-2 mr-2">
-					<SearchInput bind:value={listSearchQuery} placeholder={m.dashboard_search_environments()} class="h-8 w-52 text-sm" />
-					<MultiSelectFilter
-						bind:value={listConnectionFilter}
-						options={connectionOptions}
-						placeholder={m.dashboard_all_connections()}
-						pluralLabel={m.dashboard_connections_plural()}
-						width="w-48"
-						defaultIcon={Plug}
-					/>
-					{#if listSearchQuery || listConnectionFilter.length > 0}
-						<span class="text-xs text-muted-foreground whitespace-nowrap">{m.dashboard_filtered_count({ filtered: listFilteredCount, total: filteredTiles.length })}</span>
-					{/if}
-				</div>
-			{/if}
+			<!-- Search + connection filter: shown in both grid and list views. -->
+			<div class="flex items-center gap-2 mr-2">
+				<SearchInput bind:value={listSearchQuery} placeholder={m.dashboard_search_environments()} class="h-8 w-52 text-sm" />
+				<MultiSelectFilter
+					bind:value={listConnectionFilter}
+					options={connectionOptions}
+					placeholder={m.dashboard_all_connections()}
+					pluralLabel={m.dashboard_connections_plural()}
+					width="w-48"
+					defaultIcon={Plug}
+				/>
+				{#if searchConnectionActive}
+					<span class="text-xs text-muted-foreground whitespace-nowrap">{m.dashboard_filtered_count({ filtered: listFilteredCount, total: filteredTiles.length })}</span>
+				{/if}
+			</div>
 
 			<!-- Add environment button -->
 			<button
@@ -1089,10 +1103,11 @@
 			{#if viewMode === 'grid'}
 				<button
 					onclick={toggleLocked}
-					class="p-1.5 rounded hover:bg-muted transition-colors"
-					title={locked ? m.dashboard_unlock_tiles() : m.dashboard_lock_tiles()}
+					disabled={filterLocked}
+					class="p-1.5 rounded hover:bg-muted transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+					title={locked || filterLocked ? m.dashboard_unlock_tiles() : m.dashboard_lock_tiles()}
 				>
-					{#if locked}
+					{#if locked || filterLocked}
 						<Lock class="w-4 h-4 text-primary" />
 					{:else}
 						<LockOpen class="w-4 h-4" />
@@ -1184,7 +1199,7 @@
 			</div>
 			<p class="text-lg font-medium text-foreground/70">{m.dashboard_no_matching_title()}</p>
 			<p class="text-sm text-muted-foreground mb-4">{m.dashboard_no_matching_description()}</p>
-			<Button variant="outline" size="sm" onclick={() => filterLabels = []}>
+			<Button variant="outline" size="sm" onclick={() => { filterLabels = []; listSearchQuery = ''; listConnectionFilter = []; }}>
 				{m.dashboard_clear_filters()}
 			</Button>
 		</div>
@@ -1231,7 +1246,7 @@
 				maxW={2}
 				minH={1}
 				maxH={4}
-				{locked}
+				locked={locked || filterLocked}
 				onchange={handleGridChange}
 				onitemclick={handleTileClick}
 			>

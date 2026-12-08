@@ -3,7 +3,7 @@
 </svelte:head>
 
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { toast } from 'svelte-sonner';
@@ -17,6 +17,7 @@
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import ConfirmPopover from '$lib/components/ConfirmPopover.svelte';
 	import ContainerIcon from '$lib/components/ContainerIcon.svelte';
+	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
 	import { formatPorts, formatExposedPorts } from '$lib/utils/port-format';
 	import { formatBytes, formatBytesCompact } from '$lib/utils/format';
 	import MultiSelectFilter from '$lib/components/MultiSelectFilter.svelte';
@@ -102,7 +103,12 @@
 	import { EmptyState, NoEnvironment } from '$lib/components/ui/empty-state';
 	import { currentEnvironment, environments, appendEnvParam, clearStaleEnvironment } from '$lib/stores/environment';
 	import { containerStore } from '$lib/stores/containers';
-	import { onDockerEvent, isContainerListChange } from '$lib/stores/events';
+	import { containerScope } from '$lib/stores/container-scope';
+	import { environmentScope, environmentsInScope } from '$lib/stores/environment-scope';
+	import { scopedNameKey, groupUpdateIdsByEnv, groupUpdateRowsByEnv, visibleContainerRows, type UpdateEnvGroup } from '$lib/utils/container-scope-core';
+	import type { BatchItem } from '$lib/utils/batch-groups-core';
+	import { onContainerChange, envsToPoll } from '$lib/stores/container-events';
+	import { affectsContainerList, createEnvCoalescer } from '$lib/utils/container-change-core';
 	import { appSettings } from '$lib/stores/settings';
 	import { canAccess, isAdmin } from '$lib/stores/auth';
 	import { vulnerabilityCriteriaIcons } from '$lib/utils/update-steps';
@@ -124,14 +130,45 @@
 	// Track change detection for stat highlighting (UI-only, stays in component)
 	let changedFields = $state<Map<string, Set<string>>>(new Map());
 
-	type SortField = 'name' | 'image' | 'state' | 'health' | 'uptime' | 'stack' | 'ip' | 'cpu' | 'memory' | 'ports' | 'diskRead' | 'diskWrite' | 'netRx' | 'netTx';
+	type SortField = 'name' | 'image' | 'state' | 'health' | 'uptime' | 'stack' | 'environment' | 'ip' | 'cpu' | 'memory' | 'ports' | 'diskRead' | 'diskWrite' | 'netRx' | 'netTx';
 	type SortDirection = 'asc' | 'desc';
 
 
-	// Data from persistent store (survives page navigation)
-	const containers = $derived($containerStore.data);
+	// Several environments ticked in the selector show together. Every row then carries
+	// its own envId, and per-row actions go to that environment (envOf).
+	const multi = $derived($environmentScope.length >= 2);
+	const cs = $derived(multi ? $containerScope : $containerStore);
+	type Row = ContainerInfo & { envId?: number; envName?: string; rowKey?: string };
+	// Data from persistent stores (survive page navigation), shown only while they match the
+	// current environment or scope; otherwise the page waits for its own load.
+	const visible = $derived(visibleContainerRows<Row>(multi, $containerStore as { data: Row[]; envId: number | null }, $containerScope.data as Row[], $currentEnvironment?.id ?? null, $environmentScope));
+	const containers = $derived(visible.rows);
+	/** The environment a row belongs to: its own in the multi view (never a fallback), the page's otherwise. */
+	function envOf(c: { envId?: number } | null | undefined): number | null {
+		return c?.envId ?? (multi ? null : envId);
+	}
+	function envForId(id: string | null | undefined): number | null {
+		return envOf(id ? containers.find((c) => c.id === id) : null);
+	}
+	/** Per-row key: in multi view one daemon can appear under several envs with the same
+	 * container.id, so UI state keyed per row (popovers) must use the env-qualified key. */
+	function rowKeyOf(c: Row): string {
+		return multi ? (c.rowKey ?? c.id) : c.id;
+	}
+	/** The row for an id, in a given environment when one is known (one daemon can be added twice). */
+	function findRow(id: string, env: number | null): Row | undefined {
+		return containers.find((c) => c.id === id && (env === null || c.envId === undefined || c.envId === env)) ?? containers.find((c) => c.id === id);
+	}
+	/** Refresh the list of one environment after an action on it. */
+	function refreshEnv(env: number | null) {
+		return multi && env !== null ? containerScope.refreshContainers(env) : containerStore.refreshContainers(envId);
+	}
 	// User-set per-container icon overrides for the current env (name -> icon), batch-loaded.
 	let iconOverrides = $state<Record<string, string>>({});
+	let scopedIcons = $state<Record<number, Record<string, string>>>({});
+	function iconFor(c: Row): string | undefined {
+		return multi && c.envId !== undefined ? scopedIcons[c.envId]?.[c.name] : iconOverrides[c.name];
+	}
 	async function loadIconOverrides(forEnvId: number | null) {
 		try {
 			const res = await fetch(appendEnvParam('/api/container-icons', forEnvId));
@@ -160,6 +197,30 @@
 	// half-built, so a saved selection must not be measured against it.
 	let tagsLoaded = $state(false);
 	const tagById = $derived(new Map(tagCatalog.map((t) => [t.id, t])));
+	let scopedTags = $state<Record<number, { tags: Record<string, number[]>; stack: Record<string, number[]> }>>({});
+	async function loadScopedTagsAndIcons(ids: number[]) {
+		const tags: typeof scopedTags = {};
+		const icons: typeof scopedIcons = {};
+		await Promise.all(ids.map(async (id) => {
+			try {
+				const [t, st, ic] = await Promise.all([
+					fetch(appendEnvParam('/api/container-tags', id)),
+					fetch(appendEnvParam('/api/stack-tags', id)),
+					fetch(appendEnvParam('/api/container-icons', id))
+				]);
+				tags[id] = { tags: t.ok ? await t.json() : {}, stack: st.ok ? await st.json() : {} };
+				icons[id] = ic.ok ? await ic.json() : {};
+			} catch {
+				tags[id] = { tags: {}, stack: {} };
+				icons[id] = {};
+			}
+		}));
+		scopedTags = { ...scopedTags, ...tags };
+		scopedIcons = { ...scopedIcons, ...icons };
+	}
+	function assignedTagsFor(c: Row): number[] {
+		return (multi && c.envId !== undefined ? scopedTags[c.envId]?.tags : tagsMap)?.[c.name] ?? [];
+	}
 	async function loadTags(forEnvId: number | null) {
 		try {
 			const [res, stackRes] = await Promise.all([
@@ -210,10 +271,11 @@
 	});
 	// Tags assigned in Dockhand, plus the ones the container names in its
 	// dockhand.tags label - so a container Dockhand never deployed is tagged too.
-	function tagsFor(container: { name: string; labels?: Record<string, string> }): UserTag[] {
+	function tagsFor(container: { name: string; labels?: Record<string, string>; envId?: number }): UserTag[] {
+		const scoped = multi && container.envId !== undefined ? scopedTags[container.envId] : undefined;
 		return containerTags(container, {
-			assignedTagIds: tagsMap,
-			stackTagIds: stackTagsMap,
+			assignedTagIds: scoped ? scoped.tags : tagsMap,
+			stackTagIds: scoped ? scoped.stack : stackTagsMap,
 			tagById,
 			catalog: tagCatalog,
 			inheritStackTags,
@@ -298,20 +360,31 @@
 			return tag;
 		} catch { return null; }
 	}
-	async function applyContainerTags(name: string, tagIds: number[]) {
-		tagsMap = { ...tagsMap, [name]: tagIds };
+	async function applyContainerTags(name: string, tagIds: number[], env: number | null = multi ? null : envId) {
+		if (multi && env !== null) {
+			const cur = scopedTags[env] ?? { tags: {}, stack: {} };
+			scopedTags = { ...scopedTags, [env]: { ...cur, tags: { ...cur.tags, [name]: tagIds } } };
+		} else {
+			tagsMap = { ...tagsMap, [name]: tagIds };
+		}
 		try {
-			await fetch(appendEnvParam(`/api/container-tags/${encodeURIComponent(name)}`, envId), {
+			await fetch(appendEnvParam(`/api/container-tags/${encodeURIComponent(name)}`, env), {
 				method: 'PUT', headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ tagIds })
 			});
 		} catch { /* optimistic; reload on next env switch */ }
 	}
-	const containerStats = $derived($containerStore.stats);
-	const autoUpdateSettings = $derived($containerStore.autoUpdateSettings);
-	const envHasScanning = $derived($containerStore.envHasScanning);
+	const containerStats = $derived(cs.stats);
+	const autoUpdateSettings = $derived(cs.autoUpdateSettings);
+	function autoUpdateFor(c: Row) {
+		return autoUpdateSettings.get(multi && c.envId !== undefined ? scopedNameKey(c.envId, c.name) : c.name);
+	}
+	const envHasScanning = $derived(multi ? false : $containerStore.envHasScanning);
+	// Multi: each row's environment decides whether its auto-update gate icon shows.
+	const scanningEnvIds = $derived(multi ? $containerScope.scanningEnvIds : []);
 	const envVulnerabilityCriteria = $derived($containerStore.envVulnerabilityCriteria);
-	const loading = $derived($containerStore.loading);
+	const loading = $derived(cs.loading || visible.stale);
+	const failedScopeEnvs = $derived(multi ? $containerScope.failed : []);
 
 	let envId = $state<number | null>(null);
 
@@ -429,15 +502,43 @@
 
 	// Track if initial fetch has been done
 	let initialFetchDone = $state(false);
+	let singleViewStale = false;
+
+	// The multi view follows the ticked environments.
+	$effect(() => {
+		const ids = $environmentScope;
+		if (ids.length < 2) {
+			containerScope.setScope([]);
+			return;
+		}
+		// Fetch only environments new to the scope, plus any this page has not loaded:
+		// the scope store outlives the page, its scopedTags/scopedIcons do not.
+		const added = containerScope.setScope(ids);
+		const loaded = untrack(() => scopedTags);
+		const load = ids.filter((id) => added.includes(id) || !(id in loaded));
+		if (load.length === 0) return;
+		containerScope.refresh(load);
+		loadScopedTagsAndIcons(load);
+		if (load.length === ids.length) loadTagCatalog();
+	});
 
 	// Subscribe to environment changes using $effect
 	$effect(() => {
 		const env = $currentEnvironment;
 		const newEnvId = env?.id ?? null;
+		// The multi view reads the per-env scope stores; the single-env store is loaded again
+		// when the page returns to the single view.
+		if (multi) {
+			envId = newEnvId;
+			singleViewStale = true;
+			return;
+		}
 
 		// Only fetch if environment actually changed or this is initial load
-		if (env && (newEnvId !== envId || !initialFetchDone)) {
-			const isEnvSwitch = envId !== null && newEnvId !== envId;
+		if (env && (newEnvId !== envId || !initialFetchDone || singleViewStale)) {
+			// The store may still hold another env's rows from before the page mounted.
+			const isEnvSwitch = singleViewStale || (envId !== null && newEnvId !== envId) || untrack(() => $containerStore.envId) !== newEnvId;
+			singleViewStale = false;
 			envId = newEnvId;
 			initialFetchDone = true;
 			// (CheckUpdatesButton resets its own state when envId changes)
@@ -466,21 +567,26 @@
 	let showCreateModal = $state(false);
 	let showEditModal = $state(false);
 	let editContainerId = $state('');
+	let editEnvId = $state<number | null>(null);
 
 	// Inspect modal state
 	let showInspectModal = $state(false);
 	let inspectContainerId = $state('');
+	let inspectEnvId = $state<number | null>(null);
 	let inspectContainerName = $state('');
 
 	// File browser modal state
 	let showFileBrowserModal = $state(false);
 	let fileBrowserContainerId = $state('');
+	let fileBrowserEnvId = $state<number | null>(null);
 	let fileBrowserContainerName = $state('');
 	let fileBrowserContainerImage = $state('');
 
 	// Terminal state - track active terminals per container
 	interface ActiveTerminal {
 		containerId: string;
+		/** Fixed when opened, so the session stays on its host if the row leaves the list. */
+		envId: number | null;
 		containerName: string;
 		shell: string;
 		user: string;
@@ -519,12 +625,24 @@
 	// share a popover with the identical icon in the actions column (#1435).
 	let confirmImageUpdateId = $state<string | null>(null);
 	let confirmUpdateSelected = $state(false);
+	// True while a (single- or multi-env) update check is running. Hides "Update all" so its
+	// count does not appear and climb while envs are still being scanned.
+	let isCheckingUpdates = $state(false);
 
 	// Update check state
 	let checkUpdatesBtn = $state<{ reset: () => void } | null>(null);
 	let showBatchUpdateModal = $state(false);
-	const batchUpdateContainerIds = $derived($containerStore.pendingUpdateIds);
-	const batchUpdateContainerNames = $derived($containerStore.pendingUpdateNames);
+	const batchUpdateContainerIds = $derived(cs.pendingUpdateIds);
+	const batchUpdateContainerNames = $derived(cs.pendingUpdateNames);
+
+	// "Update selected" in multi: the selected rows' groups, used instead of the update-all ones.
+	let selectedUpdateGroups = $state<UpdateEnvGroup[] | null>(null);
+	// "Update all" in multi: group the pending updates by their environment so the modal
+	// can run one batch-update stream per env. System containers are left out, as in the
+	// single-env count. Undefined in single-env (the modal keeps its one-env path).
+	const batchUpdateEnvGroups = $derived(
+		multi ? groupUpdateIdsByEnv(batchUpdateContainerIds, (id) => containers.find((r) => r.id === id)) : undefined
+	);
 
 	// Version-update (semver) release-notes modal — opened from the Tag badge.
 	let versionModalContainer = $state<ContainerInfo | null>(null);
@@ -537,7 +655,7 @@
 		const project = getComposeProject(container.labels);
 		if (!project || !$canAccess('stacks', 'edit')) return;
 		try {
-			const res = await fetch(appendEnvParam('/api/stacks/sources', envId));
+			const res = await fetch(appendEnvParam('/api/stacks/sources', envOf(container)));
 			const sources = res.ok ? await res.json() : {};
 			if (sources[project]?.sourceType === 'internal' && versionModalContainer?.id === container.id) {
 				versionModalComposeStack = project;
@@ -556,6 +674,7 @@
 
 	// Single container update mode (doesn't overwrite batch list)
 	let singleUpdateContainerId = $state<string | null>(null);
+	let singleUpdateEnvId = $state<number | null>(null);
 	let singleUpdateContainerName = $state<string | null>(null);
 
 	// Operation error state
@@ -572,6 +691,16 @@
 
 	// Multi-select state (for bulk actions via checkbox)
 	let selectedContainers = $state<Set<string>>(new Set());
+	// A selection belongs to the environments it was made in: the same names and ids
+	// exist on other hosts, so a switch must not carry it over.
+	const selectionEnvKey = $derived(multi ? $environmentScope.join(',') : String($currentEnvironment?.id ?? ''));
+	let selectionEnvKeySeen = '';
+	$effect(() => {
+		if (selectionEnvKey !== selectionEnvKeySeen) {
+			selectionEnvKeySeen = selectionEnvKey;
+			selectedContainers = new Set();
+		}
+	});
 	let bulkActionInProgress = $state(false);
 
 	// Row highlight state (visual only, for row click)
@@ -581,38 +710,38 @@
 	let showBatchOpModal = $state(false);
 	let batchOpTitle = $state('');
 	let batchOpOperation = $state('');
-	let batchOpItems = $state<Array<{ id: string; name: string }>>([]);
+	let batchOpItems = $state<BatchItem[]>([]);
 	let batchOpOptions = $state<Record<string, any>>({});
 
 	// Set of container IDs with updates available (for O(1) lookup)
 	const containersWithUpdatesSet = $derived(new Set(batchUpdateContainerIds));
 
 	// Whether any semver badges are showing (may be true with zero digest updates).
-	const hasNewerVersions = $derived($containerStore.newerVersions.size > 0);
+	const hasNewerVersions = $derived(cs.newerVersions.size > 0);
 
 	// Container IDs whose last update check failed (e.g. registry rate-limited) — #1255
-	const containersWithFailedCheckSet = $derived(new Set($containerStore.failedUpdateIds));
-	const failedUpdateErrors = $derived($containerStore.failedUpdateErrors);
+	const containersWithFailedCheckSet = $derived(new Set(cs.failedUpdateIds));
+	const failedUpdateErrors = $derived(cs.failedUpdateErrors);
 
 	// Hours left on a held update, keyed by container ID. Deliberately kept OUT of
 	// containersWithUpdatesSet: the cooldown is what stops the update, so offering it
 	// for a bulk update would promise something it blocks.
-	const coolingDownMap = $derived($containerStore.coolingDown);
-	const pinnedDigestSet = $derived($containerStore.pinnedDigest);
+	const coolingDownMap = $derived(cs.coolingDown);
+	const pinnedDigestSet = $derived(cs.pinnedDigest);
 
 	// Any update indicator on the page - digest updates, newer-version tags, or failed
 	// checks. Drives the compact "dismiss all" (×) button.
 	const hasUpdateIndicators = $derived(
-		$containerStore.pendingUpdateIds.length > 0 ||
+		cs.pendingUpdateIds.length > 0 ||
 		hasNewerVersions ||
 		coolingDownMap.size > 0 ||
 		pinnedDigestSet.size > 0 ||
-		$containerStore.failedUpdateIds.length > 0
+		cs.failedUpdateIds.length > 0
 	);
 
 
 	// Newer-version-tag (semver) suggestions from the last check, keyed by container ID.
-	const newerVersionsMap = $derived($containerStore.newerVersions);
+	const newerVersionsMap = $derived(cs.newerVersions as typeof $containerStore.newerVersions);
 
 	// Filter dropdown entries: real statuses plus the synthetic
 	// "update-available" entry, only offered once we know about a pending
@@ -679,21 +808,18 @@
 		}).length
 	);
 
-	// Check if any selected container has an update available (excluding system containers)
-	const selectedHaveUpdates = $derived(
-		Array.from(selectedContainers).some(id => {
-			const container = containers.find(c => c.id === id);
-			return container && containersWithUpdatesSet.has(id) && !container.systemContainer;
-		})
+	// Selection keys: the row key in multi (one id can sit in two environments on one daemon).
+	const selKey = (c: Row) => (multi ? (c.rowKey ?? c.id) : c.id);
+	const selectedRows = $derived(containers.filter((c) => selectedContainers.has(selKey(c))));
+	const selectedRowsWithUpdates = $derived(
+		selectedRows.filter((c) => containersWithUpdatesSet.has(c.id) && !c.systemContainer)
 	);
 
+	// Check if any selected container has an update available (excluding system containers)
+	const selectedHaveUpdates = $derived(selectedRowsWithUpdates.length > 0);
+
 	// Count selected containers with updates (excluding system containers)
-	const selectedWithUpdatesCount = $derived(
-		Array.from(selectedContainers).filter(id => {
-			const container = containers.find(c => c.id === id);
-			return container && containersWithUpdatesSet.has(id) && !container.systemContainer;
-		}).length
-	);
+	const selectedWithUpdatesCount = $derived(selectedRowsWithUpdates.length);
 
 	// Selection helpers
 	function selectNone() {
@@ -709,7 +835,7 @@
 	) {
 		batchOpTitle = opTitle;
 		batchOpOperation = operation;
-		batchOpItems = targetContainers.map(c => ({ id: c.id, name: c.name }));
+		batchOpItems = targetContainers.map((c: Row) => (multi ? { id: c.id, name: c.name, envId: c.envId, envName: c.envName } : { id: c.id, name: c.name }));
 		batchOpOptions = options;
 		showBatchOpModal = true;
 	}
@@ -720,7 +846,7 @@
 
 	function handleBatchOpComplete() {
 		selectedContainers = new Set();
-		containerStore.refreshContainers(envId);
+		fetchContainers();
 	}
 
 	function bulkStart() {
@@ -800,12 +926,17 @@
 		newerVersions?: Array<{ containerId: string; newerVersion: import('$lib/server/semver/find-newer').NewerVersion }>;
 		pinned?: Array<{ containerId: string }>;
 		coolingDown?: Map<string, number>;
+		/** Multi-env check: route these results into that env's store instead of the current one. */
+		envId?: number;
 	}) {
+		// In multi the results arrive per env; write them to that env's store so the merged
+		// counts reflect every env. Single-env keeps using containerStore.
+		const store = (result.envId !== undefined ? containerScope.storeFor(result.envId) : null) ?? containerStore;
 		if (result.withUpdates.length === 0) {
-			containerStore.setPendingUpdates([], new Map());
+			store.setPendingUpdates([], new Map());
 		} else {
 			// Prepare data for batch update modal (but don't open it yet)
-			containerStore.setPendingUpdates(
+			store.setPendingUpdates(
 				result.withUpdates.map((r) => r.containerId),
 				new Map(result.withUpdates.map((r) => [r.containerId, r.containerName]))
 			);
@@ -813,36 +944,43 @@
 		// Record failed checks so their containers show a "check failed" state
 		// instead of masquerading as up to date (#1255).
 		const failed = result.failed ?? [];
-		containerStore.setFailedUpdates(
+		store.setFailedUpdates(
 			failed.map((f) => f.containerId),
 			new Map(failed.map((f) => [f.containerId, f.error]))
 		);
 		// Newer-version-tag (semver) suggestions — advisory badge, session-only.
 		const newer = result.newerVersions ?? [];
-		containerStore.setNewerVersions(new Map(newer.map((n) => [n.containerId, n.newerVersion])));
+		store.setNewerVersions(new Map(newer.map((n) => [n.containerId, n.newerVersion])));
 		// Held updates, from the same check: without this the Clock indicators would
 		// still show whatever the previous check found.
-		containerStore.setCoolingDown(result.coolingDown ?? new Map());
+		store.setCoolingDown(result.coolingDown ?? new Map());
 		// Images pinned to a digest their tag has moved past: found, reported, not applied.
-		containerStore.setPinnedDigest(new Set((result.pinned ?? []).map((p) => p.containerId)));
+		store.setPinnedDigest(new Set((result.pinned ?? []).map((p) => p.containerId)));
 		// The saved rows also hold updates kept for containers whose check failed.
-		loadPendingUpdates();
+		if (result.envId === undefined) loadPendingUpdates();
 	}
 
 	// Load pending updates from database (persisted from check-updates or scheduled jobs)
 	async function loadPendingUpdates() {
+		if (multi) {
+			await containerScope.loadPendingUpdates();
+			return;
+		}
 		if (!envId) return;
 		await containerStore.loadPendingUpdates(envId);
 		// The "found" (green) button state is driven by hasPendingUpdates below.
 	}
 
 	function updateSelectedContainers() {
+		if (selectedRowsWithUpdates.length === 0) return;
+		// Multi: one update group per environment of the selected rows.
+		if (multi) {
+			selectedUpdateGroups = groupUpdateRowsByEnv(selectedRowsWithUpdates);
+			showBatchUpdateModal = true;
+			return;
+		}
 		// Only include selected containers that have updates available (excluding system containers)
-		const selectedWithUpdates = Array.from(selectedContainers).filter(id => {
-			const container = containers.find(c => c.id === id);
-			return container && containersWithUpdatesSet.has(id) && !container.systemContainer;
-		});
-		if (selectedWithUpdates.length === 0) return;
+		const selectedWithUpdates = selectedRowsWithUpdates.map((c) => c.id);
 
 		const selectedNames = new Map<string, string>();
 		for (const id of selectedWithUpdates) {
@@ -855,25 +993,43 @@
 		showBatchUpdateModal = true;
 	}
 
+	// Clear the session update indicators of one environment's store after its DELETE.
+	function clearUpdateIndicators(store: { setPendingUpdates: Function; setFailedUpdates: Function; setNewerVersions: Function; setCoolingDown: Function; setPinnedDigest: Function }) {
+		store.setPendingUpdates([], new Map());
+		// Failed-check state is session-only - clear it too so "Clear" dismisses the red
+		// "check failed" icons alongside the amber ones.
+		store.setFailedUpdates([], new Map());
+		// Newer-version (semver) badges are session-only too - dismiss them alongside.
+		store.setNewerVersions(new Map());
+		// The DELETE removed the held rows as well, so their Clock indicators must go with
+		// them, otherwise they render against rows that no longer exist.
+		store.setCoolingDown(new Map());
+		// Same for the pin indicators: session-only, so Clear takes them too.
+		store.setPinnedDigest(new Set());
+	}
+
 	async function dismissPendingUpdates() {
+		if (multi) {
+			// Clear each scoped env's held updates; an env that fails is reported, the rest clear.
+			const failed: string[] = [];
+			await Promise.all($environmentScope.map(async (eid) => {
+				try {
+					const response = await fetch(`/api/containers/pending-updates?env=${eid}`, { method: 'DELETE' });
+					const store = containerScope.storeFor(eid);
+					if (!response.ok) throw new Error();
+					if (store) clearUpdateIndicators(store);
+				} catch {
+					failed.push($environments.find((e) => e.id === eid)?.name ?? String(eid));
+				}
+			}));
+			if (failed.length) toast.error(`${m.containers_list_toast_clear_updates_failed()} (${failed.join(', ')})`);
+			return;
+		}
 		const envId = $currentEnvironment?.id;
 		if (!envId) return;
 		try {
 			const response = await fetch(`/api/containers/pending-updates?env=${envId}`, { method: 'DELETE' });
-			if (response.ok) {
-				containerStore.setPendingUpdates([], new Map());
-				// Failed-check state is session-only — clear it here too so "Clear"
-				// dismisses the red "check failed" icons alongside the amber ones.
-				containerStore.setFailedUpdates([], new Map());
-				// Newer-version (semver) badges are session-only too — dismiss them alongside.
-				containerStore.setNewerVersions(new Map());
-				// The DELETE removed the held rows as well, so their Clock indicators must
-				// go with them - otherwise they render against rows that no longer exist.
-				containerStore.setCoolingDown(new Map());
-				// Same for the pin indicators: they are session-only, so Clear must take
-				// them too rather than leaving them against dismissed rows.
-				containerStore.setPinnedDigest(new Set());
-			}
+			if (response.ok) clearUpdateIndicators(containerStore);
 		} catch {
 			toast.error(m.containers_list_toast_clear_updates_failed());
 		}
@@ -881,6 +1037,13 @@
 
 	function updateAllContainers() {
 		if (batchUpdateContainerIds.length === 0) return;
+
+		// In multi the modal reads batchUpdateEnvGroups (grouped per env); just open it.
+		if (multi) {
+			if ((batchUpdateEnvGroups?.reduce((n, g) => n + g.containerIds.length, 0) ?? 0) === 0) return;
+			showBatchUpdateModal = true;
+			return;
+		}
 
 		// Build names map from all containers with updates (excluding system containers)
 		const allNames = new Map<string, string>();
@@ -895,7 +1058,8 @@
 		showBatchUpdateModal = true;
 	}
 
-	function updateSingleContainer(containerId: string, containerName: string) {
+	function updateSingleContainer(containerId: string, containerName: string, env: number | null = envForId(containerId)) {
+		singleUpdateEnvId = env;
 		// Use single-container mode to avoid overwriting the batch list
 		singleUpdateContainerId = containerId;
 		singleUpdateContainerName = containerName;
@@ -904,6 +1068,7 @@
 
 	function handleBatchUpdateClose() {
 		showBatchUpdateModal = false;
+		selectedUpdateGroups = null;
 		singleUpdateContainerId = null;
 		singleUpdateContainerName = null;
 		checkUpdatesBtn?.reset();
@@ -928,7 +1093,7 @@
 		// Reload pending updates from database to restore highlighting for remaining containers
 		loadPendingUpdates();
 
-		containerStore.refreshContainers(envId);
+		fetchContainers();
 	}
 
 	// Action in progress state (for animations)
@@ -961,7 +1126,7 @@
 
 		detectingShellsFor = containerId;
 		try {
-			const result = await detectShells(containerId, $currentEnvironment?.id ?? null);
+			const result = await detectShells(containerId, envForId(containerId));
 			shellDetectionCache[containerId] = result;
 
 			// Auto-select best available shell if current is not available
@@ -981,12 +1146,22 @@
 
 	// Stats polling interval - module scope for cleanup in onDestroy
 	let statsInterval: ReturnType<typeof setInterval> | null = null;
-	let unsubscribeDockerEvent: (() => void) | null = null;
+	let unsubscribeContainerChange: (() => void) | null = null;
+	let pollTick = 0;
+	const changeRefresh = createEnvCoalescer(300, (ids) => {
+		if (multi) {
+			for (const id of ids) if ($environmentScope.includes(id)) containerScope.refreshContainers(id);
+		} else if (envId !== null && ids.includes(envId)) {
+			containerStore.refreshContainers(envId);
+			containerStore.refreshStats(envId);
+		}
+	});
 
 	// Logs state - track active logs per container (like terminals)
 	interface ActiveLogs {
 		containerId: string;
 		containerName: string;
+		envId?: number | null;
 	}
 	let activeLogs = $state<ActiveLogs[]>([]);
 	let currentLogsContainerId = $state<string | null>(null);
@@ -1138,6 +1313,9 @@
 					const stackB = b.labels?.['com.docker.compose.project'] || '';
 					cmp = stackA.localeCompare(stackB);
 					break;
+				case 'environment':
+					cmp = ((a as Row).envName ?? '').localeCompare((b as Row).envName ?? '');
+					break;
 				case 'ports':
 					const getLowestPort = (c: ContainerInfo) => {
 						const publicPorts = (c.ports || [])
@@ -1187,17 +1365,17 @@
 
 	// Check if all filtered containers are selected
 	const allFilteredSelected = $derived(
-		filteredContainers.length > 0 && filteredContainers.every(c => selectedContainers.has(c.id))
+		filteredContainers.length > 0 && filteredContainers.every(c => selectedContainers.has(selKey(c)))
 	);
 
 	// Check if some (but not all) filtered containers are selected
 	const someFilteredSelected = $derived(
-		filteredContainers.some(c => selectedContainers.has(c.id)) && !allFilteredSelected
+		filteredContainers.some(c => selectedContainers.has(selKey(c))) && !allFilteredSelected
 	);
 
 	// Get selected containers that are in current filter
 	const selectedInFilter = $derived(
-		filteredContainers.filter(c => selectedContainers.has(c.id))
+		filteredContainers.filter(c => selectedContainers.has(selKey(c)))
 	);
 
 	// Count by state for selected containers (exclude system containers from destructive actions)
@@ -1208,7 +1386,7 @@
 
 	// Thin wrappers — delegate to persistent store
 	function fetchContainers() {
-		return containerStore.refreshContainers(envId);
+		return multi ? containerScope.refreshContainers() : containerStore.refreshContainers(envId);
 	}
 
 	// Check if highlightChanges is enabled for current environment. Read from the full
@@ -1229,18 +1407,28 @@
 		return Math.abs(newVal - oldVal) > 10 * 1024;
 	}
 
+	// Multi: each row follows its own environment's setting (looked up once per refresh,
+	// not per stat cell).
+	const rowEnvById = $derived(new Map(containers.map((c) => [c.id, c.envId])));
+	const highlightByEnv = $derived(new Map($environments.map((e) => [e.id, e.highlightChanges ?? true])));
+	function highlightOnFor(containerId: string): boolean {
+		if (!multi) return highlightChangesEnabled;
+		const env = rowEnvById.get(containerId);
+		return env === undefined ? true : (highlightByEnv.get(env) ?? true);
+	}
+
 	// Helper to check if a field is currently highlighted
 	function isFieldHighlighted(containerId: string, field: string): boolean {
-		if (!highlightChangesEnabled) return false;
+		if (!highlightOnFor(containerId)) return false;
 		return changedFields.get(containerId)?.has(field) ?? false;
 	}
 
 	// Detect stat changes for highlighting when store stats update
 	$effect(() => {
-		const currentStats = $containerStore.stats;
-		const prevStats = $containerStore.previousStats;
+		const currentStats = cs.stats;
+		const prevStats = cs.previousStats;
 
-		if (!highlightChangesEnabled || prevStats.size === 0) return;
+		if ((!multi && !highlightChangesEnabled) || prevStats.size === 0) return;
 
 		const newChangedFields = new Map<string, Set<string>>();
 		for (const [id, stat] of currentStats) {
@@ -1267,181 +1455,194 @@
 		}
 	});
 
-	async function startContainer(id: string) {
+	async function startContainer(id: string, env: number | null = null) {
 		operationError = null;
-		const container = containers.find(c => c.id === id);
+		const container = findRow(id, env);
+		// Row state keys by the row (env-qualified in multi), not the bare id.
+		const opKey = container ? rowKeyOf(container) : id;
 		const name = container?.name || id.slice(0, 12);
 		try {
-			const response = await fetch(appendEnvParam(`/api/containers/${id}/start`, envId), { method: 'POST' });
+			const response = await fetch(appendEnvParam(`/api/containers/${id}/start`, envOf(container) ?? env), { method: 'POST' });
 			if (!response.ok) {
 				const data = await response.json();
-				operationError = { id, message: data.error || m.containers_list_error_start() };
+				operationError = { id: opKey, message: data.error || m.containers_list_error_start() };
 				toast.error(m.containers_list_toast_start_failed({ name }));
-				clearErrorAfterDelay(id);
+				clearErrorAfterDelay(opKey);
 				return;
 			}
 			toast.success(m.containers_list_toast_started({ name }));
-			await containerStore.refreshContainers(envId);
+			await refreshEnv(envOf(container) ?? env);
 		} catch (error) {
 			console.error('Failed to start container:', error);
-			operationError = { id, message: m.containers_list_error_start() };
+			operationError = { id: opKey, message: m.containers_list_error_start() };
 			toast.error(m.containers_list_toast_start_failed({ name }));
-			clearErrorAfterDelay(id);
+			clearErrorAfterDelay(opKey);
 		}
 	}
 
-	async function stopContainer(id: string) {
+	async function stopContainer(id: string, env: number | null = null) {
 		operationError = null;
-		stoppingId = id;
-		const container = containers.find(c => c.id === id);
+		const container = findRow(id, env);
+		// Row state keys by the row (env-qualified in multi), not the bare id.
+		const opKey = container ? rowKeyOf(container) : id;
+		stoppingId = opKey;
 		const name = container?.name || id.slice(0, 12);
 		try {
-			const response = await fetch(appendEnvParam(`/api/containers/${id}/stop`, envId), { method: 'POST' });
+			const response = await fetch(appendEnvParam(`/api/containers/${id}/stop`, envOf(container) ?? env), { method: 'POST' });
 			if (!response.ok) {
 				const data = await response.json();
-				operationError = { id, message: data.error || m.containers_list_error_stop() };
+				operationError = { id: opKey, message: data.error || m.containers_list_error_stop() };
 				toast.error(m.containers_list_toast_stop_failed({ name }));
-				clearErrorAfterDelay(id);
+				clearErrorAfterDelay(opKey);
 				return;
 			}
 			toast.success(m.containers_list_toast_stopped({ name }));
-			await containerStore.refreshContainers(envId);
+			await refreshEnv(envOf(container) ?? env);
 		} catch (error) {
 			console.error('Failed to stop container:', error);
-			operationError = { id, message: m.containers_list_error_stop() };
+			operationError = { id: opKey, message: m.containers_list_error_stop() };
 			toast.error(m.containers_list_toast_stop_failed({ name }));
-			clearErrorAfterDelay(id);
+			clearErrorAfterDelay(opKey);
 		} finally {
 			stoppingId = null;
 		}
 	}
 
-	async function pauseContainer(id: string) {
+	async function pauseContainer(id: string, env: number | null = null) {
 		operationError = null;
-		const container = containers.find(c => c.id === id);
+		const container = findRow(id, env);
+		// Row state keys by the row (env-qualified in multi), not the bare id.
+		const opKey = container ? rowKeyOf(container) : id;
 		const name = container?.name || id.slice(0, 12);
 		try {
-			const response = await fetch(appendEnvParam(`/api/containers/${id}/pause`, envId), { method: 'POST' });
+			const response = await fetch(appendEnvParam(`/api/containers/${id}/pause`, envOf(container) ?? env), { method: 'POST' });
 			if (!response.ok) {
 				const data = await response.json();
-				operationError = { id, message: data.error || m.containers_list_error_pause() };
+				operationError = { id: opKey, message: data.error || m.containers_list_error_pause() };
 				toast.error(m.containers_list_toast_pause_failed({ name }));
-				clearErrorAfterDelay(id);
+				clearErrorAfterDelay(opKey);
 				return;
 			}
 			toast.success(m.containers_list_toast_paused({ name }));
-			await containerStore.refreshContainers(envId);
+			await refreshEnv(envOf(container) ?? env);
 		} catch (error) {
 			console.error('Failed to pause container:', error);
-			operationError = { id, message: m.containers_list_error_pause() };
+			operationError = { id: opKey, message: m.containers_list_error_pause() };
 			toast.error(m.containers_list_toast_pause_failed({ name }));
-			clearErrorAfterDelay(id);
+			clearErrorAfterDelay(opKey);
 		}
 	}
 
-	async function unpauseContainer(id: string) {
+	async function unpauseContainer(id: string, env: number | null = null) {
 		operationError = null;
-		const container = containers.find(c => c.id === id);
+		const container = findRow(id, env);
+		// Row state keys by the row (env-qualified in multi), not the bare id.
+		const opKey = container ? rowKeyOf(container) : id;
 		const name = container?.name || id.slice(0, 12);
 		try {
-			const response = await fetch(appendEnvParam(`/api/containers/${id}/unpause`, envId), { method: 'POST' });
+			const response = await fetch(appendEnvParam(`/api/containers/${id}/unpause`, envOf(container) ?? env), { method: 'POST' });
 			if (!response.ok) {
 				const data = await response.json();
-				operationError = { id, message: data.error || m.containers_list_error_unpause() };
+				operationError = { id: opKey, message: data.error || m.containers_list_error_unpause() };
 				toast.error(m.containers_list_toast_unpause_failed({ name }));
-				clearErrorAfterDelay(id);
+				clearErrorAfterDelay(opKey);
 				return;
 			}
 			toast.success(m.containers_list_toast_resumed({ name }));
-			await containerStore.refreshContainers(envId);
+			await refreshEnv(envOf(container) ?? env);
 		} catch (error) {
 			console.error('Failed to unpause container:', error);
-			operationError = { id, message: m.containers_list_error_unpause() };
+			operationError = { id: opKey, message: m.containers_list_error_unpause() };
 			toast.error(m.containers_list_toast_unpause_failed({ name }));
-			clearErrorAfterDelay(id);
+			clearErrorAfterDelay(opKey);
 		}
 	}
 
-	async function restartContainer(id: string) {
+	async function restartContainer(id: string, env: number | null = null) {
 		operationError = null;
-		restartingId = id;
-		const container = containers.find(c => c.id === id);
+		const container = findRow(id, env);
+		// Row state keys by the row (env-qualified in multi), not the bare id.
+		const opKey = container ? rowKeyOf(container) : id;
+		restartingId = opKey;
 		const name = container?.name || id.slice(0, 12);
 		try {
-			const response = await fetch(appendEnvParam(`/api/containers/${id}/restart`, envId), { method: 'POST' });
+			const response = await fetch(appendEnvParam(`/api/containers/${id}/restart`, envOf(container) ?? env), { method: 'POST' });
 			if (!response.ok) {
 				const data = await response.json();
-				operationError = { id, message: data.error || m.containers_list_error_restart() };
+				operationError = { id: opKey, message: data.error || m.containers_list_error_restart() };
 				toast.error(m.containers_list_toast_restart_failed({ name }));
-				clearErrorAfterDelay(id);
+				clearErrorAfterDelay(opKey);
 				return;
 			}
 			toast.success(m.containers_list_toast_restarted({ name }));
-			await containerStore.refreshContainers(envId);
+			await refreshEnv(envOf(container) ?? env);
 		} catch (error) {
 			console.error('Failed to restart container:', error);
-			operationError = { id, message: m.containers_list_error_restart() };
+			operationError = { id: opKey, message: m.containers_list_error_restart() };
 			toast.error(m.containers_list_toast_restart_failed({ name }));
-			clearErrorAfterDelay(id);
+			clearErrorAfterDelay(opKey);
 		} finally {
 			restartingId = null;
 		}
 	}
 
-	async function removeContainer(id: string) {
+	async function removeContainer(id: string, env: number | null = null) {
 		operationError = null;
-		const container = containers.find(c => c.id === id);
+		const container = findRow(id, env);
+		// Row state keys by the row (env-qualified in multi), not the bare id.
+		const opKey = container ? rowKeyOf(container) : id;
 		const name = container?.name || id.slice(0, 12);
 		try {
-			const response = await fetch(appendEnvParam(`/api/containers/${id}?force=true`, envId), { method: 'DELETE' });
+			const response = await fetch(appendEnvParam(`/api/containers/${id}?force=true`, envOf(container) ?? env), { method: 'DELETE' });
 			if (!response.ok) {
 				const data = await response.json();
-				operationError = { id, message: data.error || m.containers_list_error_remove() };
+				operationError = { id: opKey, message: data.error || m.containers_list_error_remove() };
 				toast.error(m.containers_list_toast_remove_failed({ name }));
-				clearErrorAfterDelay(id);
+				clearErrorAfterDelay(opKey);
 				return;
 			}
 			toast.success(m.containers_list_toast_removed({ name }));
-			await containerStore.refreshContainers(envId);
+			await refreshEnv(envOf(container) ?? env);
 		} catch (error) {
 			console.error('Failed to remove container:', error);
-			operationError = { id, message: m.containers_list_error_remove() };
+			operationError = { id: opKey, message: m.containers_list_error_remove() };
 			toast.error(m.containers_list_toast_remove_failed({ name }));
-			clearErrorAfterDelay(id);
+			clearErrorAfterDelay(opKey);
 		}
 	}
 
-	function openTerminal(container: ContainerInfo) {
+	function openTerminal(container: Row) {
 		// Check if there's already an active terminal for this container
 		const existingTerminal = getActiveTerminal(container.id);
 		if (existingTerminal) {
 			// Just show the existing terminal
 			currentTerminalContainerId = container.id;
-			terminalPopoverStates[container.id] = false;
+			terminalPopoverStates[rowKeyOf(container)] = false;
 		} else {
 			// Restore saved user for this container
 			const savedUser = getSavedUser(container.id);
 			terminalUser = savedUser ?? 'root';
 			terminalCustomUsers = getCustomUsers();
 			// Show popover to configure new terminal
-			terminalPopoverStates[container.id] = true;
+			terminalPopoverStates[rowKeyOf(container)] = true;
 		}
 	}
 
-	function startTerminal(container: ContainerInfo) {
+	function startTerminal(container: Row) {
 		const mode: TerminalMode = terminalMode;
 		if (mode === 'exec') saveUserForContainer(container.id, terminalUser);
 		terminalCustomUsers = getCustomUsers();
 		const terminal: ActiveTerminal = {
 			containerId: container.id,
 			containerName: container.name,
+			envId: envOf(container),
 			shell: terminalShell,
 			user: terminalUser,
 			mode
 		};
 		activeTerminals = [...activeTerminals, terminal];
 		currentTerminalContainerId = container.id;
-		terminalPopoverStates[container.id] = false;
+		terminalPopoverStates[rowKeyOf(container)] = false;
 	}
 
 	function closeTerminal(containerId: string) {
@@ -1457,7 +1658,7 @@
 			// Just show the existing logs
 			currentLogsContainerId = container.id;
 		} else {
-			activeLogs = nextLogsSessions(activeLogs, container);
+			activeLogs = nextLogsSessions(activeLogs, container).map((l) => ({ ...l, envId: envOf(container as Row) }));
 			currentLogsContainerId = container.id;
 		}
 	}
@@ -1479,19 +1680,22 @@
 		currentTerminalContainerId = next.terminalId;
 	}
 
-	function editContainer(id: string) {
+	function editContainer(id: string, env: number | null = envForId(id)) {
 		editContainerId = id;
+		editEnvId = env;
 		showEditModal = true;
 	}
 
-	function inspectContainer(container: ContainerInfo) {
+	function inspectContainer(container: Row) {
 		inspectContainerId = container.id;
+		inspectEnvId = envOf(container);
 		inspectContainerName = container.name;
 		showInspectModal = true;
 	}
 
-	function browseFiles(container: ContainerInfo) {
+	function browseFiles(container: Row) {
 		fileBrowserContainerId = container.id;
+		fileBrowserEnvId = envOf(container);
 		fileBrowserContainerName = container.name;
 		fileBrowserContainerImage = container.image;
 		showFileBrowserModal = true;
@@ -1534,8 +1738,9 @@
 		return urlString;
 	}
 
-	function getPortUrl(publicPort: number): string | null {
-		const env = currentEnvDetails;
+	/** Link for a published port on the host of the row's environment. */
+	function getPortUrl(publicPort: number, envIdForRow: number | null): string | null {
+		const env = $environments.find((e) => e.id === envIdForRow);
 		if (!env) return null;
 
 		// Priority 1: Use publicIp if configured
@@ -1621,7 +1826,10 @@
 
 	// Handle tab visibility changes (e.g., user switches back from another tab)
 	function handleVisibilityChange() {
-		if (document.visibilityState === 'visible' && envId) {
+		if (document.visibilityState === 'visible' && multi) {
+			containerScope.refreshContainers();
+			containerScope.refreshStats();
+		} else if (document.visibilityState === 'visible' && envId) {
 			// Tab became visible - refresh data immediately
 			containerStore.refreshContainers(envId);
 			containerStore.refreshStats(envId);
@@ -1643,15 +1851,22 @@
 
 		// Set up interval to refresh stats every 5 seconds (use module-scope var for cleanup)
 		statsInterval = setInterval(() => {
-			if (envId) containerStore.refreshStats(envId);
+			if (multi) containerScope.refreshStats();
+			else if (envId) containerStore.refreshStats(envId);
+			// Environments without live events are polled every 15s instead.
+			if (++pollTick % 3 === 0) {
+				const shown = multi ? $environmentScope : envId !== null ? [envId] : [];
+				for (const id of envsToPoll()) if (shown.includes(id)) changeRefresh.push(id);
+			}
 		}, 5000);
 
-		// Subscribe to container events (SSE connection is global in layout)
-		unsubscribeDockerEvent = onDockerEvent((event) => {
-			if (envId && isContainerListChange(event)) {
-				containerStore.refreshContainers(envId);
-				containerStore.refreshStats(envId);
-			}
+		// Container changes from every environment: refresh only the one that changed, once
+		// per burst. After a reconnect changes may have been missed, so refresh in full.
+		unsubscribeContainerChange = onContainerChange((change) => {
+			if (change === null) {
+				if (multi) containerScope.refreshContainers();
+				else if (envId) containerStore.refreshContainers(envId);
+			} else if (affectsContainerList(change.action)) changeRefresh.push(change.envId);
 		});
 
 		// Note: In Svelte 5, cleanup must be in onDestroy, not returned from onMount
@@ -1665,10 +1880,11 @@
 			statsInterval = null;
 		}
 
-		// Unsubscribe from Docker events
-		if (unsubscribeDockerEvent) {
-			unsubscribeDockerEvent();
-			unsubscribeDockerEvent = null;
+		// Stop following container changes
+		changeRefresh.cancel();
+		if (unsubscribeContainerChange) {
+			unsubscribeContainerChange();
+			unsubscribeContainerChange = null;
 		}
 
 		// Cleanup resize event listeners and pending timeouts
@@ -1683,7 +1899,7 @@
 
 <div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
 	<div class="shrink-0 flex flex-wrap justify-between items-center gap-3 min-h-8">
-		<PageHeader icon={Box} title={m.nav_containers()} count={containers.length} />
+		<PageHeader icon={Box} title={m.nav_containers()} count={filteredContainers.length} total={containers.length} countClass="min-w-20" />
 		<div class="flex flex-wrap items-center gap-2">
 			<SearchInput bind:value={searchQuery} bind:wildcard={searchWildcard} onwildcardchange={(on) => saveLocalFlag(SEARCH_WILDCARD_KEY, on)} placeholder={m.containers_list_search_placeholder()} class="h-8 w-64 text-sm" />
 			<!-- Status filter (multi-select). The synthetic 'update-available'
@@ -1710,11 +1926,14 @@
 				{/if}
 				<CheckUpdatesButton
 					bind:this={checkUpdatesBtn}
-					{envId}
+					envId={multi ? null : envId}
+					envIds={multi ? $environmentScope : undefined}
 					hasPendingUpdates={updatableContainersCount > 0}
 					onComplete={handleUpdateCheckComplete}
+					onAllComplete={multi ? () => loadPendingUpdates() : undefined}
+					onCheckingChange={(checking) => isCheckingUpdates = checking}
 				/>
-				{#if updatableContainersCount > 0}
+				{#if updatableContainersCount > 0 && !isCheckingUpdates}
 				<ConfirmPopover
 					localized
 					open={confirmUpdateAll}
@@ -1743,12 +1962,12 @@
 				<DismissUpdatesButton
 					show={hasUpdateIndicators}
 					digestCount={updatableContainersCount}
-					newerVersionCount={$containerStore.newerVersions.size}
+					newerVersionCount={cs.newerVersions.size}
 					coolingDownCount={coolingDownMap.size}
 					pinnedCount={pinnedDigestSet.size}
 					onDismiss={dismissPendingUpdates}
 				/>
-				{#if $canAccess('containers', 'remove')}
+				{#if $canAccess('containers', 'remove') && !multi}
 				<ConfirmPopover
 					localized
 					open={confirmPrune}
@@ -1793,6 +2012,13 @@
 			</div>
 		</div>
 	</div>
+
+	{#if failedScopeEnvs.length > 0}
+		<div class="shrink-0 flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
+			<AlertTriangle class="w-3.5 h-3.5 shrink-0" />
+			{m.hostinfo_scope_load_failed({ names: failedScopeEnvs.map((f) => f.envName).join(', ') })}
+		</div>
+	{/if}
 
 	<!-- Selection bar - always reserve space to prevent layout shift -->
 	<div class="h-4 shrink-0">
@@ -1953,7 +2179,7 @@
 		{/if}
 	</div>
 
-	{#if !loading && ($environments.length === 0 || !$currentEnvironment)}
+	{#if !loading && ($environments.length === 0 || (!multi && !$currentEnvironment))}
 		<NoEnvironment />
 	{:else if !loading && containers.length === 0}
 		<EmptyState
@@ -1970,10 +2196,13 @@
 <!-- Table section -->
 			<DataGrid
 				data={filteredContainers}
-				keyField="id"
+				keyField={multi ? 'rowKey' : 'id'}
 				gridId="containers"
+				virtualizeAbove={100}
 				loading={loading}
 				selectable
+				showColumns={multi ? ['environment'] : []}
+				hideColumns={multi ? [] : ['environment']}
 				groupBy={containerGroupBy}
 				bind:collapsedGroups={collapsedGroups}
 				ungroupedLabel={m.containers_list_untagged()}
@@ -1993,7 +2222,8 @@
 					if (activeLogs.length > 0 || activeTerminals.length > 0) {
 						selectContainer(container);
 					}
-					highlightedRowId = highlightedRowId === container.id ? null : container.id;
+					const key = multi ? (container.rowKey ?? container.id) : container.id;
+					highlightedRowId = highlightedRowId === key ? null : key;
 				}}
 			>
 				{#snippet groupHeaderLabel(group)}
@@ -2007,7 +2237,7 @@
 					{@const stack = getComposeProject(container.labels)}
 					{#if column.id === 'name'}
 						<div class="flex items-center gap-1.5 min-w-0">
-							<ContainerIcon image={container.image} name={container.name} override={iconOverrides[container.name]} {envId} class="w-4 h-4" />
+							<ContainerIcon image={container.image} name={container.name} override={iconFor(container)} envId={envOf(container)} class="w-4 h-4" />
 							<button
 								type="button"
 								class="text-xs font-medium truncate text-left hover:text-primary hover:underline cursor-pointer"
@@ -2060,16 +2290,17 @@
 								<span onclick={(e) => e.stopPropagation()} role="presentation">
 									<TagEditPopover
 										catalog={tagCatalog}
-										selected={tagsMap[container.name] ?? []}
+										selected={assignedTagsFor(container)}
 										inherited={tagsFor(container).filter((t) => t.inherited).map((t) => t.id)}
 										onCreate={createTag}
-										onApply={(ids) => applyContainerTags(container.name, ids)}
+										onApply={(ids) => applyContainerTags(container.name, ids, envOf(container))}
 										allowCreate={$isAdmin}
 									/>
 								</span>
 							{/if}
 						</div>
 					{:else if column.id === 'image'}
+						{@const rowKey = multi ? (container.rowKey ?? container.id) : container.id}
 						<div class="flex items-center gap-1.5 {$appSettings.highlightUpdates && containersWithUpdatesSet.has(container.id) ? 'update-border' : ''}">
 							{#if containersWithUpdatesSet.has(container.id)}
 								{#if container.systemContainer}
@@ -2081,13 +2312,13 @@
 								{:else}
 									<ConfirmPopover
 										localized
-										open={confirmImageUpdateId === container.id}
+										open={confirmImageUpdateId === rowKey}
 										action={m.confirm_action_update()}
 										itemType={m.containers_item_container()}
 										itemName={container.name}
 										title={m.containers_list_update_click_title()}
-										onConfirm={() => updateSingleContainer(container.id, container.name)}
-										onOpenChange={(open) => confirmImageUpdateId = open ? container.id : null}
+										onConfirm={() => updateSingleContainer(container.id, container.name, envOf(container))}
+										onOpenChange={(open) => confirmImageUpdateId = open ? rowKey : null}
 									>
 										{#snippet children({ open })}
 											<span title={m.containers_list_update_available()} class="cursor-pointer">
@@ -2354,7 +2585,7 @@
 								{#each displayPorts as port}
 									{@const portParsed = parseCustomUrl(container.labels?.[`dockhand.port.${port.publicPort}.url`])}
 									{@const portUrl = portParsed?.url || null}
-									{@const url = portUrl || (currentEnvDetails ? getPortUrl(port.publicPort) : null)}
+									{@const url = portUrl || getPortUrl(port.publicPort, envOf(container))}
 									{#if url}
 										<a
 											href={url}
@@ -2385,11 +2616,11 @@
 							<span class="text-gray-400 dark:text-gray-600 text-xs">-</span>
 						{/if}
 					{:else if column.id === 'autoUpdate'}
-						{#if autoUpdateSettings.get(container.name)?.enabled}
-							{@const settings = autoUpdateSettings.get(container.name)}
+						{#if autoUpdateFor(container)?.enabled}
+							{@const settings = autoUpdateFor(container)}
 							<div class="flex items-center justify-center gap-1">
 								<span class="text-xs text-green-500 cursor-default" title={settings?.tooltip}>{settings?.label}</span>
-								{#if envHasScanning}
+								{#if multi ? scanningEnvIds.includes(container.envId ?? -1) : envHasScanning}
 									{@const criteria = settings?.vulnerabilityCriteria || 'never'}
 									{@const icon = vulnerabilityCriteriaIcons[criteria]}
 									{#if icon}
@@ -2428,7 +2659,7 @@
 								<Tooltip.Trigger>
 									<button
 										type="button"
-										onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`/stacks?search=${encodeURIComponent(stack)}`, envId)); }}
+										onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`/stacks?search=${encodeURIComponent(stack)}`, envOf(container))); }}
 										class="cursor-pointer"
 									>
 										<Badge variant="outline" class="text-xs py-0 px-1.5 hover:bg-primary/10 hover:border-primary/50 transition-colors truncate max-w-full">{stack}</Badge>
@@ -2441,18 +2672,25 @@
 						{:else}
 							<span class="text-gray-400 dark:text-gray-600 text-xs">-</span>
 						{/if}
+					{:else if column.id === 'environment'}
+						{@const envRow = $environments.find((e) => e.id === envOf(container))}
+						<span class="flex items-center gap-1.5 text-xs truncate">
+							{#if envRow}<EnvironmentIcon icon={envRow.icon || 'globe'} envId={envRow.id} class="w-3.5 h-3.5 shrink-0 text-muted-foreground" />{/if}
+							<span class="truncate">{container.envName ?? ''}</span>
+						</span>
 					{:else if column.id === 'actions'}
+						{@const rowKey = multi ? (container.rowKey ?? container.id) : container.id}
 						<div class="relative flex gap-0.5 justify-end">
 							{#if containersWithUpdatesSet.has(container.id) && !container.systemContainer}
 								<ConfirmPopover
 									localized
-									open={confirmUpdateId === container.id}
+									open={confirmUpdateId === rowKey}
 									action={m.confirm_action_update()}
 									itemType={m.containers_item_container()}
 									itemName={container.name}
 									title={m.containers_list_update_click_title()}
-									onConfirm={() => updateSingleContainer(container.id, container.name)}
-									onOpenChange={(open) => confirmUpdateId = open ? container.id : null}
+									onConfirm={() => updateSingleContainer(container.id, container.name, envOf(container))}
+									onOpenChange={(open) => confirmUpdateId = open ? rowKey : null}
 								>
 									{#snippet children({ open })}
 										<CircleArrowUp class="grid-action-icon text-amber-500 {$appSettings.highlightUpdates ? 'glow-amber' : ''}" />
@@ -2491,8 +2729,8 @@
 									<Terminal class="w-4 h-4 text-green-400" style="filter: drop-shadow(0 0 4px rgba(74,222,128,0.9)) drop-shadow(0 0 8px rgba(74,222,128,0.6));" strokeWidth={2.5} />
 								</button>
 							{:else}
-								<Popover.Root open={terminalPopoverStates[container.id] ?? false} onOpenChange={(open) => {
-									terminalPopoverStates[container.id] = open;
+								<Popover.Root open={terminalPopoverStates[rowKey] ?? false} onOpenChange={(open) => {
+									terminalPopoverStates[rowKey] = open;
 									if (open) {
 										// Default each freshly-opened session to exec so a prior container's
 										// Attach choice (terminalMode is shared) doesn't carry over, and the
@@ -2659,7 +2897,7 @@
 							{#if $canAccess('containers', 'create')}
 							<button
 								type="button"
-								onclick={() => editContainer(container.id)}
+								onclick={() => editContainer(container.id, envOf(container))}
 								title={m.containers_list_edit()}
 								class="p-0.5 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 							>
@@ -2671,7 +2909,7 @@
 								{#if $canAccess('containers', 'start')}
 								<button
 									type="button"
-									onclick={() => unpauseContainer(container.id)}
+									onclick={() => unpauseContainer(container.id, envOf(container))}
 									title={m.containers_list_unpause()}
 									class="p-0.5 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 								>
@@ -2682,7 +2920,7 @@
 								{#if $canAccess('containers', 'start')}
 								<button
 									type="button"
-									onclick={() => startContainer(container.id)}
+									onclick={() => startContainer(container.id, envOf(container))}
 									title={m.containers_list_start()}
 									class="p-0.5 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 								>
@@ -2693,17 +2931,17 @@
 							{#if $canAccess('containers', 'restart')}
 							<ConfirmPopover
 								localized
-								open={confirmRestartId === container.id}
+								open={confirmRestartId === rowKey}
 								action={m.confirm_action_restart()}
 								itemType={m.containers_item_container()}
 								itemName={container.name}
 								title={m.containers_list_restart()}
 								variant="secondary"
-								onConfirm={() => restartContainer(container.id)}
-								onOpenChange={(open) => confirmRestartId = open ? container.id : null}
+								onConfirm={() => restartContainer(container.id, envOf(container))}
+								onOpenChange={(open) => confirmRestartId = open ? rowKey : null}
 							>
 								{#snippet children({ open })}
-									<RotateCw class="grid-action-icon grid-action-restart {open ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'} {restartingId === container.id ? 'animate-spin text-foreground' : ''}" />
+									<RotateCw class="grid-action-icon grid-action-restart {open ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'} {restartingId === rowKeyOf(container) ? 'animate-spin text-foreground' : ''}" />
 								{/snippet}
 							</ConfirmPopover>
 							{/if}
@@ -2711,7 +2949,7 @@
 								{#if container.state === 'running'}
 								<button
 									type="button"
-									onclick={() => pauseContainer(container.id)}
+									onclick={() => pauseContainer(container.id, envOf(container))}
 									title={m.containers_list_pause()}
 									class="p-0.5 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 								>
@@ -2721,16 +2959,16 @@
 								{#if $canAccess('containers', 'stop')}
 								<ConfirmPopover
 									localized
-									open={confirmStopId === container.id}
+									open={confirmStopId === rowKey}
 									action={m.confirm_action_stop()}
 									itemType={m.containers_item_container()}
 									itemName={container.name}
 									title={m.containers_list_stop()}
-									onConfirm={() => stopContainer(container.id)}
-									onOpenChange={(open) => confirmStopId = open ? container.id : null}
+									onConfirm={() => stopContainer(container.id, envOf(container))}
+									onOpenChange={(open) => confirmStopId = open ? rowKey : null}
 								>
 									{#snippet children({ open })}
-										<Square class="grid-action-icon grid-action-stop {open ? 'text-destructive' : 'text-muted-foreground hover:text-destructive'} {stoppingId === container.id ? 'animate-pulse text-destructive' : ''}" />
+										<Square class="grid-action-icon grid-action-stop {open ? 'text-destructive' : 'text-muted-foreground hover:text-destructive'} {stoppingId === rowKeyOf(container) ? 'animate-pulse text-destructive' : ''}" />
 									{/snippet}
 								</ConfirmPopover>
 								{/if}
@@ -2739,20 +2977,20 @@
 							{#if !container.systemContainer && $canAccess('containers', 'remove')}
 							<ConfirmPopover
 								localized
-								open={confirmDeleteId === container.id}
+								open={confirmDeleteId === rowKey}
 								action={m.confirm_action_delete()}
 								itemType={m.containers_item_container()}
 								itemName={container.name}
 								title={m.containers_list_remove()}
-								onConfirm={() => removeContainer(container.id)}
-								onOpenChange={(open) => confirmDeleteId = open ? container.id : null}
+								onConfirm={() => removeContainer(container.id, envOf(container))}
+								onOpenChange={(open) => confirmDeleteId = open ? rowKey : null}
 							>
 								{#snippet children({ open })}
 									<Trash2 class="grid-action-icon grid-action-delete {open ? 'text-destructive' : 'text-muted-foreground hover:text-destructive'}" />
 								{/snippet}
 							</ConfirmPopover>
 							{/if}
-							{#if operationError?.id === container.id}
+							{#if operationError?.id === rowKeyOf(container)}
 								<div class="absolute bottom-full right-0 mb-1 z-50 bg-destructive text-destructive-foreground rounded-md shadow-lg p-2 text-xs whitespace-nowrap flex items-center gap-2 max-w-xs">
 									<AlertTriangle class="w-3 h-3 flex-shrink-0" />
 									<span class="truncate">{operationError.message}</span>
@@ -2788,7 +3026,7 @@
 									containerId={activeLog.containerId}
 									containerName={activeLog.containerName}
 									visible={true}
-									envId={envId}
+									envId={activeLog.envId ?? envForId(activeLog.containerId)}
 									fillHeight={true}
 									onClose={() => closeLogs(activeLog.containerId)}
 								/>
@@ -2811,7 +3049,7 @@
 								user={t.user}
 								mode={t.mode}
 								visible={t.containerId === currentTerminalContainerId}
-								envId={envId}
+								envId={t.envId ?? envForId(t.containerId)}
 								fillHeight={true}
 								onClose={() => closeTerminal(t.containerId)}
 							/>
@@ -2831,7 +3069,7 @@
 						containerId={activeLog.containerId}
 						containerName={activeLog.containerName}
 						visible={true}
-						envId={envId}
+						envId={activeLog.envId ?? envForId(activeLog.containerId)}
 						onClose={() => closeLogs(activeLog.containerId)}
 					/>
 				{/if}
@@ -2849,7 +3087,7 @@
 					user={t.user}
 					mode={t.mode}
 					visible={t.containerId === currentTerminalContainerId}
-					envId={envId}
+					envId={t.envId ?? envForId(t.containerId)}
 					onClose={() => closeTerminal(t.containerId)}
 				/>
 			{/each}
@@ -2859,6 +3097,7 @@
 
 <CreateContainerModal
 	bind:open={showCreateModal}
+	envChoices={$environmentsInScope}
 	onClose={() => (showCreateModal = false)}
 	onSuccess={fetchContainers}
 />
@@ -2866,9 +3105,11 @@
 <EditContainerModal
 	bind:open={showEditModal}
 	containerId={editContainerId}
-	onClose={() => { showEditModal = false; loadTags(envId); }}
+	envId={multi ? editEnvId : null}
+	ownContainer={!!findRow(editContainerId, editEnvId)?.ownContainer}
+	onClose={() => { showEditModal = false; if (multi) loadScopedTagsAndIcons($environmentScope); else loadTags(envId); }}
 	onSuccess={fetchContainers}
-	onIconChanged={() => loadIconOverrides(envId)}
+	onIconChanged={() => { if (multi) loadScopedTagsAndIcons($environmentScope); else loadIconOverrides(envId); }}
 	onRepullImage={$canAccess('containers', 'create')
 		? (id, name) => updateSingleContainer(id, name)
 		: undefined}
@@ -2877,6 +3118,7 @@
 <ContainerInspectModal
 	bind:open={showInspectModal}
 	containerId={inspectContainerId}
+	envId={multi ? inspectEnvId : null}
 	containerName={inspectContainerName}
 	onRename={(newName) => {
 		// Update the container name in the local state
@@ -2884,13 +3126,13 @@
 		// Refresh the container list
 		fetchContainers();
 	}}
-	onStart={$canAccess('containers', 'start') ? (id) => startContainer(id) : undefined}
-	onStop={$canAccess('containers', 'stop') ? (id) => stopContainer(id) : undefined}
-	onRestart={$canAccess('containers', 'restart') ? (id) => restartContainer(id) : undefined}
-	onRemove={$canAccess('containers', 'remove') ? (id) => removeContainer(id) : undefined}
-	onEdit={$canAccess('containers', 'edit') ? (id) => editContainer(id) : undefined}
+	onStart={$canAccess('containers', 'start') ? (id) => startContainer(id, inspectEnvId) : undefined}
+	onStop={$canAccess('containers', 'stop') ? (id) => stopContainer(id, inspectEnvId) : undefined}
+	onRestart={$canAccess('containers', 'restart') ? (id) => restartContainer(id, inspectEnvId) : undefined}
+	onRemove={$canAccess('containers', 'remove') ? (id) => removeContainer(id, inspectEnvId) : undefined}
+	onEdit={$canAccess('containers', 'edit') ? (id) => editContainer(id, inspectEnvId) : undefined}
 	onUpdate={$canAccess('containers', 'create')
-		? (id, name) => updateSingleContainer(id, name)
+		? (id, name) => updateSingleContainer(id, name, inspectEnvId)
 		: undefined}
 />
 
@@ -2899,7 +3141,7 @@
 	containerId={fileBrowserContainerId}
 	containerName={fileBrowserContainerName}
 	containerImage={fileBrowserContainerImage}
-	envId={envId ?? undefined}
+	envId={(multi ? fileBrowserEnvId : envId) ?? undefined}
 	onclose={() => showFileBrowserModal = false}
 />
 
@@ -2907,8 +3149,10 @@
 	bind:open={showBatchUpdateModal}
 	containerIds={singleUpdateContainerId ? [singleUpdateContainerId] : batchUpdateContainerIds}
 	containerNames={singleUpdateContainerId && singleUpdateContainerName ? new Map([[singleUpdateContainerId, singleUpdateContainerName]]) : batchUpdateContainerNames}
-	{envId}
+	envId={multi && singleUpdateContainerId ? singleUpdateEnvId : envId}
+	envGroups={multi && !singleUpdateContainerId ? (selectedUpdateGroups ?? batchUpdateEnvGroups) : undefined}
 	vulnerabilityCriteria={envHasScanning ? envVulnerabilityCriteria : 'never'}
+	criteriaPerEnv={multi}
 	onClose={handleBatchUpdateClose}
 	onComplete={handleBatchUpdateComplete}
 />
@@ -2916,7 +3160,7 @@
 <VersionUpdateModal
 	bind:container={versionModalContainer}
 	newerVersion={versionModalNewer}
-	{envId}
+	envId={envOf(versionModalContainer as Row | null)}
 	composeStack={versionModalComposeStack}
 	canRedeploy={!versionModalContainer?.systemContainer}
 />
@@ -2924,9 +3168,9 @@
 <CooldownNotesModal
 	bind:container={cooldownModalContainer}
 	cooldownHours={cooldownModalHours}
-	{envId}
+	envId={envOf(cooldownModalContainer as Row | null)}
 	onUpdateNow={$canAccess('containers', 'create')
-		? (id, name) => updateSingleContainer(id, name)
+		? (id, name) => updateSingleContainer(id, name, envOf(cooldownModalContainer as Row | null))
 		: undefined}
 />
 

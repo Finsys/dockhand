@@ -1,6 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import {
 	isWindowsStats,
+	isPodmanStats,
 	calculateCpuPercent,
 	calculateMemoryUsage,
 	calculateNetworkIO,
@@ -30,6 +31,36 @@ const windowsStats = {
 	memory_stats: { privateworkingset: 128 * 1024 * 1024, limit: 2 * 1024 * 1024 * 1024 },
 	networks: { 'Ethernet': { rx_bytes: 500, tx_bytes: 700 } },
 };
+
+// A representative Podman payload (Podman 5.4.2, cpus: 0.25 busy container over a ~1s
+// gap). Carries cpu_stats.cpu (Docker never does); its system_cpu_usage is cgroup-scoped,
+// so the Docker ratio reads ~1440% while the true load is ~25% of one core.
+const podmanStats = {
+	read: '2026-12-04T05:06:54.383+00:00',
+	preread: '2026-12-04T05:06:53.363+00:00', // 1020 ms elapsed
+	cpu_stats: {
+		cpu: {},
+		cpu_usage: { total_usage: 800_000_000 },
+		system_cpu_usage: 300_000_000,
+		online_cpus: 16,
+	},
+	precpu_stats: { cpu_usage: { total_usage: 550_124_000 }, system_cpu_usage: 22_751_000 },
+	memory_stats: { usage: 100 * 1024 * 1024, limit: 1024 * 1024 * 1024 },
+};
+
+describe('isPodmanStats', () => {
+	test('true when cpu_stats.cpu is present', () => {
+		expect(isPodmanStats(podmanStats)).toBe(true);
+	});
+	test('false for Docker Unix and Windows payloads', () => {
+		expect(isPodmanStats(unixStats)).toBe(false);
+		expect(isPodmanStats(windowsStats)).toBe(false);
+	});
+	test('false for null/undefined', () => {
+		expect(isPodmanStats(null)).toBe(false);
+		expect(isPodmanStats(undefined)).toBe(false);
+	});
+});
 
 describe('isWindowsStats', () => {
 	test('true when privateworkingset is present', () => {
@@ -68,6 +99,20 @@ describe('calculateCpuPercent', () => {
 		// If it wrongly used the Unix path, systemDelta would be 0-0 -> 0. So a positive
 		// result proves the Windows branch ran.
 		expect(calculateCpuPercent(windowsStats)).toBeGreaterThan(0);
+	});
+	test('Podman: wall-clock cpuDelta-ns / elapsed-ns * 100, NOT the over-reporting ratio', () => {
+		// cpuDelta = 800e6 - 550.124e6 = 249.876e6 ns over 1020 ms -> ~24.5% of one core.
+		const v = calculateCpuPercent(podmanStats);
+		expect(v).toBeCloseTo(249_876_000 / (1020 * 1e6) * 100, 5);
+		expect(v).toBeGreaterThan(5);
+		expect(v).toBeLessThanOrEqual(40);
+		// The Docker ratio on this payload would be (cpuDelta/systemDelta)*online*100, a
+		// four-figure percentage; prove the Podman branch did not take that path.
+		expect(v).toBeLessThan(100);
+	});
+	test('Podman: 0 when elapsed is zero (read == preread, cold first sample)', () => {
+		const same = { ...podmanStats, preread: podmanStats.read };
+		expect(calculateCpuPercent(same)).toBe(0);
 	});
 	test('null -> 0', () => {
 		expect(calculateCpuPercent(null)).toBe(0);

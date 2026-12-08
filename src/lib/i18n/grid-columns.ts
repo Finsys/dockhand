@@ -29,13 +29,15 @@ const LABELS: Record<GridId, Record<string, Text>> = {
 		ip: () => m.gridcol_ip(),
 		ports: () => m.gridcol_ports(),
 		autoUpdate: () => m.gridcol_auto_update(),
-		stack: () => m.gridcol_stack()
+		stack: () => m.gridcol_stack(),
+		environment: () => m.gridcol_environment()
 	},
 	images: {
 		image: () => m.gridcol_image(),
 		tags: () => m.gridcol_tags(),
 		size: () => m.gridcol_size(),
-		updated: () => m.gridcol_updated()
+		updated: () => m.gridcol_updated(),
+		environment: () => m.gridcol_environment()
 	},
 	imageTags: {
 		tag: () => m.gridcol_tag(),
@@ -50,7 +52,8 @@ const LABELS: Record<GridId, Record<string, Text>> = {
 		scope: () => m.gridcol_scope(),
 		subnet: () => m.gridcol_subnet(),
 		gateway: () => m.gridcol_gateway(),
-		containers: () => m.gridcol_containers()
+		containers: () => m.gridcol_containers(),
+		environment: () => m.gridcol_environment()
 	},
 	stacks: {
 		name: () => m.gridcol_name(),
@@ -64,7 +67,8 @@ const LABELS: Record<GridId, Record<string, Text>> = {
 		networkIO: () => m.gridcol_net_io(),
 		diskIO: () => m.gridcol_disk_io(),
 		networks: () => m.gridcol_networks(),
-		volumes: () => m.gridcol_volumes()
+		volumes: () => m.gridcol_volumes(),
+		environment: () => m.gridcol_environment()
 	},
 	volumes: {
 		name: () => m.gridcol_name(),
@@ -73,7 +77,8 @@ const LABELS: Record<GridId, Record<string, Text>> = {
 		scope: () => m.gridcol_scope(),
 		stack: () => m.gridcol_stack(),
 		usedBy: () => m.gridcol_used_by(),
-		created: () => m.gridcol_created()
+		created: () => m.gridcol_created(),
+		environment: () => m.gridcol_environment()
 	},
 	activity: {
 		timestamp: () => m.gridcol_timestamp(),
@@ -141,6 +146,7 @@ const LABELS: Record<GridId, Record<string, Text>> = {
 		status: () => m.gridcol_status()
 	},
 	vulnerabilities: {
+		environment: () => m.gridcol_environment(),
 		cve: () => m.gridcol_cve(),
 		package: () => m.gridcol_package(),
 		severity: () => m.gridcol_severity(),

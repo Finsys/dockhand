@@ -2,7 +2,14 @@
 	<title>{m.nav_volumes()} - Dockhand</title>
 </svelte:head>
 
+<script module lang="ts">
+	import { createViewCache } from '$lib/utils/view-cache';
+	// Last rows shown, kept across visits so the list renders at once (see view-cache.ts).
+	const viewCache = createViewCache<{ rows: unknown[]; failed: { envId: number; envName: string; error: string }[] }>();
+</script>
+
 <script lang="ts">
+	import type { BatchItem } from '$lib/utils/batch-groups-core';
 	import { onMount, onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
@@ -12,6 +19,7 @@
 	import { Trash2, Plus, Eye, Check, XCircle, RefreshCw, Icon, AlertTriangle, X, HardDrive, Stamp, FolderOpen, Download, Database, Server, CircleDot, Circle } from 'lucide-svelte';
 	import { broom } from '@lucide/lab';
 	import ConfirmPopover from '$lib/components/ConfirmPopover.svelte';
+	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
 	import BatchOperationModal from '$lib/components/BatchOperationModal.svelte';
 	import CreateVolumeModal from './CreateVolumeModal.svelte';
 	import VolumeInspectModal from './VolumeInspectModal.svelte';
@@ -22,25 +30,81 @@
 	import ContainerIcon from '$lib/components/ContainerIcon.svelte';
 	import type { VolumeInfo } from '$lib/types';
 	import { currentEnvironment, environments, appendEnvParam, clearStaleEnvironment } from '$lib/stores/environment';
+	import { environmentScope } from '$lib/stores/environment-scope';
+	// The environments store's first-fetch flag, so the no-environment empty state
+	// never flashes before the environment list has loaded.
+	const environmentsLoaded = environments.loaded;
+	import { fetchScopedResource } from '$lib/stores/scoped-fetch';
+	import { singleFlight, progressiveRows, replaceEnvRows, createEnvFetchGuard } from '$lib/utils/scoped-fetch-core';
+	import { viewScopeKey } from '$lib/utils/view-cache';
+	import type { ScopedResourceRow } from '$lib/utils/scoped-fetch-core';
+	import { rowKeyOf, envOfRow, rowEnvLabel } from '$lib/utils/scoped-row-core';
 	import MultiSelectFilter from '$lib/components/MultiSelectFilter.svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
-	import { onDockerEvent, isVolumeListChange } from '$lib/stores/events';
+	import { onDockerEvent, onScopedDockerEvents, isVolumeListChange } from '$lib/stores/events';
 	import { canAccess } from '$lib/stores/auth';
 	import { formatDateTime } from '$lib/stores/settings';
 	import { EmptyState, NoEnvironment } from '$lib/components/ui/empty-state';
 	import { DataGrid } from '$lib/components/data-grid';
 	import { m } from '$lib/paraglide/messages.js';
 
-	type SortField = 'name' | 'driver' | 'type' | 'stack' | 'created';
+	type SortField = 'name' | 'driver' | 'type' | 'stack' | 'created' | 'environment';
 	type SortDirection = 'asc' | 'desc';
 
-	let volumes = $state<VolumeInfo[]>([]);
-	let loading = $state(true);
+	// Several environments ticked in the selector show together. Every row then carries
+	// its own envId, and per-row actions go to that environment (envOf).
+	const multi = $derived($environmentScope.length >= 2);
+	type Row = VolumeInfo & { envId?: number; envName?: string; rowKey?: string };
+
+	const cachedView = viewCache.get(viewScopeKey($environmentScope, $currentEnvironment?.id));
+	let volumes = $state<Row[]>((cachedView?.rows as Row[]) ?? []);
+	let loading = $state(!cachedView);
 	let envId = $state<number | null>(null);
+	// Environments whose list fetch failed in the multi view, with the reason.
+	let scopeFailed = $state<{ envId: number; envName: string; error: string }[]>(cachedView?.failed ?? []);
+
+	/** The environment a row belongs to: its own in the multi view (never a fallback), the page's otherwise. */
+	function envOf(v: { envId?: number } | null | undefined): number | null {
+		return envOfRow(v, multi ? null : envId);
+	}
+	/** The grid/selection key for a volume: env-qualified in the multi view. */
+	function keyOf(v: Row): string {
+		return multi ? (v.rowKey ?? rowKeyOf(true, v.envId, v.name)) : v.name;
+	}
+	/** The row's environment NAME, resolved live so it is never a bare id mid-load. */
+	const envLabel = (row: Row) => rowEnvLabel(row, $environments);
 
 	// Polling interval - module scope for cleanup in onDestroy
 	let refreshInterval: ReturnType<typeof setInterval> | null = null;
-	let unsubscribeDockerEvent: (() => void) | null = null;
+	// List changes come live: the current environment's stream in the single view, one
+	// stream for all ticked environments in the multi view (a burst refetches the hosts it
+	// came from, once).
+	let eventRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+	const eventEnvs = new Set<number>();
+	// Keyed by a string so a re-emitted but unchanged scope does not reopen the streams.
+	const eventScopeKey = $derived(multi ? [...$environmentScope].sort((a, b) => a - b).join(',') : '');
+	$effect(() => {
+		const scope = eventScopeKey ? eventScopeKey.split(',').map(Number) : null;
+		const stop = scope
+			? onScopedDockerEvents(scope, (env, event) => {
+					if (!isVolumeListChange(event)) return;
+					eventEnvs.add(env);
+					if (eventRefreshTimer) clearTimeout(eventRefreshTimer);
+					eventRefreshTimer = setTimeout(() => {
+						eventRefreshTimer = null;
+						const ids = [...eventEnvs];
+						eventEnvs.clear();
+						refetchScopedEnvs(ids);
+					}, 300);
+				})
+			: onDockerEvent((event) => {
+					if (envId && isVolumeListChange(event)) fetchVolumes();
+				});
+		return () => {
+			stop();
+			if (eventRefreshTimer) clearTimeout(eventRefreshTimer);
+		};
+	});
 
 	// Search and sort state - with debounce
 	let searchInput = $state('');
@@ -77,14 +141,25 @@
 	// Confirmation popover state
 	let confirmDeleteName = $state<string | null>(null);
 
-	// Delete error state
-	let deleteError = $state<{ name: string; message: string } | null>(null);
+	// Delete error state; `key` matches the row (env-qualified in the multi view),
+	// `name` is shown to the user.
+	let deleteError = $state<{ key: string; name: string; message: string } | null>(null);
 
 	// Timeout tracking for cleanup
 	let pendingTimeouts: ReturnType<typeof setTimeout>[] = [];
 
 	// Multi-select state
 	let selectedVolumes = $state<Set<string>>(new Set());
+	// A selection belongs to the environments it was made in: the same names and ids
+	// exist on other hosts, so a switch must not carry it over.
+	const selectionEnvKey = $derived(multi ? $environmentScope.join(',') : String($currentEnvironment?.id ?? ''));
+	let selectionEnvKeySeen = '';
+	$effect(() => {
+		if (selectionEnvKey !== selectionEnvKeySeen) {
+			selectionEnvKeySeen = selectionEnvKey;
+			selectedVolumes = new Set();
+		}
+	});
 	let confirmBulkRemove = $state(false);
 
 	// Row highlighting state
@@ -94,17 +169,17 @@
 	let showBatchOpModal = $state(false);
 	let batchOpTitle = $state('');
 	let batchOpOperation = $state('');
-	let batchOpItems = $state<Array<{ id: string; name: string }>>([]);
+	let batchOpItems = $state<BatchItem[]>([]);
 
-	// Check if all filtered volumes are selected
+	// Selection keys by keyOf, so a volume name on two environments stays two selections.
 	const allFilteredSelected = $derived(
-		filteredVolumes.length > 0 && filteredVolumes.every(v => selectedVolumes.has(v.name))
+		filteredVolumes.length > 0 && filteredVolumes.every(v => selectedVolumes.has(keyOf(v as Row)))
 	);
 	const someFilteredSelected = $derived(
-		filteredVolumes.some(v => selectedVolumes.has(v.name)) && !allFilteredSelected
+		filteredVolumes.some(v => selectedVolumes.has(keyOf(v as Row))) && !allFilteredSelected
 	);
 	const selectedInFilter = $derived(
-		filteredVolumes.filter(v => selectedVolumes.has(v.name))
+		filteredVolumes.filter(v => selectedVolumes.has(keyOf(v as Row)))
 	);
 
 	function selectNone() {
@@ -114,7 +189,7 @@
 	function bulkRemove() {
 		batchOpTitle = m.volumes_list_batch_removing({ count: selectedInFilter.length });
 		batchOpOperation = 'remove';
-		batchOpItems = selectedInFilter.map(v => ({ id: v.name, name: v.name }));
+		batchOpItems = selectedInFilter.map((v: Row) => (multi ? { id: v.name, name: v.name, envId: v.envId, envName: v.envName } : { id: v.name, name: v.name }));
 		showBatchOpModal = true;
 	}
 
@@ -138,6 +213,10 @@
 	let inspectContainerId = $state('');
 	let inspectContainerName = $state('');
 
+	// The environment the open modal / running export acts in (the row's env in the
+	// multi view, the current environment otherwise).
+	let actionEnvId = $state<number | null>(null);
+
 	// Prune state
 	let confirmPrune = $state(false);
 	let pruneStatus = $state<'idle' | 'pruning' | 'success' | 'error'>('idle');
@@ -160,18 +239,41 @@
 	$effect(() => {
 		const env = $currentEnvironment;
 		const newEnvId = env?.id ?? null;
+		// The multi view refetches on scope changes; the current env changing there fetches nothing.
+		if (multi && initialFetchDone) {
+			envId = newEnvId;
+			return;
+		}
 
 		// Only fetch if environment actually changed or this is initial load
 		if (env && (newEnvId !== envId || !initialFetchDone)) {
 			envId = newEnvId;
 			initialFetchDone = true;
+			// Mark the scope the mount fetch covers so the scope effect does not refetch it.
+			lastScopeKey = $environmentScope.join(',');
 			fetchVolumes();
 		} else if (!env) {
 			// No environment - clear data and stop loading
+			volumesGuard.abort();
 			envId = null;
 			volumes = [];
 			loading = false;
 		}
+	});
+
+	// The multi view follows the ticked environments: refetch when the scope changes,
+	// and when it collapses back to a single environment fall back to the single fetch.
+	// Seeded with the current scope so the first run does not duplicate the fetch the
+	// environment effect already issues on mount.
+	let lastScopeKey = $state<string | null>(null);
+	$effect(() => {
+		const key = $environmentScope.join(',');
+		if (!initialFetchDone || key === lastScopeKey) return;
+		lastScopeKey = key;
+		scopeFailed = [];
+		// A run for the previous scope must not hold the new one back on a slow host.
+		fetchScopedVolumesOnce.abort();
+		fetchVolumes();
 	});
 
 	// Filtered and sorted volumes - use $derived.by for complex logic
@@ -234,6 +336,9 @@
 				case 'created':
 					cmp = new Date(a.created).getTime() - new Date(b.created).getTime();
 					break;
+				case 'environment':
+					cmp = ((a as Row).envName ?? '').localeCompare((b as Row).envName ?? '');
+					break;
 			}
 			// Secondary sort by name for stability when primary values are equal
 			if (cmp === 0 && sortField !== 'name') {
@@ -246,10 +351,19 @@
 	});
 
 
+	const volumesGuard = createEnvFetchGuard();
+
 	async function fetchVolumes() {
+		if (multi) return fetchScopedVolumesOnce();
+		const cacheKey = viewScopeKey([], envId);
+		// A slow load for env A must not repaint the list after a switch to env B: the guard
+		// aborts the previous load and marks a superseded one stale.
+		const token = volumesGuard.begin(envId);
+		// The same env already loading: it finishes, then loads once more (see the guard).
+		if (!token) return;
 		loading = true;
 		try {
-			const response = await fetch(appendEnvParam('/api/volumes', envId));
+			const response = await fetch(appendEnvParam('/api/volumes', envId), { signal: token.signal });
 			if (!response.ok) {
 				// Handle stale environment ID (e.g., after database reset)
 				if (response.status === 404 && envId) {
@@ -259,26 +373,85 @@
 				}
 				throw new Error(`HTTP ${response.status}: ${response.statusText}`);
 			}
-			volumes = await response.json();
+			const data = await response.json();
+			// The scope can flip to multi, or the env can change, while this single-env fetch
+			// is in flight; do not clobber the newer view with this environment's data.
+			if (multi || volumesGuard.isStale(token)) return;
+			volumes = data;
+			scopeFailed = [];
+			viewCache.set(cacheKey, { rows: data, failed: [] });
 		} catch (error) {
+			if (error instanceof DOMException && error.name === 'AbortError') return;
 			console.error('Failed to fetch volumes:', error);
+			toast.error(m.volumes_list_toast_load_failed());
+		} finally {
+			if (!volumesGuard.isStale(token)) loading = false;
+			if (volumesGuard.end(token)) void fetchVolumes();
+		}
+	}
+
+	// Fetch volumes for every environment in scope and show them together.
+	// Docker events and scope changes can fire faster than a whole scope loads: one load
+	// at a time, the rest coalesce into one more, so an older load never lands last.
+	const fetchScopedVolumesOnce = singleFlight(fetchScopedVolumes);
+	async function volumesOf(id: number, signal?: AbortSignal): Promise<VolumeInfo[]> {
+		const res = await fetch(appendEnvParam('/api/volumes', id), { signal });
+		if (!res.ok) throw new Error(`HTTP ${res.status}`);
+		return (await res.json()) as VolumeInfo[];
+	}
+
+	// A list event from one host refetches that host only and swaps its rows in.
+	async function refetchScopedEnvs(ids: number[]) {
+		const wanted = ids.filter((id) => $environmentScope.includes(id));
+		if (!multi || wanted.length === 0) return;
+		const merged = await fetchScopedResource<VolumeInfo>(wanted, (id) => volumesOf(id), (v) => v.name);
+		if (!multi) return;
+		const next = replaceEnvRows({ rows: volumes as Row[], failed: scopeFailed }, { envIds: wanted, rows: merged.rows, failed: merged.failed }, $environmentScope);
+		volumes = next.rows as ScopedResourceRow<VolumeInfo>[];
+		scopeFailed = next.failed;
+	}
+
+	async function fetchScopedVolumes(signal?: AbortSignal) {
+		const cacheKey = viewScopeKey($environmentScope, envId);
+		loading = true;
+		try {
+			const merged = await fetchScopedResource<VolumeInfo>(
+				$environmentScope,
+				(id) => volumesOf(id, signal),
+				(v) => v.name,
+				signal,
+				(partial, pending) => {
+					if (!multi || signal?.aborted) return;
+					volumes = progressiveRows(partial.rows, volumes as Row[], pending) as ScopedResourceRow<VolumeInfo>[];
+					scopeFailed = partial.failed;
+					loading = false;
+				}
+			);
+			// Scope may have collapsed to single, or changed, while this ran; don't clobber it.
+			if (!multi || signal?.aborted) return;
+			volumes = merged.rows as ScopedResourceRow<VolumeInfo>[];
+			scopeFailed = merged.failed;
+			viewCache.set(cacheKey, { rows: merged.rows, failed: merged.failed });
+		} catch (error) {
+			console.error('Failed to fetch volumes across environments:', error);
 			toast.error(m.volumes_list_toast_load_failed());
 		} finally {
 			loading = false;
 		}
 	}
 
-	async function removeVolume(name: string) {
+	async function removeVolume(name: string, env: number | null = multi ? null : envId) {
+		const key = rowKeyOf(multi, env, name);
 		deleteError = null;
 		try {
-			const response = await fetch(appendEnvParam(`/api/volumes/${encodeURIComponent(name)}?force=true`, envId), { method: 'DELETE' });
+			const response = await fetch(appendEnvParam(`/api/volumes/${encodeURIComponent(name)}?force=true`, env), { method: 'DELETE' });
 			if (!response.ok) {
 				const data = await response.json();
-				deleteError = { name, message: data.details || data.error || m.volumes_list_error_remove() };
+				deleteError = { key, name, message: data.details || data.error || m.volumes_list_error_remove() };
 				toast.error(m.containers_list_toast_remove_failed({ name }));
 				// Auto-hide error after 5 seconds
 				pendingTimeouts.push(setTimeout(() => {
-					if (deleteError?.name === name) deleteError = null;
+					if (deleteError?.key === key) deleteError = null;
 				}, 5000));
 				return;
 			}
@@ -286,10 +459,10 @@
 			await fetchVolumes();
 		} catch (error) {
 			console.error('Failed to remove volume:', error);
-			deleteError = { name, message: m.volumes_list_error_remove() };
+			deleteError = { key, name, message: m.volumes_list_error_remove() };
 			toast.error(m.containers_list_toast_remove_failed({ name }));
 			pendingTimeouts.push(setTimeout(() => {
-				if (deleteError?.name === name) deleteError = null;
+				if (deleteError?.key === key) deleteError = null;
 			}, 5000));
 		}
 	}
@@ -299,34 +472,39 @@
 		return formatDateTime(dateString);
 	}
 
-	function inspectVolume(volumeName: string) {
+	function inspectVolume(volumeName: string, env: number | null = multi ? null : envId) {
 		inspectVolumeName = volumeName;
+		actionEnvId = env;
 		showInspectModal = true;
 	}
 
-	function browseVolume(volumeName: string) {
+	function browseVolume(volumeName: string, env: number | null = multi ? null : envId) {
 		browseVolumeName = volumeName;
+		actionEnvId = env;
 		showBrowserModal = true;
 	}
 
-	function cloneVolume(volumeName: string) {
+	function cloneVolume(volumeName: string, env: number | null = multi ? null : envId) {
 		cloneVolumeName = volumeName;
+		actionEnvId = env;
 		showCloneModal = true;
 	}
 
-	function openContainerInspect(containerId: string, containerName: string) {
+	function openContainerInspect(containerId: string, containerName: string, env: number | null = multi ? null : envId) {
 		inspectContainerId = containerId;
 		inspectContainerName = containerName;
+		actionEnvId = env;
 		showContainerInspectModal = true;
 	}
 
-	async function exportVolume(volumeName: string) {
-		exportingVolume = volumeName;
+	async function exportVolume(volumeName: string, env: number | null = multi ? null : envId) {
+		const key = rowKeyOf(multi, env, volumeName);
+		exportingVolume = key;
 		try {
 			const format = $appSettings.downloadFormat || 'tar';
 			const url = appendEnvParam(
 				`/api/volumes/${encodeURIComponent(volumeName)}/export?path=/&format=${format}`,
-				envId
+				env
 			);
 
 			const link = document.createElement('a');
@@ -342,7 +520,7 @@
 			toast.error(m.volumes_list_toast_export_failed({ name: volumeName }));
 		} finally {
 			pendingTimeouts.push(setTimeout(() => {
-				if (exportingVolume === volumeName) exportingVolume = null;
+				if (exportingVolume === key) exportingVolume = null;
 			}, 2000));
 		}
 	}
@@ -374,7 +552,7 @@
 
 	// Handle tab visibility changes (e.g., user switches back from another tab)
 	function handleVisibilityChange() {
-		if (document.visibilityState === 'visible' && envId) {
+		if (document.visibilityState === 'visible' && (multi || envId)) {
 			fetchVolumes();
 		}
 	}
@@ -386,15 +564,8 @@
 		document.addEventListener('visibilitychange', handleVisibilityChange);
 		document.addEventListener('resume', handleVisibilityChange);
 
-		// Subscribe to volume events (SSE connection is global in layout)
-		unsubscribeDockerEvent = onDockerEvent((event) => {
-			if (envId && isVolumeListChange(event)) {
-				fetchVolumes();
-			}
-		});
-
 		refreshInterval = setInterval(() => {
-			if (envId) fetchVolumes();
+			if (multi || envId) fetchVolumes();
 		}, 30000);
 
 		// Note: In Svelte 5, cleanup must be in onDestroy, not returned from onMount
@@ -402,6 +573,9 @@
 
 	// Cleanup on component destroy
 	onDestroy(() => {
+		// A load in flight must not finish, or run once more, after the page is gone.
+		volumesGuard.abort();
+		fetchScopedVolumesOnce.abort();
 		// Clear polling interval
 		if (refreshInterval) {
 			clearInterval(refreshInterval);
@@ -409,10 +583,6 @@
 		}
 
 		// Unsubscribe from Docker events
-		if (unsubscribeDockerEvent) {
-			unsubscribeDockerEvent();
-			unsubscribeDockerEvent = null;
-		}
 
 		document.removeEventListener('visibilitychange', handleVisibilityChange);
 		document.removeEventListener('resume', handleVisibilityChange);
@@ -423,7 +593,7 @@
 
 <div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
 	<div class="shrink-0 flex flex-wrap justify-between items-center gap-3 min-h-8">
-		<PageHeader icon={HardDrive} title={m.nav_volumes()} count={volumes.length} />
+		<PageHeader icon={HardDrive} title={m.nav_volumes()} count={filteredVolumes.length} total={volumes.length} countClass="min-w-20" />
 		<div class="flex flex-wrap items-center gap-2">
 			<SearchInput bind:value={searchInput} placeholder={m.volumes_list_search_placeholder()} class="h-8 w-48 text-sm" />
 			<MultiSelectFilter
@@ -442,7 +612,7 @@
 				width="w-28"
 				defaultIcon={CircleDot}
 			/>
-			{#if $canAccess('volumes', 'remove')}
+			{#if $canAccess('volumes', 'remove') && !multi}
 			<ConfirmPopover
 				open={confirmPrune}
 				localized
@@ -480,6 +650,13 @@
 		</div>
 	</div>
 
+	{#if scopeFailed.length > 0}
+		<div class="shrink-0 flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
+			<AlertTriangle class="w-3.5 h-3.5 shrink-0" />
+			{m.hostinfo_scope_load_failed({ names: scopeFailed.map((f) => f.envName).join(', ') })}
+		</div>
+	{/if}
+
 	<!-- Selection bar - always reserve space to prevent layout shift -->
 	<div class="h-4 shrink-0">
 		{#if selectedVolumes.size > 0}
@@ -515,7 +692,7 @@
 		{/if}
 	</div>
 
-	{#if !loading && ($environments.length === 0 || !$currentEnvironment)}
+	{#if !loading && ($environmentsLoaded && $environments.length === 0 || (!multi && !$currentEnvironment && $environmentsLoaded && $environmentScope.length === 0))}
 		<NoEnvironment />
 	{:else if !loading && volumes.length === 0}
 		<EmptyState
@@ -526,15 +703,18 @@
 	{:else}
 		<DataGrid
 			data={filteredVolumes}
-			keyField="name"
+			keyField={multi ? 'rowKey' : 'name'}
 			gridId="volumes"
+			virtualizeAbove={100}
 			loading={loading}
 			selectable
 			bind:selectedKeys={selectedVolumes}
+			showColumns={multi ? ['environment'] : []}
+			hideColumns={multi ? [] : ['environment']}
 			sortState={{ field: sortField, direction: sortDirection }}
 			onSortChange={(state) => { sortField = state.field as SortField; sortDirection = state.direction; }}
 			highlightedKey={highlightedRowId}
-			onRowClick={(volume) => { highlightedRowId = highlightedRowId === volume.name ? null : volume.name; }}
+			onRowClick={(volume) => { const k = keyOf(volume as Row); highlightedRowId = highlightedRowId === k ? null : k; }}
 		>
 			{#snippet cell(column, volume, rowState)}
 				{@const stack = volume.labels['com.docker.compose.project']}
@@ -554,7 +734,7 @@
 					{#if stack}
 						<button
 							type="button"
-							onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`/stacks?search=${encodeURIComponent(stack)}`, envId)); }}
+							onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`/stacks?search=${encodeURIComponent(stack)}`, envOf(volume))); }}
 							class="cursor-pointer"
 							title={m.containers_inspect_open_stack({ stack })}
 						>
@@ -569,7 +749,7 @@
 							{#each volume.usedBy.slice(0, 3) as container}
 								<button
 									type="button"
-									onclick={() => openContainerInspect(container.containerId, container.containerName)}
+									onclick={() => openContainerInspect(container.containerId, container.containerName, envOf(volume))}
 									class="text-xs text-primary hover:underline cursor-pointer truncate max-w-[110px] inline-flex items-center gap-1"
 									title={container.containerName}
 								>
@@ -586,12 +766,18 @@
 					{/if}
 				{:else if column.id === 'created'}
 					<span class="text-xs text-muted-foreground">{formatDate(volume.created)}</span>
+				{:else if column.id === 'environment'}
+					{@const envRow = $environments.find((e) => e.id === envOf(volume as Row))}
+					<span class="flex items-center gap-1.5 text-xs truncate">
+						{#if envRow}<EnvironmentIcon icon={envRow.icon || 'globe'} envId={envRow.id} class="w-3.5 h-3.5 shrink-0 text-muted-foreground" />{/if}
+						<span class="truncate">{envLabel(volume as Row)}</span>
+					</span>
 				{:else if column.id === 'actions'}
 					<div class="flex items-center justify-end gap-1">
 						{#if $canAccess('volumes', 'inspect')}
 						<button
 							type="button"
-							onclick={() => inspectVolume(volume.name)}
+							onclick={() => inspectVolume(volume.name, envOf(volume))}
 							title={m.containers_list_view_details()}
 							class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 						>
@@ -599,7 +785,7 @@
 						</button>
 						<button
 							type="button"
-							onclick={() => browseVolume(volume.name)}
+							onclick={() => browseVolume(volume.name, envOf(volume))}
 							title={m.containers_list_browse_files()}
 							class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 						>
@@ -607,10 +793,10 @@
 						</button>
 						<button
 							type="button"
-							onclick={() => exportVolume(volume.name)}
+							onclick={() => exportVolume(volume.name, envOf(volume))}
 							title={m.volumes_list_export_title({ format: $appSettings.downloadFormat || 'tar' })}
-							class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer {exportingVolume === volume.name ? 'animate-pulse' : ''}"
-							disabled={exportingVolume === volume.name}
+							class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer {exportingVolume === keyOf(volume as Row) ? 'animate-pulse' : ''}"
+							disabled={exportingVolume === keyOf(volume as Row)}
 						>
 							<Download class="grid-action-icon grid-action-transfer text-muted-foreground hover:text-foreground" />
 						</button>
@@ -618,7 +804,7 @@
 						{#if $canAccess('volumes', 'create')}
 						<button
 							type="button"
-							onclick={() => cloneVolume(volume.name)}
+							onclick={() => cloneVolume(volume.name, envOf(volume))}
 							title={m.volumes_clone_title()}
 							class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
 						>
@@ -628,20 +814,20 @@
 						{#if $canAccess('volumes', 'remove')}
 						<div class="relative">
 							<ConfirmPopover
-								open={confirmDeleteName === volume.name}
+								open={confirmDeleteName === keyOf(volume as Row)}
 								localized
 								action={m.confirm_action_delete()}
 								itemType={m.volumes_item_volume()}
 								itemName={volume.name}
 								title={m.containers_list_remove()}
-								onConfirm={() => removeVolume(volume.name)}
-								onOpenChange={(open) => confirmDeleteName = open ? volume.name : null}
+								onConfirm={() => removeVolume(volume.name, envOf(volume))}
+								onOpenChange={(open) => confirmDeleteName = open ? keyOf(volume as Row) : null}
 							>
 								{#snippet children({ open })}
 									<Trash2 class="grid-action-icon grid-action-delete {open ? 'text-destructive' : 'text-muted-foreground hover:text-destructive'}" />
 								{/snippet}
 							</ConfirmPopover>
-							{#if deleteError?.name === volume.name}
+							{#if deleteError?.key === keyOf(volume as Row)}
 								<div class="absolute bottom-full right-0 mb-1 z-50 bg-destructive text-destructive-foreground rounded-md shadow-lg p-2 text-xs flex items-start gap-2 max-w-lg w-max">
 									<AlertTriangle class="w-3 h-3 flex-shrink-0 mt-0.5" />
 									<span class="break-words">{deleteError.message}</span>
@@ -668,19 +854,20 @@
 <VolumeInspectModal
 	bind:open={showInspectModal}
 	volumeName={inspectVolumeName}
+	envId={multi ? actionEnvId : envId}
 />
 
 <VolumeBrowserModal
 	bind:open={showBrowserModal}
 	volumeName={browseVolumeName}
-	{envId}
+	envId={multi ? actionEnvId : envId}
 	onclose={() => showBrowserModal = false}
 />
 
 <CloneVolumeModal
 	bind:open={showCloneModal}
 	volumeName={cloneVolumeName}
-	{envId}
+	envId={multi ? actionEnvId : envId}
 	onclose={() => showCloneModal = false}
 	onsuccess={fetchVolumes}
 />
@@ -689,6 +876,7 @@
 	bind:open={showContainerInspectModal}
 	containerId={inspectContainerId}
 	containerName={inspectContainerName}
+	envId={multi ? actionEnvId : envId}
 />
 
 <BatchOperationModal

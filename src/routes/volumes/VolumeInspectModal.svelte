@@ -5,7 +5,8 @@
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { Loader2, HardDrive, Layers } from 'lucide-svelte';
 	import { goto } from '$app/navigation';
-	import { currentEnvironment, appendEnvParam } from '$lib/stores/environment';
+	import { environments, appendEnvParam } from '$lib/stores/environment';
+	import { fallbackEnv } from '$lib/stores/environment-scope';
 	import ModalHeader from '$lib/components/ModalHeader.svelte';
 	import { formatDateTime } from '$lib/stores/settings';
 	import { m } from '$lib/paraglide/messages.js';
@@ -13,9 +14,17 @@
 	interface Props {
 		open: boolean;
 		volumeName: string;
+		/** The environment the volume lives in; falls back to the current one. */
+		envId?: number | null;
 	}
 
-	let { open = $bindable(), volumeName }: Props = $props();
+	let { open = $bindable(), volumeName, envId = null }: Props = $props();
+
+	// Name the environment the volume actually lives in (its own in the multi view, the
+	// current one otherwise), so the header does not mislabel a row from another host.
+	const envName = $derived(
+		envId != null ? ($environments.find((e) => e.id === envId)?.name ?? $fallbackEnv?.name) : $fallbackEnv?.name
+	);
 
 	let loading = $state(true);
 	let error = $state('');
@@ -31,8 +40,8 @@
 		loading = true;
 		error = '';
 		try {
-			const envId = $currentEnvironment?.id ?? null;
-			const response = await fetch(appendEnvParam(`/api/volumes/${encodeURIComponent(volumeName)}/inspect`, envId));
+			const forEnv = envId ?? $fallbackEnv?.id ?? null;
+			const response = await fetch(appendEnvParam(`/api/volumes/${encodeURIComponent(volumeName)}/inspect`, forEnv));
 			if (!response.ok) {
 				throw new Error(m.volumes_inspect_error_fetch());
 			}
@@ -54,7 +63,7 @@
 <Dialog.Root bind:open>
 	<Dialog.Content class="max-w-4xl max-h-[90vh] flex flex-col" onOpenAutoFocus={(e) => e.preventDefault()}>
 		<Dialog.Header class="shrink-0">
-			<ModalHeader icon={HardDrive} title={m.volumes_inspect_title()} name={volumeName}>
+			<ModalHeader icon={HardDrive} title={m.volumes_inspect_title()} name={volumeName} {envName} {envId}>
 				{#snippet extra()}
 					{@const composeStack = volumeData?.Labels?.['com.docker.compose.project']}
 					{#if composeStack && !loading}
@@ -64,7 +73,7 @@
 									type="button"
 									onclick={() => {
 										open = false;
-										goto(appendEnvParam(`/stacks?search=${encodeURIComponent(composeStack)}`, $currentEnvironment?.id ?? null));
+										goto(appendEnvParam(`/stacks?search=${encodeURIComponent(composeStack)}`, envId ?? $fallbackEnv?.id ?? null));
 									}}
 									class="cursor-pointer inline-flex items-center"
 								>

@@ -255,11 +255,8 @@
 	<Sidebar.Header class="overflow-visible flex items-center justify-center p-0">
 		<!-- Expanded state: logo + collapse button -->
 		<div class="relative flex items-center justify-center w-full group-data-[state=collapsed]:hidden">
-			<a href="/?home" class="flex justify-center relative">
+			<a href="/?home" class="flex justify-center">
 				<img src="/logo.svg" alt={m.sidebar_logo_alt()} class="h-[52px] w-auto object-contain mt-2 mb-1" />
-				{#if $licenseStore.isEnterprise}
-					<Crown class="w-4 h-4 absolute top-0 -right-[6px] text-amber-500 fill-amber-400 drop-shadow-sm rotate-[20deg]" />
-				{/if}
 			</a>
 			<button
 				type="button"
@@ -404,8 +401,17 @@
 
 	<!-- Version (expanded sidebar only). Pure-CSS popover anchored to the row's
 	     top edge, so it always grows upward into available space. -->
-	<div class="group-data-[state=collapsed]:hidden px-3 py-1 mt-auto text-center relative group/version">
-		<span class="inline-flex items-center gap-1.5 text-[10px] text-muted-foreground/60 hover:text-muted-foreground transition-colors cursor-default">
+	<div class="group-data-[state=collapsed]:hidden px-3 py-1 mt-auto text-center relative group/version overflow-hidden">
+		<!-- Fade in only after the sidebar has finished widening (delay matches the 200ms
+		     width animation), so the line never shows cramped mid-expand. -->
+		<span class="inline-flex items-center gap-1.5 text-[10px] text-muted-foreground/60 hover:text-muted-foreground cursor-default whitespace-nowrap opacity-0 transition-opacity duration-150 delay-200 group-data-[state=expanded]:opacity-100">
+			{#if $licenseStore.isEnterprise}
+				<span class="inline-flex items-center gap-0.5 font-medium uppercase tracking-wider text-amber-700/70 dark:text-amber-500/60">
+					<Crown class="w-2.5 h-2.5" />
+					Enterprise
+				</span>
+				<span class="text-muted-foreground/30">|</span>
+			{/if}
 			{appVersion}
 			{#if $selfUpdate.updateAvailable}
 				<a

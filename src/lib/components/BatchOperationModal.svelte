@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { batchItemKey, groupBatchItems, type BatchItem } from '$lib/utils/batch-groups-core';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
 	import { Progress } from '$lib/components/ui/progress';
@@ -52,7 +53,8 @@
 		title: string;
 		operation: string;
 		entityType: 'containers' | 'images' | 'volumes' | 'networks' | 'stacks';
-		items: Array<{ id: string; name: string }>;
+		/** An item's envId (multi-environment views) sends it to that environment; else `envId`. */
+		items: BatchItem[];
 		envId?: number;
 		options?: Record<string, any>;
 		totalSize?: number;
@@ -75,8 +77,10 @@
 
 	// State
 	type ItemState = {
+		key: string;
 		id: string;
 		name: string;
+		envName?: string;
 		status: ItemStatus;
 		error?: string;
 	};
@@ -87,7 +91,9 @@
 	let successCount = $state(0);
 	let failCount = $state(0);
 	let cancelledCount = $state(0);
-	let cancelled = false;
+	// One token per run: closing the dialog retires it, so a run still in flight can
+	// neither touch the next run's state nor block the next start.
+	let run = { cancelled: false };
 
 	// Progress calculation
 	const progress = $derived(() => {
@@ -105,14 +111,16 @@
 
 	// Cleanup on destroy
 	onDestroy(() => {
-		cancelled = true;
+		run.cancelled = true;
 	});
 
 	async function startOperation() {
 		// Initialize item states
 		itemStates = items.map(item => ({
+			key: batchItemKey(item),
 			id: item.id,
 			name: item.name,
+			envName: item.envName,
 			status: 'pending' as ItemStatus
 		}));
 
@@ -121,42 +129,26 @@
 		successCount = 0;
 		failCount = 0;
 		cancelledCount = 0;
-		cancelled = false;
+		const myRun = { cancelled: false };
+		run = myRun;
 
 		try {
-			const response = await fetch(`/api/batch${envId ? `?env=${envId}` : ''}`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ operation, entityType, items, options })
-			});
-
-			if (!response.ok) {
-				const error = await response.json();
-				throw new Error(error.error || 'Request failed');
-			}
-
-			const data = await response.json();
-			const { jobId } = data;
-
-			// Poll job for progress events
-			let cursor = 0;
-			while (!cancelled) {
-				const jobRes = await fetch(`/api/jobs/${jobId}`);
-				if (!jobRes.ok) break;
-				const job = await jobRes.json();
-
-				// Process new lines since last poll
-				const newLines = job.lines.slice(cursor);
-				cursor = job.lines.length;
-				for (const line of newLines) {
-					handleEvent(line.data as BatchEvent);
+			// One request per environment; the counts carry over from group to group. A group
+			// that fails as a whole marks its own items failed and the next one still runs.
+			for (const group of groupBatchItems(items)) {
+				if (myRun.cancelled) break;
+				const base = { success: successCount, failed: failCount };
+				let groupError = 'Request failed';
+				try {
+					await runGroup(group, base, myRun);
+				} catch (error: any) {
+					console.error('Batch operation error:', error);
+					groupError = error?.message || groupError;
 				}
-
-				if (job.status !== 'running') break;
-				await new Promise((r) => setTimeout(r, 500));
+				if (!myRun.cancelled) failUnfinished(new Set(group.items.map((i) => batchItemKey(i))), groupError);
 			}
 
-			if (cancelled) {
+			if (myRun.cancelled && run === myRun) {
 				// Mark remaining items as cancelled
 				let cancelCount = 0;
 				itemStates = itemStates.map(item => {
@@ -171,31 +163,87 @@
 		} catch (error: any) {
 			console.error('Batch operation error:', error);
 		} finally {
-			isRunning = false;
-			isComplete = true;
+			if (run === myRun) {
+				isRunning = false;
+				isComplete = true;
+			}
 		}
 	}
 
-	function handleEvent(event: BatchEvent) {
+	async function runGroup(group: { envId?: number; items: BatchItem[] }, base: { success: number; failed: number }, myRun: { cancelled: boolean }) {
+		const env = group.envId ?? envId;
+		const response = await fetch(`/api/batch${env ? `?env=${env}` : ''}`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ operation, entityType, items: group.items.map(({ id, name }) => ({ id, name })), options })
+		});
+
+		if (!response.ok) {
+			const error = await response.json().catch(() => ({}));
+			throw new Error(error.error || 'Request failed');
+		}
+
+		const { jobId } = await response.json();
+
+		// Poll job for progress events
+		let cursor = 0;
+		let pollFailures = 0;
+		while (!myRun.cancelled) {
+			const jobRes = await fetch(`/api/jobs/${jobId}`).catch(() => null);
+			if (!jobRes?.ok) {
+				// A blip is retried; only a job we keep failing to read leaves items unknown.
+				if (++pollFailures > 3) throw new Error('Lost track of the operation - check the list for its result');
+				await new Promise((r) => setTimeout(r, 1000));
+				continue;
+			}
+			pollFailures = 0;
+			const job = await jobRes.json();
+			if (myRun.cancelled) break;
+
+			// Process new lines since last poll
+			const newLines = job.lines.slice(cursor);
+			cursor = job.lines.length;
+			for (const line of newLines) {
+				handleEvent(line.data as BatchEvent, group.envId, base);
+			}
+
+			if (job.status === 'error') throw new Error(job.result?.error || 'Request failed');
+			if (job.status !== 'running') break;
+			await new Promise((r) => setTimeout(r, 500));
+		}
+	}
+
+	/** Items of a finished group that never got a result count as failed. */
+	function failUnfinished(keys: Set<string>, error: string) {
+		itemStates = itemStates.map(item => {
+			if (!keys.has(item.key) || (item.status !== 'pending' && item.status !== 'processing')) return item;
+			failCount++;
+			return { ...item, status: 'error' as ItemStatus, error };
+		});
+	}
+
+	function handleEvent(event: BatchEvent, groupEnvId: number | undefined, base: { success: number; failed: number }) {
 		switch (event.type) {
-			case 'progress':
+			case 'progress': {
+				const key = batchItemKey({ id: event.id, envId: groupEnvId });
 				itemStates = itemStates.map(item =>
-					item.id === event.id
+					item.key === key
 						? { ...item, status: event.status, error: event.error }
 						: item
 				);
 				if (event.status === 'success') successCount++;
 				if (event.status === 'error') failCount++;
 				break;
+			}
 			case 'complete':
-				successCount = event.summary.success;
-				failCount = event.summary.failed;
+				successCount = base.success + event.summary.success;
+				failCount = base.failed + event.summary.failed;
 				break;
 		}
 	}
 
 	function handleCancel() {
-		cancelled = true;
+		run.cancelled = true;
 	}
 
 	function handleClose() {
@@ -206,6 +254,9 @@
 			}
 			handleCancel();
 		}
+		const ran = isRunning || isComplete;
+		run.cancelled = true;
+		run = { cancelled: false };
 		open = false;
 		// Reset state for next use
 		itemStates = [];
@@ -215,12 +266,13 @@
 		failCount = 0;
 		cancelledCount = 0;
 		onClose();
-		if (isComplete) {
+		if (ran) {
 			onComplete();
 		}
 	}
 
 	function handleOk() {
+		run = { cancelled: false };
 		open = false;
 		itemStates = [];
 		isRunning = false;
@@ -258,7 +310,7 @@
 
 		<!-- Items list -->
 		<div class="max-h-80 overflow-y-auto border rounded-md">
-			{#each itemStates as item (item.id)}
+			{#each itemStates as item (item.key)}
 				<div class="px-3 py-2 border-b last:border-b-0 text-sm {item.status === 'error' ? 'bg-red-50 dark:bg-red-950/20' : ''} {item.status === 'cancelled' ? 'bg-amber-50 dark:bg-amber-950/20' : ''}">
 					<div class="flex items-center gap-2">
 						<!-- Status icon -->
@@ -278,7 +330,7 @@
 
 						<!-- Item name -->
 						<span class="flex-1 truncate font-mono text-xs" title={item.name}>
-							{item.name}
+							{item.name}{#if item.envName}<span class="ml-1.5 font-sans text-muted-foreground">{item.envName}</span>{/if}
 						</span>
 
 						<!-- Status text -->

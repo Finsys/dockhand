@@ -3,9 +3,11 @@
 	import { trackedImageReference } from '$lib/utils/tracked-image';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
-	import { Pencil, Check, Loader2, X, Layers, Settings, Archive } from 'lucide-svelte';
-	import { currentEnvironment, appendEnvParam } from '$lib/stores/environment';
+	import { Pencil, Check, Loader2, X, Layers, Settings, Archive, Info } from 'lucide-svelte';
+	import { environments, appendEnvParam } from '$lib/stores/environment';
+	import { fallbackEnv, multiScope } from '$lib/stores/environment-scope';
 	import { containerStore } from '$lib/stores/containers';
+	import { containerScope } from '$lib/stores/container-scope';
 	import ContainerTagsSection from '$lib/components/ContainerTagsSection.svelte';
 	import { page } from '$app/stores'; // BETA GATE: backups feature flag
 	import { focusFirstInput } from '$lib/utils';
@@ -43,11 +45,22 @@
 		onSuccess: () => void;
 		/** Fired after the icon override changes, so the list can refresh its icons. */
 		onIconChanged?: () => void;
+		/** The container's environment; defaults to the current one. */
+		envId?: number | null;
 		/** Hand the container to the single-container update flow (pull + recreate). */
 		onRepullImage?: (containerId: string, containerName: string) => void;
+		/** The container Dockhand runs in: saving would recreate it, so it is disabled. */
+		ownContainer?: boolean;
 	}
 
-	let { open = $bindable(), containerId, onClose, onSuccess, onIconChanged, onRepullImage }: Props = $props();
+	let { open = $bindable(), containerId, onClose, onSuccess, onIconChanged, onRepullImage, ownContainer = false, envId: envIdProp = null }: Props = $props();
+
+	// The environment this container lives in: the caller's, else the current one.
+	const targetEnv = $derived(
+		envIdProp != null
+			? { id: envIdProp, name: $environments.find((e) => e.id === envIdProp)?.name ?? String(envIdProp) }
+			: $fallbackEnv
+	);
 
 	// Config sets
 	let configSets = $state<ConfigSet[]>([]);
@@ -59,7 +72,7 @@
 	/** Network list for id-based primary matching; empty on failure (name matching then). */
 	async function fetchKnownNetworks(): Promise<Array<{ name: string; id?: string | null }>> {
 		try {
-			const envParam = $currentEnvironment ? `?env=${$currentEnvironment.id}` : '';
+			const envParam = targetEnv ? `?env=${targetEnv.id}` : '';
 			const response = await fetch(`/api/networks${envParam}`);
 			if (!response.ok) return [];
 			return await response.json();
@@ -203,8 +216,7 @@
 	// Scheduled start/stop, and the times as loaded, to save only a change
 	let schedule = $state<{ startAt: string; stopAt: string; source: 'ui' | 'label'; labelErrors: string[]; systemContainer: boolean } | null>(null);
 	let originalSchedule = $state<{ startAt: string; stopAt: string } | null>(null);
-	let currentEnvId = $state<number | null>(null);
-	currentEnvironment.subscribe(env => currentEnvId = env?.id || null);
+	const currentEnvId = $derived(targetEnv?.id || null);
 
 	// Track original values to detect changes
 	let originalConfig = $state<{
@@ -422,7 +434,7 @@
 	async function loadContainerData() {
 		loadingData = true;
 		try {
-			const response = await fetch(appendEnvParam(`/api/containers/${containerId}`, $currentEnvironment?.id));
+			const response = await fetch(appendEnvParam(`/api/containers/${containerId}`, targetEnv?.id));
 			const data = await response.json();
 
 			if (!response.ok || data.error) {
@@ -706,7 +718,7 @@
 			loadingData = false;
 			// Fetch backup schedule count (BETA GATE: only when backups enabled)
 			if ($page.data.backupsEnabled) try {
-				const envId = $currentEnvironment?.id;
+				const envId = targetEnv?.id;
 				const bp = new URLSearchParams({ target: name, type: 'container' });
 				if (envId) bp.set('env', String(envId));
 				const bRes = await fetch(`/api/backup/configs?${bp}`);
@@ -956,7 +968,7 @@
 
 				const response = await fetch(appendEnvParam(
 					`/api/containers/${containerId}/rename`,
-					$currentEnvironment?.id
+					targetEnv?.id
 				), {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
@@ -1132,7 +1144,7 @@
 					ulimits: ulimitsArray.length > 0 ? ulimitsArray : null
 				};
 
-				const response = await fetch(appendEnvParam(`/api/containers/${containerId}/update`, $currentEnvironment?.id), {
+				const response = await fetch(appendEnvParam(`/api/containers/${containerId}/update`, targetEnv?.id), {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
 					body: JSON.stringify(payload),
@@ -1318,8 +1330,8 @@
 					>
 						<Pencil class="w-3 h-3 text-muted-foreground hover:text-foreground" />
 					</button>
-					{#if $currentEnvironment}
-						<span class="font-semibold ml-1">{m.modalheader_on_env()} <span class="text-amber-600 dark:text-amber-400">{$currentEnvironment.name}</span></span>
+					{#if targetEnv}
+						<span class="font-semibold ml-1">{m.modalheader_on_env()} <span class="text-amber-600 dark:text-amber-400">{targetEnv.name}</span></span>
 					{/if}
 				{/if}
 			</Dialog.Title>
@@ -1364,6 +1376,7 @@
 						containerName={name}
 						volumes={volumeMappings.filter(v => v.hostPath && v.containerPath).map((v) => volumeInfoFromBind(v))}
 						type="container"
+						environmentId={targetEnv?.id ?? undefined}
 						onTally={(t) => (backupTally = t)}
 					/>
 				{:else}
@@ -1389,10 +1402,10 @@
 				<ContainerSettingsTab
 					mode="edit"
 					{containerId}
-					envId={$currentEnvironment?.id ?? undefined}
+					envId={targetEnv?.id ?? undefined}
 					bind:name
 					bind:image
-					hasImageUpdate={$containerStore.pendingUpdateIds.includes(containerId)}
+					hasImageUpdate={($multiScope ? $containerScope : $containerStore).pendingUpdateIds.includes(containerId)}
 					onRepullImage={onRepullImage ? () => (showConfirmRepull = true) : undefined}
 					bind:command
 					bind:entrypoint
@@ -1460,11 +1473,17 @@
 				{/if}
 			</div>
 
-			<div class="flex justify-end gap-2 px-5 py-3 border-t bg-muted/30 shrink-0">
+			<div class="flex justify-end items-center gap-2 px-5 py-3 border-t bg-muted/30 shrink-0">
+				{#if ownContainer}
+					<span class="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground max-w-md">
+						<Info class="w-3.5 h-3.5 shrink-0" />
+						{m.containers_edit_own_container_disabled()}
+					</span>
+				{/if}
 				<Button type="button" variant="outline" onclick={handleClose} size="sm">
 					{m.containers_edit_cancel()}
 				</Button>
-				<Button type="button" variant="secondary" disabled={loading} size="sm" onclick={handleSubmit}>
+				<Button type="button" variant="secondary" disabled={loading || ownContainer} size="sm" onclick={handleSubmit}>
 					{#if loading}
 						<Loader2 class="w-4 h-4 mr-1 animate-spin" />
 						{m.containers_edit_updating()}

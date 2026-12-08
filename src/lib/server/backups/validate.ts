@@ -102,8 +102,15 @@ export interface RestoreRequestInput {
 	postRestore?: 'start' | 'recreate' | 'redeploy' | 'none';
 	/** The container/stack name to bring up after a clone. */
 	targetName?: string | null;
-	/** New-location CLONE: per-volume destinations on the target env. */
-	volumeDestinations?: Array<{ volume: string; kind: 'volume' | 'path'; target: string }>;
+	/** New-location CLONE: per-volume destinations on the target env. `volume` is the
+	 *  snapshot storage KEY; `origName` is the volume's real source name (which may differ
+	 *  from the key when safeKey mangled a long/colliding name), used to tell a genuine
+	 *  rename from a key mismatch. Absent origName falls back to the key. */
+	volumeDestinations?: Array<{ volume: string; kind: 'volume' | 'path'; target: string; origName?: string }>;
+	/** What is being restored. A container recreate rebuilds from the snapshot's stored
+	 *  mounts verbatim (no rename channel); a stack redeploys from compose, so the rename
+	 *  guard below applies only to a container. */
+	targetType?: 'container' | 'stack';
 }
 
 /**
@@ -156,9 +163,30 @@ export function validateRestoreRequest(input: RestoreRequestInput): ValidationRe
 		if (looseCount > 0 && (!input.targetPath || !input.targetPath.trim())) {
 			issues.push({ field: 'targetPath', message: 'a target path is required for volumes without a destination' });
 		}
-		if ((input.postRestore === 'recreate' || input.postRestore === 'redeploy')
+		// The engine's own default when none is given: a container clone recreates, a stack redeploys.
+		const post = input.postRestore ?? (input.targetType === 'stack' ? 'redeploy' : 'recreate');
+		if ((post === 'recreate' || post === 'redeploy')
 			&& (!input.targetName || !input.targetName.trim())) {
 			issues.push({ field: 'targetName', message: 'a target name is required to recreate/redeploy after a clone' });
+		}
+		// A container recreate rebuilds from the snapshot's stored mounts verbatim, so any
+		// destination other than the source's own volume name or host path leaves the restored
+		// data unmounted. Stacks redeploy from compose, so this applies only to a container.
+		if (post === 'recreate' && input.targetType !== 'stack') {
+			// Compare against the volume's real source name (origName), not the storage key:
+			// safeKey can make key !== source for a long/colliding name with no rename at all.
+			const renamed = (input.volumeDestinations ?? []).filter((d) => {
+				if (!d || typeof d.target !== 'string') return false;
+				const original = d.origName ?? d.volume;
+				return d.target.trim() !== original;
+			});
+			for (const d of renamed) {
+				const original = d.origName ?? d.volume;
+				issues.push({
+					field: 'volumeDestinations',
+					message: `cannot recreate the container with "${original}" moved to "${d.target}": recreate mounts the original location and would miss the restored data. Keep the original location, or choose "do nothing" and wire the volume yourself.`,
+				});
+			}
 		}
 		for (const d of input.volumeDestinations ?? []) {
 			if (!d || typeof d.volume !== 'string' || !d.volume) {

@@ -9,6 +9,7 @@
  * This process handles: DB reads/writes, notifications, SSE broadcast
  */
 
+import { collectionFor, collectionSwitches, collectorAction } from './collection-flags-core';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -26,7 +27,7 @@ import {
 import { sendEnvironmentNotification, sendEventNotification } from './notifications';
 import { shouldNotifyContainerEvent } from './container-event-notify';
 import { rssBeforeOp, rssAfterOp } from './rss-tracker';
-import { pushMetric } from './metrics-store';
+import { pushMetric, setTopContainers, type TopContainer } from './metrics-store';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -45,6 +46,7 @@ interface GoMessage {
 	memUsed?: number;
 	memTotal?: number;
 	cpuCount?: number;
+	topContainers?: TopContainer[];
 }
 
 interface DockerEvent {
@@ -223,6 +225,7 @@ function handleMetrics(msg: GoMessage): void {
 
 	const before = rssBeforeOp();
 	pushMetric(msg.envId, msg.cpu, msg.memPercent, msg.memUsed || 0, msg.memTotal || 0);
+	if (Array.isArray(msg.topContainers)) setTopContainers(msg.envId, msg.topContainers);
 	rssAfterOp('metrics', before);
 }
 
@@ -505,16 +508,23 @@ async function sendEnvironmentConfigs(): Promise<void> {
 			};
 		}
 
-		// Only send if env has metrics or activity collection enabled
-		if (env.collectMetrics === false && env.collectActivity === false) continue;
+		const action = collectorAction(env, configuredEnvs.has(env.id));
+		if (action === 'remove') {
+			enqueue({ type: 'remove', envId: env.id });
+			configuredEnvs.delete(env.id);
+		}
+		if (action !== 'configure') continue;
 
+		const { metrics, events } = collectionFor(env, collectionSwitches());
 		enqueue({
 			type: 'configure',
 			envId: env.id,
 			name: env.name,
 			config,
 			connectionType: env.connectionType || 'socket',
-			hawserToken: env.hawserToken || undefined
+			hawserToken: env.hawserToken || undefined,
+			metrics,
+			events
 		});
 
 		configuredEnvs.add(env.id);
@@ -600,13 +610,18 @@ function readStdout(): void {
 // Public API (unchanged interface)
 // ---------------------------------------------------------------------------
 
+/** The collection worker is not started at all (no metrics, no container events). */
+export function isCollectorDisabled(): boolean {
+	return process.env.DISABLE_METRICS === 'true' && process.env.DISABLE_EVENTS === 'true';
+}
+
 /**
  * Start background Go collection worker.
  */
 export async function startSubprocesses(): Promise<void> {
 	if (isShuttingDown) return;
 
-	if (process.env.DISABLE_METRICS === 'true' && process.env.DISABLE_EVENTS === 'true') {
+	if (isCollectorDisabled()) {
 		console.log('[SubprocessManager] Metrics and events both disabled, skipping worker');
 		return;
 	}
