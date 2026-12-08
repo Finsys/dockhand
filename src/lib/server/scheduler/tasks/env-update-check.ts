@@ -41,7 +41,7 @@ import {
 	getRegistryTagCreatedAt,
 } from '../../docker';
 import { withPullRetry, withCheckRetry, createRegistryThrottle } from '../../pull-retry';
-import type { ImageEnvLabels } from '../../container-env-merge';
+import { oldImageConfigFromInspect, type ImageEnvLabels } from '../../container-env-merge';
 import { sendEventNotification } from '../../notifications';
 import { getScannerSettings, scanImage, type VulnerabilitySeverity } from '../../scanner';
 import { parseImageNameAndTag, combineScanSummaries, isSystemContainer, isPodmanInfraContainer } from './update-utils';
@@ -247,12 +247,15 @@ export async function runEnvUpdateCheckJob(
 				}
 
 				if (result.hasUpdate) {
-					// Capture the OLD image's Env/Labels now, before any pull, for the
-					// env/label rebase (#1226, #1256).
+					// Capture the OLD image's Env/Labels/Cmd/Entrypoint now, before any pull, for the
+					// env/label/command rebase. Cmd/Entrypoint are required: a non-null oldImageConfig
+					// stops recreateContainerFromInspect from inspecting the old image itself, so
+					// without them the command rebase keeps the old start command verbatim on the new
+					// image.
 					let oldImageConfig: ImageEnvLabels | null = null;
 					try {
 						const oldImg = await inspectImage(currentImageId, environmentId) as any;
-						oldImageConfig = { Env: oldImg?.Config?.Env, Labels: oldImg?.Config?.Labels };
+						oldImageConfig = oldImageConfigFromInspect(oldImg);
 					} catch {
 						// Best-effort; rebase falls back if unavailable.
 					}
@@ -598,6 +601,17 @@ export async function runEnvUpdateCheckJob(
 					updatedContainers.push(update.containerName);
 					// Remove from pending table - successfully updated
 					await removePendingContainerUpdate(environmentId, update.containerId);
+
+					// The parent updated, but a dependent sharing its network namespace
+					// (network_mode: service:<parent>) may have failed to repoint and been
+					// left stopped on the dead parent. Count each as a run failure so the
+					// summary and the failure notification surface it, instead of the run
+					// reporting Failed: 0.
+					for (const dep of result.dependentFailures ?? []) {
+						await log(`  WARNING: dependent "${dep}" left stopped (could not reconnect to the new ${update.containerName})`);
+						failCount++;
+						failedContainers.push(dep);
+					}
 				} catch (err: any) {
 					throttle.notePull(update.imageName, err);
 					await log(`  FAILED: ${err.message}`);

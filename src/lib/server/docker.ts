@@ -5,6 +5,8 @@
  * No external dependencies like dockerode - uses Node.js fetch.
  */
 
+import { getOwnContainerId } from './host-path';
+import { targetsOwnContainer } from './own-container-core';
 import { homedir } from 'node:os';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -51,7 +53,7 @@ import { parseImageReference } from './registry/image-ref';
 import { fetchImageCreatedAt, imagePlatform } from './registry/image-age';
 export { parseImageReference } from './registry/image-ref';
 import { HELPER_CONTAINER_LABELS } from './container-labels';
-import { rebaseEnvOntoImage, rebaseLabelsOntoImage, rebaseCommand, describeEnvRebase, describeLabelRebase, composeImageLabelForRecreate, composeImageLabelForm, COMPOSE_IMAGE_LABEL, type ImageEnvLabels } from './container-env-merge';
+import { rebaseEnvOntoImage, rebaseLabelsOntoImage, rebaseCommand, rebaseHealthcheck, describeEnvRebase, describeLabelRebase, composeImageLabelForRecreate, composeImageLabelForm, COMPOSE_IMAGE_LABEL, type ImageEnvLabels } from './container-env-merge';
 import { encodeRegistryAuth, isSafeRegistryHost } from './registry-auth';
 import { registryAuthHeader } from './registry/auth-header';
 import { forgetRegistryAuth } from './registry/auth-cache';
@@ -67,7 +69,7 @@ import {
 } from './registry/manifest-digest';
 import { classifyManifest, type ArtifactKind } from './semver/manifest-artifact';
 import { isSystemContainer, classifyEmptyDigestImage, indexChildDigests, multiArchVerdict, runningPlatformChildDigest, readWithRetry, cachedIndexReader, type MultiArchVerdict, type RunningDigestResult } from './scheduler/tasks/update-utils';
-import { deepDiff } from '../utils/diff.js';
+import { deepDiff, maskInspectSecretsForDiff } from '../utils/diff.js';
 import { getInstanceId } from './backups/identity';
 import { isOwnedBackupHelper } from './backups/reap-core';
 
@@ -633,7 +635,7 @@ function edgeResponseToResponse(edgeResponse: EdgeResponse): Response {
 		body = Uint8Array.from(atob(body), c => c.charCodeAt(0));
 	}
 
-	return new Response(body as BodyInit, {
+	return new Response(NULL_BODY_STATUSES.has(edgeResponse.statusCode) ? null : (body as BodyInit), {
 		status: edgeResponse.statusCode,
 		headers: edgeResponse.headers
 	});
@@ -1103,6 +1105,8 @@ export interface ContainerInfo {
 	mounts: Array<{ type: string; name: string; source: string; destination: string; mode: string; rw: boolean }>;
 	labels: { [key: string]: string };
 	command: string;
+	/** The container Dockhand itself runs in. */
+	ownContainer?: boolean;
 }
 
 export interface ImageInfo {
@@ -1114,12 +1118,14 @@ export interface ImageInfo {
 }
 
 // Container operations
-export async function listContainers(all = true, envId?: number | null): Promise<ContainerInfo[]> {
-	const containers = await dockerJsonRequest<any[]>(
+/** `raw`: an already requested `/containers/json?all=<all>`, to list once for several callers. */
+export async function listContainers(all = true, envId?: number | null, raw?: Promise<any[]>): Promise<ContainerInfo[]> {
+	const containers = await (raw ?? dockerJsonRequest<any[]>(
 		`/containers/json?all=${all}`,
 		{},
 		envId
-	);
+	));
+	const ownId = getOwnContainerId();
 
 	// Fetch restart counts only for restarting containers
 	const restartCounts = new Map<string, number>();
@@ -1236,13 +1242,15 @@ export async function listContainers(all = true, envId?: number | null): Promise
 			mounts,
 			labels: container.Labels || {},
 			command: container.Command || '',
-			systemContainer: isSystemContainer(container.Image || '')
+			systemContainer: isSystemContainer(container.Image || ''),
+			ownContainer: targetsOwnContainer(container.Id, { id: ownId })
 		};
 	});
 }
 
-export async function getContainerStats(id: string, envId?: number | null) {
-	return dockerJsonRequest(`/containers/${id}/stats?stream=false`, {}, envId);
+/** `oneShot` skips the daemon's 1s CPU pre-sample; precpu_stats then comes back empty (API 1.41+, older daemons ignore it). */
+export async function getContainerStats(id: string, envId?: number | null, oneShot = false) {
+	return dockerJsonRequest(`/containers/${id}/stats?stream=false${oneShot ? '&one-shot=true' : ''}`, {}, envId);
 }
 
 export async function startContainer(id: string, envId?: number | null) {
@@ -2416,6 +2424,7 @@ export async function recreateContainerFromInspect(
 				Labels: (oldInspect as any)?.Config?.Labels,
 				Cmd: (oldInspect as any)?.Config?.Cmd ?? null,
 				Entrypoint: (oldInspect as any)?.Config?.Entrypoint ?? null,
+				Healthcheck: (oldInspect as any)?.Config?.Healthcheck ?? null,
 			};
 		}
 		const newImg = await inspectImage(verifiedImageId ?? newImage, envId);
@@ -2437,6 +2446,14 @@ export async function recreateContainerFromInspect(
 		createConfig.Entrypoint = entR.value;
 		if (cmdR.adopted) log?.(`Cmd — adopted from new image: ${JSON.stringify(cmdR.value)} (was ${JSON.stringify(config.Cmd)})`);
 		if (entR.adopted) log?.(`Entrypoint — adopted from new image: ${JSON.stringify(entR.value)} (was ${JSON.stringify(config.Entrypoint)})`);
+
+		// 4c. Rebase Healthcheck the same way: a container without a compose `healthcheck:`
+		// carries the OLD image's baked HEALTHCHECK, so a verbatim recreate keeps probing the
+		// old image's command on the new image's filesystem - a moved probe target then reports
+		// a working container as unhealthy. oldImg?.Healthcheck == null -> keep verbatim.
+		const healthR = rebaseHealthcheck(config.Healthcheck, oldImg?.Healthcheck, (newImg as any)?.Config?.Healthcheck);
+		createConfig.Healthcheck = healthR.value;
+		if (healthR.adopted) log?.(`Healthcheck - adopted from new image: ${JSON.stringify(healthR.value)} (was ${JSON.stringify(config.Healthcheck)})`);
 
 		const envSummary = describeEnvRebase(config.Env || [], oldEnv, newEnv);
 		const labelSummary = describeLabelRebase(config.Labels || {}, oldLabels, newLabels);
@@ -2638,7 +2655,7 @@ export async function recreateContainerFromInspect(
 	// 8. Log config diff between old and new container
 	try {
 		const newInspect = await inspectContainer(newContainerId, envId);
-		const diffs = deepDiff(inspectData, newInspect);
+		const diffs = deepDiff(maskInspectSecretsForDiff(inspectData), maskInspectSecretsForDiff(newInspect));
 		if (diffs.length === 0) {
 			log?.(`[${name}] Config diff: no differences (all settings preserved)`);
 		} else {
@@ -3224,11 +3241,12 @@ export async function updateContainer(id: string, options: Partial<CreateContain
 }
 
 // Image operations
-export async function listImages(envId?: number | null): Promise<ImageInfo[]> {
+/** `rawContainers`: an already requested `/containers/json?all=true`, to list once for several callers. */
+export async function listImages(envId?: number | null, rawContainers?: Promise<any[]>): Promise<ImageInfo[]> {
 	// Fetch images and containers in parallel
 	const [images, containers] = await Promise.all([
 		dockerJsonRequest<any[]>('/images/json', {}, envId),
-		dockerJsonRequest<any[]>('/containers/json?all=true', {}, envId).catch(() => [] as any[])
+		(rawContainers ?? dockerJsonRequest<any[]>('/containers/json?all=true', {}, envId)).catch(() => [] as any[])
 	]);
 
 	// Build a map of imageId -> container count
@@ -4635,10 +4653,11 @@ export interface NetworkInfo {
 	containers: { [key: string]: { name: string; ipv4Address: string } };
 }
 
-export async function listNetworks(envId?: number | null): Promise<NetworkInfo[]> {
+/** `rawContainers`: an already requested `/containers/json?all=true`, to list once for several callers. */
+export async function listNetworks(envId?: number | null, rawContainers?: Promise<any[]>): Promise<NetworkInfo[]> {
 	const [networks, containers] = await Promise.all([
 		dockerJsonRequest<any[]>('/networks', {}, envId),
-		dockerJsonRequest<any[]>('/containers/json?all=true', {}, envId)
+		rawContainers ?? dockerJsonRequest<any[]>('/containers/json?all=true', {}, envId)
 	]);
 
 	// Build map of networkId -> container info from container network settings
