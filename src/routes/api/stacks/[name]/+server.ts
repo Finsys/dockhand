@@ -15,7 +15,7 @@ import { deniesEnvScope } from '$lib/server/env-scope';
  * query: files:boolean Delete the stack's on-disk files/directory too (default true; pass files=false to keep them on disk)
  * resp-200: {success:boolean!,warning:string}
  * resp-200-example: {"success":true}
- * resp-400: Compose down failed and force was not set
+ * resp-400: Compose down failed and force was not set, or the stack holds Dockhand's own container
  * resp-403: Permission denied, or access denied to this environment, or the environment is missing or out of scope (Enterprise non-admin)
  * resp-404: Compose file not found for this stack
  * resp-500: Unexpected error while removing the stack

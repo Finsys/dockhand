@@ -1,5 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { isOwnContainer } from '$lib/server/own-container-guard';
+import { OWN_CONTAINER_REFUSED } from '$lib/server/own-container-core';
 import { authorize } from '$lib/server/authorize';
 import {
 	startContainer,
@@ -319,6 +321,10 @@ async function executeContainerOperation(
 	options: { force?: boolean },
 	needsAudit: boolean
 ): Promise<void> {
+	// The request runs inside Dockhand's own container, so stopping it would end halfway.
+	if (['stop', 'pause', 'remove'].includes(operation) && await isOwnContainer(id, envIdNum)) {
+		throw new Error(OWN_CONTAINER_REFUSED);
+	}
 	switch (operation) {
 		case 'start':
 			await startContainer(id, envIdNum);

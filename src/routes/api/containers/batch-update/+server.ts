@@ -2,11 +2,14 @@ import { collectPullWarning, type PullWarning } from '$lib/utils/pull-warning';
 import { trackedImageReference } from '$lib/utils/tracked-image';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { isOwnContainer } from '$lib/server/own-container-guard';
+import { OWN_CONTAINER_REFUSED } from '$lib/server/own-container-core';
 import { authorize } from '$lib/server/authorize';
 import { listContainers, pullImage, inspectContainer, inspectImage } from '$lib/server/docker';
 import { auditContainer } from '$lib/server/audit';
 import { recreateContainer } from '$lib/server/scheduler/tasks/container-update';
 import { isUpdateDisabledByLabel } from '$lib/server/container-labels';
+import { oldImageConfigFromInspect } from '$lib/server/container-env-merge';
 
 export interface BatchUpdateResult {
 	containerId: string;
@@ -79,14 +82,23 @@ export const POST: RequestHandler = async (event) => {
 				const imageName = trackedImageReference(config.Image, config.Labels);
 				const containerName = container.name;
 
-				// Capture the OLD image's Env/Labels BEFORE the pull for the env/label
-				// rebase (#1226, #1256) — the old digest may be GC'd after the pull.
-				let oldImageConfig: { Env?: string[]; Labels?: Record<string, string> } | null = null;
+				// Capture the OLD image's Env/Labels/Cmd/Entrypoint BEFORE the pull for the
+				// env/label/command rebase - the old digest may be GC'd after the pull. Cmd/Entrypoint
+				// are required: a non-null oldImageConfig stops recreateContainerFromInspect from
+				// inspecting the old image itself, so without them the command rebase keeps the old
+				// start command verbatim on the new image.
+				let oldImageConfig: { Env?: string[]; Labels?: Record<string, string>; Cmd?: string[] | null; Entrypoint?: string[] | null; Healthcheck?: Record<string, unknown> | null } | null = null;
 				try {
 					const oldImg = await inspectImage(inspectData.Image, envIdNum) as any;
-					oldImageConfig = { Env: oldImg?.Config?.Env, Labels: oldImg?.Config?.Labels };
+					oldImageConfig = oldImageConfigFromInspect(oldImg);
 				} catch {
 					// Best-effort; rebase falls back if unavailable.
+				}
+
+				// The request runs inside Dockhand's own container: recreating it would end halfway.
+				if (await isOwnContainer(containerId, envIdNum)) {
+					results.push({ warnings, containerId, containerName, success: false, error: OWN_CONTAINER_REFUSED });
+					continue;
 				}
 
 				// Skip containers with dockhand.update=false label

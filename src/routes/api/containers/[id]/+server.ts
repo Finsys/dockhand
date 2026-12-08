@@ -11,7 +11,8 @@ import { auditContainer } from '$lib/server/audit';
 import { unregisterSchedule, forgetScheduledContainerAction } from '$lib/server/scheduler';
 import { validateDockerIdParam } from '$lib/server/docker-validation';
 import { getOwnContainerId } from '$lib/server/host-path';
-import { maskOwnContainerEnv } from '$lib/server/own-container-core';
+import { maskOwnContainerEnv, OWN_CONTAINER_REFUSED } from '$lib/server/own-container-core';
+import { isOwnContainer } from '$lib/server/own-container-guard';
 import type { RequestHandler } from './$types';
 
 /**
@@ -92,6 +93,7 @@ export const GET: RequestHandler = async ({ params, url, cookies }) => {
  * resp-200-example: {"success":true}
  * resp-403: Permission denied, or (enterprise) no access to the requested environment
  * resp-404: Container not found
+ * resp-409: The container is the Dockhand container itself
  * resp-500: Failed to remove the container
  */
 export const DELETE: RequestHandler = async (event) => {
@@ -113,6 +115,11 @@ export const DELETE: RequestHandler = async (event) => {
 	// Environment access check (enterprise only)
 	if (envIdNum && auth.isEnterprise && !await auth.canAccessEnvironment(envIdNum)) {
 		return json({ error: 'Access denied to this environment' }, { status: 403 });
+	}
+
+	// The request runs inside that container, so stopping or recreating it would end halfway.
+	if (await isOwnContainer(params.id, envIdNum)) {
+		return json({ error: OWN_CONTAINER_REFUSED }, { status: 409 });
 	}
 
 	try {
