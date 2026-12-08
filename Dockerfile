@@ -9,7 +9,7 @@
 # -----------------------------------------------------------------------------
 # Stage 1: OS Generator (Alpine + apko tool)
 # -----------------------------------------------------------------------------
-FROM alpine:3.24 AS os-builder
+FROM alpine:3.25 AS os-builder
 
 ARG TARGETARCH
 
