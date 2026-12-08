@@ -6,7 +6,7 @@
  */
 
 import { describe, test, expect } from 'bun:test';
-import { deepDiff } from '../src/lib/utils/diff';
+import { deepDiff, maskInspectSecretsForDiff } from '../src/lib/utils/diff';
 
 describe('deepDiff', () => {
 	test('identical objects return no diffs', () => {
@@ -213,5 +213,69 @@ describe('deepDiff', () => {
 			'HostConfig.LogConfig.Config.max-size: "10m" → "50m"'
 		);
 		expect(diffs).toHaveLength(2);
+	});
+});
+
+describe('maskInspectSecretsForDiff', () => {
+	test('masks Config.Env values but keeps keys', () => {
+		const masked = maskInspectSecretsForDiff({
+			Config: { Env: ['PATH=/usr/bin', 'DB_PASSWORD=hunter2', 'TOKEN=abc123'] }
+		});
+		expect(masked.Config.Env).toEqual(['PATH=***', 'DB_PASSWORD=***', 'TOKEN=***']);
+	});
+
+	test('masks Config.Labels values but keeps keys', () => {
+		const masked = maskInspectSecretsForDiff({
+			Config: { Labels: { app: 'web', 'secret.injected': 's3cr3t' } }
+		});
+		expect(masked.Config.Labels).toEqual({ app: '***', 'secret.injected': '***' });
+	});
+
+	test('leaves a bare env entry (no =) untouched', () => {
+		const masked = maskInspectSecretsForDiff({ Config: { Env: ['STANDALONE'] } });
+		expect(masked.Config.Env).toEqual(['STANDALONE']);
+	});
+
+	test('does not mutate the input', () => {
+		const input = { Config: { Env: ['SECRET=value'], Labels: { a: 'b' } } };
+		maskInspectSecretsForDiff(input);
+		expect(input.Config.Env).toEqual(['SECRET=value']);
+		expect(input.Config.Labels).toEqual({ a: 'b' });
+	});
+
+	test('returns non-inspect shapes untouched', () => {
+		expect(maskInspectSecretsForDiff(null)).toBeNull();
+		expect(maskInspectSecretsForDiff('x')).toBe('x');
+		expect(maskInspectSecretsForDiff({ Config: null })).toEqual({ Config: null });
+		expect(maskInspectSecretsForDiff({ Id: 'x' })).toEqual({ Id: 'x' });
+	});
+
+	test('the recreate config diff never prints an env or label value', () => {
+		const before = {
+			Config: {
+				Image: 'nginx:1.25',
+				Env: ['GF_SERVER_ROOT_URL=https://secret.example', 'N8N_DB_PASSWORD=old-secret'],
+				Labels: { 'com.example.token': 'old-token' }
+			}
+		};
+		const after = {
+			Config: {
+				Image: 'nginx:1.26',
+				Env: ['GF_SERVER_ROOT_URL=https://secret.example', 'N8N_DB_PASSWORD=new-secret'],
+				Labels: { 'com.example.token': 'new-token' }
+			}
+		};
+
+		const diffs = deepDiff(maskInspectSecretsForDiff(before), maskInspectSecretsForDiff(after));
+		const joined = diffs.join('\n');
+
+		// The image change is still visible for debugging.
+		expect(joined).toContain('Config.Image: "nginx:1.25" → "nginx:1.26"');
+		// No plaintext secret - old or new - reaches the log.
+		expect(joined).not.toContain('old-secret');
+		expect(joined).not.toContain('new-secret');
+		expect(joined).not.toContain('old-token');
+		expect(joined).not.toContain('new-token');
+		expect(joined).not.toContain('secret.example');
 	});
 });
