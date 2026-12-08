@@ -1,5 +1,26 @@
 [
   {
+    "version": "1.0.61",
+    "date": "",
+    "comingSoon": true,
+    "changes": [
+      { "type": "feature", "text": "view containers, stacks, images, volumes and networks from multiple environments in one view" },
+      { "type": "feature", "text": "container and stack backups are enabled by default; set FEAT_BACKUPS_ENABLED=false to turn them off" },
+      { "type": "fix", "text": "batch and scheduled updates no longer fail for containers on the default bridge network with alias (#1957)" },
+      { "type": "fix", "text": "shows the ssh-keygen reason when an SFTP backup private key is rejected (#1981)" },
+      { "type": "fix", "text": "the SSO role-mapping claim field (groups vs roles) is editable in the provider form, for Azure AD app roles" },
+      { "type": "fix", "text": "scheduled and batch updates follow the new image's command and healthcheck (#1985)" },
+      { "type": "fix", "text": "container CPU on Podman matches podman stats instead of reading 10-15x too high (#1975)" },
+      { "type": "improvement", "text": "faster containers and images lists and shared container stats, for hosts with thousands of containers" },
+      { "type": "fix", "text": "accurate dashboard top containers and CPU tile on hosts with thousands of containers and on Podman" },
+      { "type": "fix", "text": "image pull, push and copy work with a registry saved without https:// (#1990)" },
+      { "type": "fix", "text": "secret values no longer appear in the container recreation diff log during auto-update (#1992)" },
+      { "type": "fix", "text": "validate an SFTP backup SSH key when the container runs under a UID not in /etc/passwd, such as on TrueNAS (#1993)" },
+      { "type": "fix", "text": "DISABLE_EVENTS and DISABLE_METRICS work on their own again, and the per-environment activity toggle stops event collection" }
+    ],
+    "imageTag": "fnsys/dockhand:v1.0.61"
+  },
+  {
     "version": "1.0.60",
     "date": "2026-11-28",
     "changes": [
