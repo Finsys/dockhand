@@ -52,14 +52,15 @@ export function isPrimaryNetworkName(
 }
 
 /**
- * Whether `netName` is the daemon's default bridge, the network of NetworkMode "bridge"
- * (or "default"), named "podman" in a Podman inspect. Docker refuses network-scoped
- * aliases there ("network-scoped aliases are only supported for user-defined networks"),
- * so a compose service that sets `network_mode: bridge` has no service alias to restore:
- * adding one fails the recreate.
+ * Whether `netName` is Docker's default bridge: the network literally named "bridge" with
+ * NetworkMode "bridge" (or "default", which some inspects report). Docker refuses network-
+ * scoped aliases there ("network-scoped aliases are only supported for user-defined
+ * networks"), so a compose service on it carries none. Only Docker's default bridge is
+ * affected: Podman's default network (named "podman") and a compose network named
+ * "default" ARE user-defined and accept aliases, so they are not matched here.
  */
 export function isDefaultBridge(netName: string, networkMode: string): boolean {
-	return (networkMode === 'bridge' || networkMode === 'default') && (netName === 'bridge' || netName === 'default' || netName === 'podman');
+	return netName === 'bridge' && (networkMode === 'bridge' || networkMode === 'default');
 }
 
 /** The per-network settings a recreate has to carry over for one endpoint. */
@@ -167,7 +168,7 @@ export function mapContainerNetworks(
 		}
 
 		primarySeen = true;
-		assignPrimary(out, endpoint, containerId, isDefaultBridge(netName, networkMode) ? undefined : compose);
+		assignPrimary(out, endpoint, containerId, compose, isDefaultBridge(netName, networkMode));
 	}
 
 	return out;
@@ -178,12 +179,15 @@ function assignPrimary(
 	out: MappedNetworks,
 	endpoint: InspectEndpoint,
 	containerId: string,
-	compose?: { project?: string; service?: string }
+	compose?: { project?: string; service?: string },
+	onDefaultBridge = false
 ): void {
 	out.primaryEndpoint = endpoint;
 
 	const settings = endpointSettingsFromInspect(endpoint, containerId);
-	const aliases = composeAliases(settings?.aliases, compose);
+	// The default bridge refuses network-scoped aliases, so it carries none - not the
+	// compose service name, and not one derived from the endpoint's own Aliases/DNSNames.
+	const aliases = onDefaultBridge ? [] : composeAliases(settings?.aliases, compose);
 
 	if (aliases.length > 0) out.primaryAliases = aliases;
 	if (settings?.ipv4Address) out.primaryIpv4Address = settings.ipv4Address;
@@ -212,8 +216,9 @@ export function withComposeAliases<T extends { Aliases?: string[] | null }>(
 /**
  * One endpoint of a recreate: the primary network gets the compose service alias back,
  * as the single update does; any other network (one connected by hand, a shared one) is
- * left as it was, so no service alias lands where compose would not put it. Nor does the
- * default bridge get one, which Docker refuses.
+ * left as it was, so no service alias lands where compose would not put it. The default
+ * bridge refuses network-scoped aliases, so it carries NONE - any the inspect already has
+ * are stripped, not just left unadded, or the recreate is refused.
  */
 export function recreateEndpointAliases<T extends { Aliases?: string[] | null }>(
 	netName: string,
@@ -222,7 +227,10 @@ export function recreateEndpointAliases<T extends { Aliases?: string[] | null }>
 	attachedNames: readonly string[],
 	labels?: Record<string, string> | null
 ): T {
-	return isPrimaryNetworkName(netName, networkMode, attachedNames) && !isDefaultBridge(netName, networkMode)
+	if (isDefaultBridge(netName, networkMode)) {
+		return endpoint.Aliases && endpoint.Aliases.length > 0 ? { ...endpoint, Aliases: [] } : endpoint;
+	}
+	return isPrimaryNetworkName(netName, networkMode, attachedNames)
 		? withComposeAliases(endpoint, labels)
 		: endpoint;
 }

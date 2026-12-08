@@ -202,7 +202,8 @@ describe('mapContainerNetworks - what a recreate carries over', () => {
 	});
 
 	test('a single-network container reports no extras', () => {
-		const mapped = mapContainerNetworks({ bridge: { Aliases: ['web'] } }, 'bridge', CID);
+		// A user-defined single network keeps its alias and reports no extras.
+		const mapped = mapContainerNetworks({ app_net: { Aliases: ['web'] } }, 'app_net', CID);
 		expect(mapped.additionalNetworks).toEqual([]);
 		expect(mapped.networkConfigs).toEqual({});
 		expect(mapped.primaryAliases).toEqual(['web']);
@@ -222,12 +223,15 @@ describe('mapContainerNetworks - what a recreate carries over', () => {
 		expect(mapped.additionalNetworks).toEqual(['bridge']);
 
 		// Reversed order: the first one still wins, and the other is an extra exactly once.
+		// "bridge" winning the primary carries no alias (the default bridge refuses them),
+		// but the ordering invariant - it wins, "default" becomes the single extra - holds.
 		const reversed = mapContainerNetworks(
 			{ bridge: networks.bridge, default: networks.default },
 			'bridge',
 			CID
 		);
-		expect(reversed.primaryAliases).toEqual(['other']);
+		expect(reversed.primaryAliases).toBeUndefined();
+		expect(reversed.primaryIpv4Address).toBe('172.17.0.5');
 		expect(reversed.additionalNetworks).toEqual(['default']);
 	});
 
@@ -361,19 +365,23 @@ describe('the default bridge gets no compose service alias', () => {
 	const labels = { 'com.docker.compose.project': 'cloudflared', 'com.docker.compose.service': 'cloudflared' };
 	const id = 'abc123def456';
 
-	test('isDefaultBridge knows it by NetworkMode, on Docker and Podman', () => {
+	test('isDefaultBridge matches only Docker bridge, not podman or a user "default" network', () => {
 		expect(isDefaultBridge('bridge', 'bridge')).toBe(true);
 		expect(isDefaultBridge('bridge', 'default')).toBe(true);
-		expect(isDefaultBridge('podman', 'bridge')).toBe(true);
+		// Podman's default network accepts aliases, so it is NOT the forbidden bridge.
+		expect(isDefaultBridge('podman', 'bridge')).toBe(false);
+		// A compose network named "default" is user-defined and accepts aliases.
+		expect(isDefaultBridge('default', 'default')).toBe(false);
 		expect(isDefaultBridge('cloudflared_default', 'cloudflared_default')).toBe(false);
 		// A user-defined network that happens to be called "bridge" isn't NetworkMode bridge.
 		expect(isDefaultBridge('bridge', 'my_net')).toBe(false);
 	});
 
-	test('a batch or scheduled recreate leaves the bridge endpoint as it was', () => {
+	test('a batch or scheduled recreate adds no alias to the bridge endpoint', () => {
 		const ep = { Aliases: null, NetworkID: 'n1' };
 		expect(recreateEndpointAliases('bridge', ep, 'bridge', ['bridge'], labels)).toBe(ep);
-		expect(recreateEndpointAliases('podman', ep, 'bridge', ['podman'], labels)).toBe(ep);
+		// Podman's default network keeps its service alias.
+		expect(recreateEndpointAliases('podman', { Aliases: ['cloudflared'] }, 'bridge', ['podman'], labels).Aliases).toEqual(['cloudflared']);
 		// A user-defined primary still gets it.
 		expect(recreateEndpointAliases('cloudflared_default', { Aliases: [] as string[] }, 'cloudflared_default', ['cloudflared_default'], labels).Aliases).toEqual(['cloudflared']);
 	});
@@ -384,5 +392,31 @@ describe('the default bridge gets no compose service alias', () => {
 		expect(onBridge.primaryAliases).toBeUndefined();
 		const onOwn = mapContainerNetworks({ cloudflared_default: { Aliases: null } }, 'cloudflared_default', id, compose);
 		expect(onOwn.primaryAliases).toEqual(['cloudflared', 'cloudflared-cloudflared']);
+	});
+});
+
+describe('the default bridge strips an alias the inspect already carries', () => {
+	// Not adding the compose alias is not enough: an endpoint can reach the recreate with an
+	// alias already on it, from the daemon seeding DNSNames (the single path derives aliases
+	// from DNSNames when Aliases is empty) or from a prior inspect, and Docker refuses it on
+	// the bridge all the same. Both paths must STRIP it there, not merely not add one.
+	const labels = { 'com.docker.compose.project': 'cloudflared', 'com.docker.compose.service': 'cloudflared' };
+	const compose = { project: 'cloudflared', service: 'cloudflared' };
+	const id = 'abc123def456';
+
+	test('single update: DNSNames-seeded aliases are dropped on the bridge, kept on a user network', () => {
+		const onBridge = mapContainerNetworks({ bridge: { Aliases: null, DNSNames: ['cloudflared', id] } }, 'bridge', `${id}0000`, compose);
+		expect(onBridge.primaryAliases).toBeUndefined();
+		// The same seeding on a user-defined network is kept.
+		const onOwn = mapContainerNetworks({ cf_net: { Aliases: null, DNSNames: ['cloudflared', id] } }, 'cf_net', `${id}0000`, compose);
+		expect(onOwn.primaryAliases).toContain('cloudflared');
+	});
+
+	test('batch recreate: an existing alias on the bridge endpoint is stripped', () => {
+		const stripped = recreateEndpointAliases('bridge', { Aliases: ['cloudflared'], NetworkID: 'n1' }, 'bridge', ['bridge'], labels);
+		expect(stripped.Aliases).toEqual([]);
+		// A clean bridge endpoint is returned untouched (same reference, no needless clone).
+		const clean = { Aliases: null, NetworkID: 'n1' };
+		expect(recreateEndpointAliases('bridge', clean, 'bridge', ['bridge'], labels)).toBe(clean);
 	});
 });
