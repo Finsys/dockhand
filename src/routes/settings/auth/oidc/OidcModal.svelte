@@ -171,6 +171,7 @@
 					displayNameClaim: formDisplayNameClaim.trim() || 'name',
 					adminClaim: formAdminClaim.trim() || undefined,
 					adminValue: formAdminValue.trim() || undefined,
+					roleMappingsClaim: formRoleMappingsClaim.trim() || 'groups',
 					roleMappings: formRoleMappings.length > 0 ? formRoleMappings.map(m => ({ claimValue: m.claim_value, roleId: m.role_id })) : undefined
 				})
 			});
@@ -428,6 +429,15 @@
 								<Plus class="w-4 h-4" />
 								{m.settings_oidc_add_mapping()}
 							</Button>
+						</div>
+
+						<div class="space-y-2">
+							<Label>{m.settings_oidc_role_mappings_claim_label()}</Label>
+							<Input
+								bind:value={formRoleMappingsClaim}
+								placeholder="groups, roles, etc."
+							/>
+							<p class="text-xs text-muted-foreground">{m.settings_oidc_role_mappings_claim_hint()}</p>
 						</div>
 
 						{#if formRoleMappings.length === 0}
