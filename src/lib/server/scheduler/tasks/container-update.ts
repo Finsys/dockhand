@@ -41,12 +41,13 @@ import {
 	inspectImage
 } from '../../docker';
 import { withPullRetry, withCheckRetry } from '../../pull-retry';
-import type { ImageEnvLabels } from '../../container-env-merge';
+import { oldImageConfigFromInspect, type ImageEnvLabels } from '../../container-env-merge';
 import { getScannerSettings, scanImage, type ScanResult, type VulnerabilitySeverity } from '../../scanner';
 import { sendEventNotification } from '../../notifications';
 import { parseImageNameAndTag, combineScanSummaries, isSystemContainer, isPodmanInfraContainer } from './update-utils';
 import { resolveBlockDecision } from './block-decision';
 import { isUpdateDisabledByLabel, isHiddenByLabel, isDigestWatchDisabledByLabel, isCooldownSkippedByLabel } from '../../container-labels';
+import { networkModeTargetsParent, decideDependentRunOutcome, type DependentReconnectResult } from '../dependent-reconnect-core';
 
 // =============================================================================
 // TYPES
@@ -397,7 +398,7 @@ export async function runContainerUpdate(
 		let oldImageConfig: ImageEnvLabels | null = null;
 		try {
 			const oldImg = await inspectImage(currentImageId, envId) as any;
-			oldImageConfig = { Env: oldImg?.Config?.Env, Labels: oldImg?.Config?.Labels, Cmd: oldImg?.Config?.Cmd ?? null, Entrypoint: oldImg?.Config?.Entrypoint ?? null };
+			oldImageConfig = oldImageConfigFromInspect(oldImg);
 		} catch {
 			// Best-effort; rebase falls back if unavailable.
 		}
@@ -634,10 +635,17 @@ export async function runContainerUpdate(
 			}
 			log(`Successfully updated container: ${containerName}`);
 
+			// The parent updated, but a dependent sharing its network namespace may have
+			// failed to repoint and been left stopped on the dead parent. That is a run
+			// FAILURE even though the parent itself succeeded: record the run as failed and
+			// notify, so an unattended update does not silently strand a container.
+			const depOutcome = decideDependentRunOutcome(result.dependentFailures ?? []);
+
 			await updateScheduleExecution(execution.id, {
-				status: 'success',
+				status: depOutcome.status,
 				completedAt: new Date().toISOString(),
 				duration: Date.now() - startTime,
+				errorMessage: depOutcome.errorMessage,
 				details: buildSuccessDetails(
 					containerName,
 					newDigest,
@@ -652,6 +660,15 @@ export async function runContainerUpdate(
 				message: `Container "${containerName}" was updated to a new image version`,
 				type: 'success'
 			}, envId);
+
+			if (depOutcome.notifyFailure) {
+				log(`WARNING: ${depOutcome.errorMessage}`);
+				await sendEventNotification('auto_update_failed', {
+					title: 'Auto-update left a dependent container stopped',
+					message: `Container "${containerName}" updated, but ${depOutcome.errorMessage}`,
+					type: 'error'
+				}, envId);
+			}
 		} else {
 			throw new Error(result.error || 'Failed to recreate container');
 		}
@@ -735,7 +752,7 @@ export async function recreateContainer(
 	containerName: string,
 	envId?: number,
 	options: RecreateContainerOptions = {}
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; error?: string; dependentFailures?: string[] }> {
 	const { log, imageNameOverride, oldImageConfig, verifiedImageId, verifiedImageReference } = options;
 	try {
 		const containers = await listContainers(true, envId);
@@ -764,11 +781,13 @@ export async function recreateContainer(
 		// children at the new parent. Best-effort and fully isolated: a child failure
 		// NEVER changes the parent's already-successful update. No-op when there are no
 		// such children — the common case pays nothing beyond one already-in-hand id.
+		let dependentFailures: string[] = [];
 		try {
-			const reconnected = await reconnectDependentChildren(oldParentId, containerName, envId, log);
-			if (reconnected > 0) {
-				log?.(`Reconnected ${reconnected} dependent container${reconnected === 1 ? '' : 's'} to the new parent`);
+			const outcome = await reconnectDependentChildren(oldParentId, containerName, envId, log);
+			if (outcome.reconnected > 0) {
+				log?.(`Reconnected ${outcome.reconnected} dependent container${outcome.reconnected === 1 ? '' : 's'} to the new parent`);
 			}
+			dependentFailures = outcome.failed;
 		} catch (e: any) {
 			log?.(`WARNING: dependent-child reconnect step errored (parent update stands): ${e?.message}`);
 		}
@@ -796,7 +815,7 @@ export async function recreateContainer(
 			log?.(`WARNING: container_updated notification failed (update stands): ${e?.message}`);
 		}
 
-		return { success: true };
+		return { success: true, dependentFailures };
 	} catch (error: any) {
 		log?.(`Failed to recreate container: ${error.message}`);
 		return { success: false, error: error.message };
@@ -819,36 +838,37 @@ async function reconnectDependentChildren(
 	envId: number | undefined,
 	log?: (msg: string) => void,
 	visited: Set<string> = new Set()
-): Promise<number> {
-	if (visited.has(oldParentId)) return 0; // cycle guard for A<-B<-C chains
+): Promise<DependentReconnectResult> {
+	if (visited.has(oldParentId)) return { reconnected: 0, failed: [] }; // cycle guard for A<-B<-C chains
 	visited.add(oldParentId);
 
 	const all = await listContainers(true, envId); // include stopped
-	let count = 0;
+	let reconnected = 0;
+	const failed: string[] = [];
 	for (const c of all) {
 		if (c.id === oldParentId) continue;
 		let ci: any;
 		try { ci = await inspectContainer(c.id, envId); } catch { continue; }
 		const mode: string = ci.HostConfig?.NetworkMode || '';
-		if (!mode.startsWith('container:')) continue;
-		const ref = mode.slice('container:'.length);
-		// Match the parent by full id, or defensively by short (12-char) id.
-		if (ref !== oldParentId && ref !== oldParentId.slice(0, 12) && !oldParentId.startsWith(ref)) continue;
+		if (!networkModeTargetsParent(mode, oldParentId)) continue;
 
 		log?.(`Reconnecting dependent container "${c.name}" -> container:${newParentName}`);
 		const oldChildId: string = ci.Id;
 		ci.HostConfig.NetworkMode = `container:${newParentName}`;
 		try {
 			const { Id: newChildId } = await recreateContainerFromInspect(ci, ci.Config.Image, envId, log);
-			count++;
+			reconnected++;
 			// Chain: if this child was itself a parent to others, repoint them too.
 			if (newChildId && newChildId !== oldChildId) {
-				count += await reconnectDependentChildren(oldChildId, c.name, envId, log, visited);
+				const nested = await reconnectDependentChildren(oldChildId, c.name, envId, log, visited);
+				reconnected += nested.reconnected;
+				failed.push(...nested.failed);
 			}
 		} catch (e: any) {
 			log?.(`WARNING: failed to reconnect dependent "${c.name}": ${e?.message}`);
+			failed.push(c.name);
 		}
 	}
-	return count;
+	return { reconnected, failed };
 }
 
