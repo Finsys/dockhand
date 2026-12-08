@@ -11,11 +11,16 @@ import { adoptSelectedStacks, type DiscoveredStack } from '$lib/server/stack-sca
  * resp-200: {adopted:array<string>!, failed:array<{name:string!, error:string!}>!}
  * resp-200-example: {"adopted":["web"],"failed":[]}
  * resp-400: No stacks provided, missing environmentId, or a stack is missing name/composePath
- * resp-403: Permission denied (requires stacks:create)
+ * resp-403: Permission denied (requires stacks:create; administrators only under Enterprise RBAC)
  * resp-500: Unexpected error while adopting stacks
  */
 export const POST: RequestHandler = async ({ request, cookies }) => {
 	const auth = await authorize(cookies);
+	// Adopting or moving a stack points it at files on the host Dockhand runs on, which every
+	// environment shares: admin-only under RBAC, like browsing that host.
+	if (auth.authEnabled && auth.isEnterprise && !auth.isAdmin) {
+		return json({ error: 'Permission denied' }, { status: 403 });
+	}
 
 	try {
 		const body = await request.json();

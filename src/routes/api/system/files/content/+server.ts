@@ -14,7 +14,7 @@ import { isProtectedPath } from '$lib/server/fs-guard';
  * resp-200: {path:string!, content:string!, size:integer!, mtime:string!}
  * resp-200-example: {"path":"/docker/stacks/myapp/compose.yaml","content":"services:\n  app:\n    image: nginx","size":42,"mtime":"2026-07-01T10:00:00.000Z"}
  * resp-400: Path is missing, points to a directory, or the file exceeds 10MB
- * resp-403: Permission denied, or the path is protected
+ * resp-403: Permission denied (an administrator under Enterprise RBAC), or the path is protected
  * resp-404: File not found
  * resp-500: Failed to read file
  */
@@ -24,6 +24,11 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	// Loading a stack's own compose/.env for editing needs stacks:edit; host and
 	// Dockhand secrets are kept unreadable regardless via isProtectedPath below.
 	if (auth.authEnabled && !await auth.can('stacks', 'edit')) {
+		return json({ error: 'Permission denied' }, { status: 403 });
+	}
+	// The host Dockhand runs on is shared by every environment: browsing it is an
+	// instance-level action, admin-only under RBAC.
+	if (auth.authEnabled && auth.isEnterprise && !auth.isAdmin) {
 		return json({ error: 'Permission denied' }, { status: 403 });
 	}
 

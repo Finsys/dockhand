@@ -9,12 +9,17 @@ import { scanExternalPaths, scanPaths, detectRunningStacks } from '$lib/server/s
  * body-example: {"path":"/opt/stacks"}
  * resp-200: {discovered:array<{name:string!}>!, adopted:array<string>!, skipped:array<string>!, errors:array<{path:string!, error:string!}>!}
  * resp-200-example: {"discovered":[{"name":"web"}],"adopted":[],"skipped":[],"errors":[]}
- * resp-403: Permission denied (requires stacks:create)
+ * resp-403: Permission denied (requires stacks:create, and an administrator under Enterprise RBAC)
  * resp-500: Unexpected error while scanning
  */
 export const POST: RequestHandler = async ({ request, cookies }) => {
 	const auth = await authorize(cookies);
 	if (auth.authEnabled && !await auth.can('stacks', 'create')) {
+		return json({ error: 'Permission denied' }, { status: 403 });
+	}
+	// The host Dockhand runs on is shared by every environment: browsing it is an
+	// instance-level action, admin-only under RBAC.
+	if (auth.authEnabled && auth.isEnterprise && !auth.isAdmin) {
 		return json({ error: 'Permission denied' }, { status: 403 });
 	}
 

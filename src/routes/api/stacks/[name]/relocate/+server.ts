@@ -22,7 +22,7 @@ import { deniesEnvScope } from '$lib/server/env-scope';
  * resp-200: {success:boolean!, movedFiles:array<string>!, errors:array<string>, composeContent:string!, rawEnvContent:string!, envVars:array<{key:string!, value:string!, isSecret:boolean!}>!}
  * resp-200-example: {"success":true,"movedFiles":["compose.yaml",".env"],"composeContent":"services: {}","rawEnvContent":"FOO=bar\n","envVars":[{"key":"FOO","value":"bar","isSecret":false}]}
  * resp-400: oldDir and newComposePath are required, or the source directory does not exist
- * resp-403: Permission denied (requires stacks:edit), a supplied path is not allowed, or oldDir is not the stack's current directory, or the environment is missing or out of scope (Enterprise non-admin)
+ * resp-403: Permission denied (requires stacks:edit; administrators only under Enterprise RBAC), a supplied path is not allowed, or oldDir is not the stack's current directory, or the environment is missing or out of scope (Enterprise non-admin)
  * resp-404: No stack source row for this name and environment
  * resp-500: Failed to relocate stack
  */
@@ -36,6 +36,11 @@ export const POST: RequestHandler = async ({ params, request, url, cookies }) =>
 	}
 	if (await deniesEnvScope(auth, envIdNum)) {
 		return json({ error: 'Access denied to this environment' }, { status: 403 });
+	}
+	// Adopting or moving a stack points it at files on the host Dockhand runs on, which every
+	// environment shares: admin-only under RBAC, like browsing that host.
+	if (auth.authEnabled && auth.isEnterprise && !auth.isAdmin) {
+		return json({ error: 'Permission denied' }, { status: 403 });
 	}
 
 	try {

@@ -25,7 +25,7 @@ export interface FileEntry {
  * resp-200: {success:boolean!, path:string!}
  * resp-200-example: {"success":true,"path":"/docker/stacks/myapp"}
  * resp-400: Path is missing, not absolute, or contains ".."
- * resp-403: Permission denied, or the path is protected
+ * resp-403: Permission denied (an administrator under Enterprise RBAC), or the path is protected
  * resp-409: Path already exists
  * resp-500: Failed to create directory
  */
@@ -33,6 +33,11 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	const auth = await authorize(cookies);
 
 	if (auth.authEnabled && !await auth.can('stacks', 'edit')) {
+		return json({ error: 'Permission denied' }, { status: 403 });
+	}
+	// The host Dockhand runs on is shared by every environment: browsing it is an
+	// instance-level action, admin-only under RBAC.
+	if (auth.authEnabled && auth.isEnterprise && !auth.isAdmin) {
 		return json({ error: 'Permission denied' }, { status: 403 });
 	}
 
@@ -80,7 +85,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
  * resp-200: {path:string!, parent:string, entries:array<{name:string!, path:string!, type:string!, size:integer!, mtime:string!, mode:string!}>!}
  * resp-200-example: {"path":"/docker","parent":"/","entries":[{"name":"stacks","path":"/docker/stacks","type":"directory","size":4096,"mtime":"2026-07-01T10:00:00.000Z","mode":"755"}]}
  * resp-400: The path exists but is not a directory
- * resp-403: Permission denied, or the path is protected
+ * resp-403: Permission denied (an administrator under Enterprise RBAC), or the path is protected
  * resp-404: Path not found
  * resp-500: Failed to list directory
  */
@@ -88,6 +93,11 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	const auth = await authorize(cookies);
 
 	if (auth.authEnabled && !await auth.can('stacks', 'edit')) {
+		return json({ error: 'Permission denied' }, { status: 403 });
+	}
+	// The host Dockhand runs on is shared by every environment: browsing it is an
+	// instance-level action, admin-only under RBAC.
+	if (auth.authEnabled && auth.isEnterprise && !auth.isAdmin) {
 		return json({ error: 'Permission denied' }, { status: 403 });
 	}
 

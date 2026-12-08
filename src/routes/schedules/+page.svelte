@@ -59,7 +59,7 @@
 	import VulnerabilityCriteriaBadge from '$lib/components/VulnerabilityCriteriaBadge.svelte';
 	import UpdateSummaryStats from '$lib/components/UpdateSummaryStats.svelte';
 	import ExecutionLogViewer from '$lib/components/ExecutionLogViewer.svelte';
-	import { canAccess } from '$lib/stores/auth';
+	import { canAccess, canManageInstance } from '$lib/stores/auth';
 
 	const canEditSchedules = $derived($canAccess('schedules', 'edit'));
 
@@ -911,6 +911,7 @@
 		}
 	}
 
+	let destroyed = false;
 	onMount(async () => {
 		// Load settings and environments in parallel
 		loadSettings();
@@ -923,6 +924,8 @@
 		// Load initial data from REST immediately for fast display
 		// This ensures we have data even if SSE connection is slow/fails
 		await refreshSchedulesFromRest();
+		// Left before it loaded: onDestroy has run, start nothing.
+		if (destroyed) return;
 
 		// Then connect to SSE for live updates
 		connectToStream();
@@ -935,6 +938,7 @@
 	});
 
 	onDestroy(() => {
+		destroyed = true;
 		document.removeEventListener('visibilitychange', handleVisibilityChange);
 		document.removeEventListener('resume', handleVisibilityChange);
 		if (eventSource) {
@@ -957,10 +961,9 @@
 </svelte:head>
 
 <div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
-	<!-- Header with filters -->
-	<div class="shrink-0 flex flex-wrap justify-between items-center gap-3 min-h-8">
-		<PageHeader icon={Timer} title={m.nav_schedules()} count={filteredSchedules.length} />
-		<div class="flex flex-wrap items-center gap-2">
+	<!-- Header (title + filters all ride in the top bar; nothing renders in-body here). -->
+	<PageHeader icon={Timer} title={m.nav_schedules()} count={filteredSchedules.length}>
+		<div class="flex items-center gap-2">
 			<div class="relative">
 				<Search class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
 				<Input
@@ -1218,7 +1221,7 @@
 				<RefreshCw class="w-3.5 h-3.5 {refreshing ? 'animate-spin' : ''}" />
 			</Button>
 		</div>
-	</div>
+	</PageHeader>
 
 	<!-- DataGrid -->
 	<DataGrid
@@ -1465,7 +1468,7 @@
 							<FileText class="grid-action-icon grid-action-logs text-muted-foreground hover:text-blue-500" />
 						</button>
 					{/if}
-					{#if canEditSchedules}
+					{#if canEditSchedules && (!schedule.isSystem || $canManageInstance)}
 						<button
 							type="button"
 							onclick={(e) => { e.stopPropagation(); toggleScheduleEnabled(schedule); }}
@@ -1479,7 +1482,7 @@
 							{/if}
 						</button>
 					{/if}
-					{#if canRunSchedules}
+					{#if canRunSchedules && (!schedule.isSystem || $canManageInstance)}
 						<button
 							type="button"
 							onclick={(e) => { e.stopPropagation(); triggerSchedule(schedule); }}
