@@ -14,6 +14,7 @@ import { triggerContainerUpdate, triggerScheduledContainerAction, triggerGitStac
 import { getBackupConfig, getBackupDestination } from '$lib/server/db';
 import { runScheduledBackup } from '$lib/server/scheduler/tasks/backup';
 import { runRepoPrune, runRepoCheck, runRepoVerify } from '$lib/server/scheduler/tasks/repo-maintenance';
+import { backupsAllowedIn, denyDestinationOutsideScope } from '$lib/server/backups/route-guards';
 import { authorize } from '$lib/server/authorize';
 import { getAutoUpdateSettingById, getGitStack, getScheduledContainerActionById } from '$lib/server/db';
 import { BACKUPS_ENABLED } from '$lib/server/features';
@@ -25,7 +26,7 @@ import { BACKUPS_ENABLED } from '$lib/server/features';
  * path: id:integer! Schedule id (semantics depend on type) (from GET /api/schedules)
  * resp-200: {success:boolean!, message:string!}
  * resp-400: Invalid schedule id/type, or the triggered task itself reported failure
- * resp-403: Permission denied (container_start/container_stop also need containers start/stop)
+ * resp-403: Permission denied (container_start/container_stop also need containers start/stop; backup types need backups:manage in the config's environment, repo_* types in every environment that uses the destination; system_cleanup and deploy_log_reconcile are for administrators only under Enterprise RBAC)
  * resp-404: Schedule, backup config, or backup destination not found (or backup feature disabled)
  * resp-500: Unexpected error while triggering the schedule
  */
@@ -58,8 +59,8 @@ export const POST: RequestHandler = async ({ params, cookies }) => {
 		const destId = REPO_ID_OFFSET[type] ? scheduleId - REPO_ID_OFFSET[type] : scheduleId;
 
 		// Resolve schedule → environmentId so we can enforce per-env access
-		// before triggering. System schedules (env null) are gated only by
-		// the global schedules:run check above.
+		// before triggering. System schedules (env null) need schedules:run, and an
+		// administrator under Enterprise RBAC.
 		let scheduleEnvId: number | null = null;
 		switch (type) {
 			case 'container_update': {
@@ -93,6 +94,10 @@ export const POST: RequestHandler = async ({ params, cookies }) => {
 				break;
 			case 'system_cleanup':
 			case 'deploy_log_reconcile':
+				// System jobs run for the whole instance: admin-only under RBAC.
+				if (auth.authEnabled && auth.isEnterprise && !auth.isAdmin) {
+					return json({ error: 'Permission denied' }, { status: 403 });
+				}
 				scheduleEnvId = null;
 				break;
 			case 'backup': {
@@ -101,15 +106,20 @@ export const POST: RequestHandler = async ({ params, cookies }) => {
 				const config = await getBackupConfig(scheduleId);
 				if (!config) return json({ error: 'Backup config not found' }, { status: 404 });
 				scheduleEnvId = config.environmentId;
+				if (config.environmentId && auth.isEnterprise && !(await backupsAllowedIn(auth, 'manage', config.environmentId))) {
+					return json({ error: 'Permission denied' }, { status: 403 });
+				}
 				break;
 			}
 			case 'repo_prune':
 			case 'repo_check':
 			case 'repo_verify': {
-				// Repo maintenance is destination-scoped, not env-scoped. Validate the
-				// (decoded) destination exists; access is gated by schedules:run only.
+				// Repo maintenance is destination-scoped: backups:manage is needed in every
+				// environment whose configs use the destination.
 				const dest = await getBackupDestination(destId);
 				if (!dest) return json({ error: 'Destination not found' }, { status: 404 });
+				const outOfScope = await denyDestinationOutsideScope(auth, destId);
+				if (outOfScope) return outOfScope;
 				scheduleEnvId = null;
 				break;
 			}
@@ -119,6 +129,9 @@ export const POST: RequestHandler = async ({ params, cookies }) => {
 
 		const envDenied = await auth.requireEnvAccess(scheduleEnvId);
 		if (envDenied) return envDenied;
+		// In the schedule's own environment: a role scoped to another one does not count.
+		const envPermissionDenied = await auth.requirePermission('schedules', 'run', scheduleEnvId ?? undefined);
+		if (envPermissionDenied) return envPermissionDenied;
 
 		let result: { success: boolean; executionId?: number; error?: string };
 

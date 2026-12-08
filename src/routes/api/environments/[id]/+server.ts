@@ -39,6 +39,9 @@ export const GET: RequestHandler = async ({ params, cookies }) => {
 	const id = parseInt(params.id);
 	const envAccessDenied = await auth.requireEnvAccess(id);
 	if (envAccessDenied) return envAccessDenied;
+	// The permission must hold IN this environment: a role scoped to another one does not count.
+	const envPermissionDenied = await auth.requirePermission('environments', 'view', id);
+	if (envPermissionDenied) return envPermissionDenied;
 
 	try {
 		const env = await getEnvironment(id);
@@ -87,6 +90,9 @@ export const PUT: RequestHandler = async (event) => {
 	const id = parseInt(params.id);
 	const envAccessDenied = await auth.requireEnvAccess(id);
 	if (envAccessDenied) return envAccessDenied;
+	// The permission must hold IN this environment: a role scoped to another one does not count.
+	const envPermissionDenied = await auth.requirePermission('environments', 'edit', id);
+	if (envPermissionDenied) return envPermissionDenied;
 
 	try {
 		// Get old values before update for diff

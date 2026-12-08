@@ -55,6 +55,8 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 			}
 			const noAccess = await auth.requireEnvAccess(environmentId);
 			if (noAccess) return noAccess;
+			const notInEnv = await auth.requirePermission('notifications', 'test', environmentId);
+			if (notInEnv) return notInEnv;
 		}
 
 		// Validate event type - NOTIFICATION_EVENT_TYPES is array of {id, label, ...}

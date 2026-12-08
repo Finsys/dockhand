@@ -32,7 +32,7 @@ export const GET: RequestHandler = async ({ params, url, cookies, request }) => 
 	if (isNaN(destinationId)) return json({ error: 'Invalid destinationId' }, { status: 400 });
 
 	// (HIGH #8) Enforce per-environment access on the snapshot's owning env.
-	const envDenied = await guardSnapshotEnvAccess(auth, destinationId, snapshotId);
+	const envDenied = await guardSnapshotEnvAccess(auth, destinationId, snapshotId, 'view');
 	if (envDenied) return envDenied;
 
 	// Job-polling: reading metadata runs `restic dump` which a proxy would abort at ~15s.

@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
-import { requireBackups } from '$lib/server/backups/route-guards';
+import { requireBackups, denyDestinationOutsideScope } from '$lib/server/backups/route-guards';
 import { auditBackupDestination } from '$lib/server/audit';
 import { getBackupDestination } from '$lib/server/db';
 import { verifyBackup } from '$lib/server/backups';
@@ -27,6 +27,8 @@ export const POST: RequestHandler = async (event) => {
 
 	const destinationId = parseInt(params.id);
 	if (isNaN(destinationId)) return json({ error: 'Invalid destination ID' }, { status: 400 });
+	const outOfScope = await denyDestinationOutsideScope(auth, destinationId);
+	if (outOfScope) return outOfScope;
 
 	const body = await request.json().catch(() => ({}));
 	const dataSubset = body.dataSubset || '5%';

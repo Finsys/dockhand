@@ -9,7 +9,7 @@
  * enforces per-env access. Fails CLOSED when the env can't be resolved.
  */
 import { resolveSnapshotEnvId, filterSnapshotsByAccessibleEnv } from './index';
-import { getBackupConfig } from '../db';
+import { getBackupConfig, getBackupConfigs } from '../db';
 import type { AuthorizationContext } from '../authorize';
 import type { BackupConfig } from '../db';
 
@@ -40,6 +40,16 @@ export async function requireBackups(
 }
 
 /**
+ * May the caller use backups in this environment: access to it AND `backups:<action>`
+ * granted for it. Checking the permission without the environment would let a role
+ * scoped to another environment stand in for this one.
+ */
+export async function backupsAllowedIn(auth: AuthorizationContext, action: 'view' | 'manage', environmentId: number): Promise<boolean> {
+	if (!(await auth.canAccessEnvironment(environmentId))) return false;
+	return !auth.authEnabled || (await auth.can('backups', action, environmentId));
+}
+
+/**
  * Load a backup config by id AND enforce per-environment access in ONE call, so
  * a config-scoped route cannot forget the env gate. Returns either the config or
  * a Response to return verbatim (404 not-found / 400 bad-id / 403 env-denied).
@@ -52,7 +62,8 @@ export async function requireBackups(
  */
 export async function loadConfigGateEnv(
 	idParam: string,
-	auth: AuthorizationContext
+	auth: AuthorizationContext,
+	action: 'view' | 'manage'
 ): Promise<{ config: BackupConfig } | { response: Response }> {
 	const id = parseInt(idParam);
 	if (isNaN(id)) return { response: json({ error: 'Invalid ID' }, { status: 400 }) };
@@ -60,7 +71,7 @@ export async function loadConfigGateEnv(
 	const config = await getBackupConfig(id);
 	if (!config) return { response: json({ error: 'Config not found' }, { status: 404 }) };
 
-	if (config.environmentId && auth.isEnterprise && !(await auth.canAccessEnvironment(config.environmentId))) {
+	if (config.environmentId && auth.isEnterprise && !(await backupsAllowedIn(auth, action, config.environmentId))) {
 		return { response: json({ error: 'Access denied to this environment' }, { status: 403 }) };
 	}
 	return { config };
@@ -74,7 +85,8 @@ export async function loadConfigGateEnv(
 export async function guardSnapshotEnvAccess(
 	auth: AuthorizationContext,
 	destinationId: number,
-	snapshotId: string
+	snapshotId: string,
+	action: 'view' | 'manage' = 'view'
 ): Promise<Response | null> {
 	// Only enterprise applies per-environment scoping; elsewhere backups:view already
 	// grants full access and there are no per-env boundaries to enforce.
@@ -95,7 +107,7 @@ export async function guardSnapshotEnvAccess(
 	// envId === null means an unscoped ('local') snapshot — no env gate to apply.
 	if (resolution.envId == null) return null;
 
-	if (!(await auth.canAccessEnvironment(resolution.envId))) {
+	if (!(await backupsAllowedIn(auth, action, resolution.envId))) {
 		return json({ error: 'Environment access denied' }, { status: 403 });
 	}
 	return null;
@@ -114,5 +126,25 @@ export async function filterSnapshotsByEnvAccess<T extends { tags?: string[] }>(
 ): Promise<T[]> {
 	if (!auth.isEnterprise || snapshots.length === 0) return snapshots;
 	const tagged = snapshots.map((s) => ({ ...s, tags: s.tags ?? [] }));
-	return filterSnapshotsByAccessibleEnv(tagged, (envId) => auth.canAccessEnvironment(envId));
+	return filterSnapshotsByAccessibleEnv(tagged, (envId) => backupsAllowedIn(auth, 'view', envId));
 }
+
+/**
+ * Destinations are not environment-scoped: acting on one (maintenance, edit, delete, key
+ * rotation) reaches every environment whose configs use it, so the caller needs
+ * backups:manage in each of them. Returns the 403 to send, or null.
+ */
+export async function denyDestinationOutsideScope(auth: AuthorizationContext, destinationId: number): Promise<Response | null> {
+	if (!auth.isEnterprise) return null;
+	const configs = await getBackupConfigs();
+	const envIds = [...new Set(
+		configs.filter((c) => c.destinationId === destinationId && c.environmentId).map((c) => c.environmentId as number)
+	)];
+	for (const envId of envIds) {
+		if (!(await backupsAllowedIn(auth, 'manage', envId))) {
+			return json({ error: 'Access denied to an environment using this destination' }, { status: 403 });
+		}
+	}
+	return null;
+}
+

@@ -6,7 +6,7 @@
 
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { filterByAccessibleEnv } from '$lib/server/env-scope-filter';
+import { visibleSchedules } from '$lib/server/schedule-visibility';
 import {
 	getEnabledAutoUpdateSettings,
 	getEnabledAutoUpdateGitStacks,
@@ -445,12 +445,8 @@ export const GET: RequestHandler = async ({ cookies }) => {
 		);
 		schedules.push(...sysSchedules);
 
-		// Filter by per-env access (enterprise): caller sees only schedules
-		// for envs they can access, plus all system schedules (env null).
-		// Free edition / admin: getAccessibleEnvironmentIds returns null,
-		// no filtering applied.
-		const accessibleEnvIds = await auth.getAccessibleEnvironmentIds();
-		const filtered = filterByAccessibleEnv(schedules, accessibleEnvIds);
+		// Enterprise: reachable environments only, and per environment only the types the caller may view there.
+		const filtered = await visibleSchedules(auth, schedules);
 
 		// Sort: system jobs last, then by name
 		filtered.sort((a, b) => {

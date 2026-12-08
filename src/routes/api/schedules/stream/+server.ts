@@ -24,7 +24,7 @@ import { getNextRun, getSystemSchedules } from '$lib/server/scheduler';
 import { getGlobalScannerDefaults, getScannerSettingsWithDefaults } from '$lib/server/scanner';
 import { authorize } from '$lib/server/authorize';
 import type { ScheduleInfo } from '../+server';
-import { filterByAccessibleEnv } from '$lib/server/env-scope-filter';
+import { visibleSchedules } from '$lib/server/schedule-visibility';
 import { containerActionScheduleRows } from '$lib/server/scheduled-actions-list';
 
 async function getSchedulesData(): Promise<ScheduleInfo[]> {
@@ -434,7 +434,7 @@ export const GET: RequestHandler = async ({ cookies }) => {
 			while (!initialDataSent && retryCount <= maxRetries && !controllerClosed) {
 				try {
 					// The same per-environment scoping as GET /api/schedules, re-read on every poll.
-					const schedules = filterByAccessibleEnv(await getSchedulesData(), await auth.getAccessibleEnvironmentIds());
+					const schedules = await visibleSchedules(auth, await getSchedulesData());
 
 					// Check if still connected before sending
 					if (controllerClosed) {
@@ -484,7 +484,7 @@ export const GET: RequestHandler = async ({ cookies }) => {
 				isPolling = true;
 				try {
 					// The same per-environment scoping as GET /api/schedules, re-read on every poll.
-					const schedules = filterByAccessibleEnv(await getSchedulesData(), await auth.getAccessibleEnvironmentIds());
+					const schedules = await visibleSchedules(auth, await getSchedulesData());
 					safeEnqueue(`event: schedules\ndata: ${JSON.stringify({ schedules })}\n\n`);
 				} catch (error) {
 					console.error('[Schedules Stream] Failed to get schedules during poll:', error);

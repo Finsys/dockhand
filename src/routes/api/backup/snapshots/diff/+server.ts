@@ -36,9 +36,9 @@ export const GET: RequestHandler = async ({ url, cookies, request }) => {
 
 	// (HIGH #8) Enforce per-environment access on BOTH snapshots' owning env.
 	const destinationId = parseInt(destId);
-	const deniedA = await guardSnapshotEnvAccess(auth, destinationId, snapA);
+	const deniedA = await guardSnapshotEnvAccess(auth, destinationId, snapA, 'view');
 	if (deniedA) return deniedA;
-	const deniedB = await guardSnapshotEnvAccess(auth, destinationId, snapB);
+	const deniedB = await guardSnapshotEnvAccess(auth, destinationId, snapB, 'view');
 	if (deniedB) return deniedB;
 
 	// Job-polling: `restic diff` runs two restic reads a proxy would abort at ~15s.

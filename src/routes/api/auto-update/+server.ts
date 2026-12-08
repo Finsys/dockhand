@@ -30,6 +30,9 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 
 		const envDenied = await auth.requireEnvAccess(envId);
 		if (envDenied) return envDenied;
+		// The permission must hold IN this environment: a role scoped to another one does not count.
+		const envPermissionDenied = await auth.requirePermission('schedules', 'view', envId);
+		if (envPermissionDenied) return envPermissionDenied;
 
 		const settings = await getAutoUpdateSettings(envId);
 
@@ -37,12 +40,20 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		// answers for a named one, so the answer is narrowed to what this caller may
 		// actually see. Null means no restriction (admin, free edition, auth off).
 		const accessible = envId === undefined ? await auth.getAccessibleEnvironmentIds() : null;
-		const visible =
+		let visible =
 			accessible === null
 				? settings
 				: settings.filter(
 						(s) => s.environmentId === null || accessible.includes(s.environmentId)
 					);
+		// ...and only environments where schedules:view is granted in that environment.
+		if (envId === undefined && auth.authEnabled && auth.isEnterprise && !auth.isAdmin) {
+			const allowed = new Map<number, boolean>();
+			for (const id of new Set(visible.map((s) => s.environmentId).filter((id): id is number => id !== null))) {
+				allowed.set(id, await auth.can('schedules', 'view', id));
+			}
+			visible = visible.filter((s) => s.environmentId === null || allowed.get(s.environmentId));
+		}
 
 		// Convert to a map keyed by container name for efficient frontend lookup
 		const settingsMap: Record<string, {

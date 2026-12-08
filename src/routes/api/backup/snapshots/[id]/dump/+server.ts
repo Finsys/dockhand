@@ -38,7 +38,7 @@ export const GET: RequestHandler = async ({ params, url, cookies, request }) => 
 
 	// (HIGH #8) Enforce per-environment access on the snapshot's OWNING env,
 	// resolved server-side from its tag — not a caller-supplied param.
-	const envDenied = await guardSnapshotEnvAccess(auth, destinationId, snapshotId);
+	const envDenied = await guardSnapshotEnvAccess(auth, destinationId, snapshotId, 'view');
 	if (envDenied) return envDenied;
 
 	const path = url.searchParams.get('path');

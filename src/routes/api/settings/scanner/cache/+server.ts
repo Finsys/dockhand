@@ -6,6 +6,7 @@ import { getEnvironments } from '$lib/server/db';
 /**
  * @openapi
  * summary: Clear the vulnerability-scanner cache (local volumes/bind-mount dirs plus each remote environment's scanner volume)
+ * description: The local cache is shared by every environment, so under Enterprise RBAC only an administrator clears it; others clear the environments where they hold settings:edit.
  * resp-200: {success:boolean!, removedVolumes:array<string>!, removedDirs:array<string>!, skippedEnvironments:array<string>!}
  * resp-403: Permission denied
  * resp-500: Failed to clear scanner cache
@@ -24,10 +25,15 @@ export const DELETE: RequestHandler = async ({ cookies }) => {
 		// must not clear the cache (and reach the Docker daemon) of environments outside
 		// its scope. null = all environments (admin / unscoped).
 		const accessibleIds = await auth.getAccessibleEnvironmentIds();
-		const envs = accessibleIds === null ? allEnvs : allEnvs.filter((e) => accessibleIds.includes(e.id));
+		const reachable = accessibleIds === null ? allEnvs : allEnvs.filter((e) => accessibleIds.includes(e.id));
+		// ...and only those where settings:edit is granted in that environment.
+		const envs = [];
+		for (const e of reachable) if (!auth.authEnabled || (await auth.can('settings', 'edit', e.id))) envs.push(e);
 
-		// Clean local cache (volumes + bind mount dirs)
-		const result = await cleanupScannerCache();
+		// The local cache (volumes + bind mount dirs) is shared by every environment: an
+		// instance-wide action, admin-only under RBAC.
+		const instanceWide = !auth.authEnabled || !auth.isEnterprise || auth.isAdmin;
+		const result = instanceWide ? await cleanupScannerCache() : { volumes: [] as string[], dirs: [] as string[] };
 
 		// Clean remote environment volumes
 		const skippedEnvs: string[] = [];

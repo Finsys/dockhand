@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
-import { requireBackups } from '$lib/server/backups/route-guards';
+import { requireBackups, denyDestinationOutsideScope } from '$lib/server/backups/route-guards';
 import { auditBackupDestination } from '$lib/server/audit';
 import { getBackupDestination, updateBackupDestinationTestStatus } from '$lib/server/db';
 import { initRepository } from '$lib/server/backups';
@@ -11,7 +11,7 @@ import { initRepository } from '$lib/server/backups';
  *
  * @openapi
  * summary: Initialize the restic repository for a destination and record the resulting test status
- * description: Permission denial (403, "backups:manage") is produced by the shared requireBackups route guard.
+ * description: Permission denial (403) is produced by the shared route guards - backups:manage, needed in every environment whose configs use this destination (enterprise).
  * path: id:integer! Backup destination id (from GET /api/backup/destinations)
  * resp-200: Returns { success: true, message } when the repository is initialized
  * resp-200-example: {"success":true,"message":"Repository initialized"}
@@ -27,6 +27,8 @@ export const POST: RequestHandler = async (event) => {
 
 	const id = parseInt(params.id);
 	if (isNaN(id)) return json({ error: 'Invalid ID' }, { status: 400 });
+	const outOfScope = await denyDestinationOutsideScope(auth, id);
+	if (outOfScope) return outOfScope;
 
 	const dest = await getBackupDestination(id);
 	if (!dest) return json({ error: 'Destination not found' }, { status: 404 });

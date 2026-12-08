@@ -22,6 +22,7 @@ import {
 	updateBackupDestination
 } from '$lib/server/db';
 import { unregisterSchedule, registerContainerActionSchedules, unregisterContainerActionSchedules } from '$lib/server/scheduler';
+import { backupsAllowedIn, denyDestinationOutsideScope } from '$lib/server/backups/route-guards';
 import { authorize } from '$lib/server/authorize';
 
 /**
@@ -31,7 +32,7 @@ import { authorize } from '$lib/server/authorize';
  * path: id:integer! Schedule id (semantics depend on type — container/git-stack/backup-config id, environment id, or a synthetic repo-policy id) (from GET /api/schedules)
  * resp-200: {success:boolean!}
  * resp-400: Invalid schedule id, invalid/unsupported type, or system_cleanup (cannot be removed)
- * resp-403: Permission denied (removing one container start/stop time while the other stays also needs containers start and stop)
+ * resp-403: Permission denied (removing one container start/stop time while the other stays also needs containers start and stop; backup types need backups:manage in the config's environment, repo_* types in every environment that uses the destination)
  * resp-404: Schedule (or backup destination, for repo_* types) not found
  * resp-409: A container start/stop set by the container's labels; remove the label instead
  * resp-500: Unexpected error while deleting the schedule
@@ -56,6 +57,9 @@ export const DELETE: RequestHandler = async ({ params, cookies }) => {
 			if (schedule) {
 				const envDenied = await auth.requireEnvAccess(schedule.environmentId);
 				if (envDenied) return envDenied;
+				// In the schedule's own environment: a role scoped to another one does not count.
+				const envPermissionDenied = await auth.requirePermission('schedules', 'edit', schedule.environmentId ?? undefined);
+				if (envPermissionDenied) return envPermissionDenied;
 				await deleteAutoUpdateSchedule(schedule.containerName, schedule.environmentId ?? undefined);
 				// Unregister from croner
 				unregisterSchedule(scheduleId, 'container_update');
@@ -69,6 +73,9 @@ export const DELETE: RequestHandler = async ({ params, cookies }) => {
 			}
 			const envDenied = await auth.requireEnvAccess(row.environmentId);
 			if (envDenied) return envDenied;
+			// In the schedule's own environment: a role scoped to another one does not count.
+			const envPermissionDenied = await auth.requirePermission('schedules', 'edit', row.environmentId ?? undefined);
+			if (envPermissionDenied) return envPermissionDenied;
 			if (row.source === 'label') {
 				return json({ error: 'Set by the container\'s dockhand.start.at / dockhand.stop.at labels; remove the label instead' }, { status: 409 });
 			}
@@ -97,6 +104,9 @@ export const DELETE: RequestHandler = async ({ params, cookies }) => {
 			}
 			const envDenied = await auth.requireEnvAccess(stack.environmentId);
 			if (envDenied) return envDenied;
+			// In the schedule's own environment: a role scoped to another one does not count.
+			const envPermissionDenied = await auth.requirePermission('schedules', 'edit', stack.environmentId ?? undefined);
+			if (envPermissionDenied) return envPermissionDenied;
 			// Disable auto-update for git stack (don't delete the stack itself)
 			await updateGitStack(scheduleId, {
 				autoUpdate: false,
@@ -111,6 +121,9 @@ export const DELETE: RequestHandler = async ({ params, cookies }) => {
 			// Delete env update check settings (scheduleId is environmentId)
 			const envDenied = await auth.requireEnvAccess(scheduleId);
 			if (envDenied) return envDenied;
+			// In the schedule's own environment: a role scoped to another one does not count.
+			const envPermissionDenied = await auth.requirePermission('schedules', 'edit', scheduleId ?? undefined);
+			if (envPermissionDenied) return envPermissionDenied;
 			await deleteEnvUpdateCheckSettings(scheduleId);
 			unregisterSchedule(scheduleId, 'env_update_check');
 			return json({ success: true });
@@ -119,6 +132,9 @@ export const DELETE: RequestHandler = async ({ params, cookies }) => {
 			// Delete image prune settings (scheduleId is environmentId)
 			const envDenied = await auth.requireEnvAccess(scheduleId);
 			if (envDenied) return envDenied;
+			// In the schedule's own environment: a role scoped to another one does not count.
+			const envPermissionDenied = await auth.requirePermission('schedules', 'edit', scheduleId ?? undefined);
+			if (envPermissionDenied) return envPermissionDenied;
 			await deleteImagePruneSettings(scheduleId);
 			unregisterSchedule(scheduleId, 'image_prune');
 			return json({ success: true });
@@ -127,6 +143,9 @@ export const DELETE: RequestHandler = async ({ params, cookies }) => {
 			// Delete build cache prune settings (scheduleId is environmentId)
 			const envDenied = await auth.requireEnvAccess(scheduleId);
 			if (envDenied) return envDenied;
+			// In the schedule's own environment: a role scoped to another one does not count.
+			const envPermissionDenied = await auth.requirePermission('schedules', 'edit', scheduleId ?? undefined);
+			if (envPermissionDenied) return envPermissionDenied;
 			await deleteBuildCachePruneSettings(scheduleId);
 			unregisterSchedule(scheduleId, 'build_cache_prune');
 			return json({ success: true });
@@ -138,6 +157,12 @@ export const DELETE: RequestHandler = async ({ params, cookies }) => {
 			}
 			const envDenied = await auth.requireEnvAccess(cfg.environmentId);
 			if (envDenied) return envDenied;
+			// In the schedule's own environment: a role scoped to another one does not count.
+			const envPermissionDenied = await auth.requirePermission('schedules', 'edit', cfg.environmentId ?? undefined);
+			if (envPermissionDenied) return envPermissionDenied;
+			if (cfg.environmentId && auth.isEnterprise && !(await backupsAllowedIn(auth, 'manage', cfg.environmentId))) {
+				return json({ error: 'Permission denied' }, { status: 403 });
+			}
 			await deleteBackupConfig(scheduleId);
 			unregisterSchedule(scheduleId, 'backup');
 			return json({ success: true });
@@ -154,6 +179,8 @@ export const DELETE: RequestHandler = async ({ params, cookies }) => {
 			if (!dest) {
 				return json({ error: 'Destination not found' }, { status: 404 });
 			}
+			const outOfScope = await denyDestinationOutsideScope(auth, destId);
+			if (outOfScope) return outOfScope;
 			const policies = dest.policies
 				? (() => { try { return JSON.parse(dest.policies); } catch { return {}; } })()
 				: {};

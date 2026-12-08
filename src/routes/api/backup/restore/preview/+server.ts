@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
-import { requireBackups } from '$lib/server/backups/route-guards';
+import { requireBackups, backupsAllowedIn } from '$lib/server/backups/route-guards';
 import { previewSnapshot, previewRestoreTargets } from '$lib/server/backups';
 import { validateSnapshotId } from '$lib/server/docker-validation';
 import { guardSnapshotEnvAccess } from '$lib/server/backups/route-guards';
@@ -32,11 +32,11 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	const invalidSnap = validateSnapshotId(body.snapshotId);
 	if (invalidSnap) return invalidSnap;
 
-	if (body.environmentId && auth.isEnterprise && !await auth.canAccessEnvironment(body.environmentId)) {
+	if (body.environmentId && auth.isEnterprise && !await backupsAllowedIn(auth, 'view', body.environmentId)) {
 		return json({ error: 'Access denied to target environment' }, { status: 403 });
 	}
 	// Gate on the snapshot's owning environment (server-resolved, fail-closed).
-	const denied = await guardSnapshotEnvAccess(auth, body.destinationId, body.snapshotId);
+	const denied = await guardSnapshotEnvAccess(auth, body.destinationId, body.snapshotId, 'view');
 	if (denied) return denied;
 
 	// Job-polling: the preview runs restic (verify-ownership + ls/dump) and, with a mode,
@@ -44,7 +44,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	// request at ~15s and SIGTERM the restic mid-op (the "wrong password / signal terminated"
 	// red herrings). Returning {jobId} immediately keeps the connection alive; the client polls.
 	return jobResult(request, async () => {
-		const access = { isEnterprise: auth.isEnterprise, canAccessEnvironment: (id: number) => auth.canAccessEnvironment(id) };
+		const access = { isEnterprise: auth.isEnterprise, canAccessEnvironment: (id: number) => backupsAllowedIn(auth, 'view', id) };
 		const preview = await previewSnapshot(body.destinationId, body.snapshotId, access);
 		// When the caller supplies a restore mode, ALSO resolve the exact on-disk targets and probe
 		// them on the target host (the same computation the real restore uses). Absent `mode` keeps

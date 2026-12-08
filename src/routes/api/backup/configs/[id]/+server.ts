@@ -27,7 +27,7 @@ export const GET: RequestHandler = async ({ params, cookies }) => {
 
 	// (audit LOW #41) Env-scope the single-config read too — the LIST endpoint
 	// already filters, but this direct fetch leaked a config for an off-limits env.
-	const gated = await loadConfigGateEnv(params.id, auth);
+	const gated = await loadConfigGateEnv(params.id, auth, 'view');
 	if ('response' in gated) return gated.response;
 
 	return json(gated.config);
@@ -54,7 +54,7 @@ export const PUT: RequestHandler = async (event) => {
 	if (denied) return denied;
 
 	// Environment access check (enterprise RBAC). Config's env is fixed at creation.
-	const gated = await loadConfigGateEnv(params.id, auth);
+	const gated = await loadConfigGateEnv(params.id, auth, 'manage');
 	if ('response' in gated) return gated.response;
 	const existing = gated.config;
 	const id = existing.id;
@@ -147,7 +147,7 @@ export const DELETE: RequestHandler = async (event) => {
 	if (denied) return denied;
 
 	// Environment access check (enterprise RBAC). Config's env is fixed at creation.
-	const gated = await loadConfigGateEnv(params.id, auth);
+	const gated = await loadConfigGateEnv(params.id, auth, 'manage');
 	if ('response' in gated) return gated.response;
 	const existing = gated.config;
 	const id = existing.id;

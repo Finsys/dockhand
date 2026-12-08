@@ -7,6 +7,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getAutoUpdateSettingById, updateAutoUpdateSettingById, getScheduledContainerActionById, setScheduledContainerActionEnabled, getGitStack, updateGitStack, getEnvUpdateCheckSettings, setEnvUpdateCheckSettings, getImagePruneSettings, setImagePruneSettings, getBuildCachePruneSettings, setBuildCachePruneSettings, getBackupConfig, updateBackupConfig, getBackupDestination, updateBackupDestination } from '$lib/server/db';
 import { registerSchedule, unregisterSchedule, registerContainerActionSchedules, unregisterContainerActionSchedules } from '$lib/server/scheduler';
+import { backupsAllowedIn, denyDestinationOutsideScope } from '$lib/server/backups/route-guards';
 import { authorize } from '$lib/server/authorize';
 import { auditBackup, auditBackupDestination } from '$lib/server/audit';
 
@@ -17,7 +18,7 @@ import { auditBackup, auditBackupDestination } from '$lib/server/audit';
  * path: id:integer! Schedule id (semantics depend on type) (from GET /api/schedules)
  * resp-200: {success:boolean!, enabled:boolean!}
  * resp-400: Invalid schedule id, unsupported type, or system_cleanup/deploy_log_reconcile (cannot be paused)
- * resp-403: Permission denied (switching a container start/stop on also needs containers start and stop)
+ * resp-403: Permission denied (switching a container start/stop on also needs containers start and stop; backup types need backups:manage in the config's environment, repo_* types in every environment that uses the destination)
  * resp-404: Schedule, backup config, or backup destination not found
  * resp-500: Unexpected error while toggling the schedule
  */
@@ -43,6 +44,9 @@ export const POST: RequestHandler = async (event) => {
 			}
 			const envDenied = await auth.requireEnvAccess(setting.environmentId);
 			if (envDenied) return envDenied;
+			// In the schedule's own environment: a role scoped to another one does not count.
+			const envPermissionDenied = await auth.requirePermission('schedules', 'edit', setting.environmentId ?? undefined);
+			if (envPermissionDenied) return envPermissionDenied;
 
 			const newEnabled = !setting.enabled;
 			await updateAutoUpdateSettingById(scheduleId, {
@@ -85,6 +89,9 @@ export const POST: RequestHandler = async (event) => {
 			}
 			const envDenied = await auth.requireEnvAccess(stack.environmentId);
 			if (envDenied) return envDenied;
+			// In the schedule's own environment: a role scoped to another one does not count.
+			const envPermissionDenied = await auth.requirePermission('schedules', 'edit', stack.environmentId ?? undefined);
+			if (envPermissionDenied) return envPermissionDenied;
 
 			const newEnabled = !stack.autoUpdate;
 			await updateGitStack(scheduleId, {
@@ -103,6 +110,9 @@ export const POST: RequestHandler = async (event) => {
 			// scheduleId is environmentId for env update check
 			const envDenied = await auth.requireEnvAccess(scheduleId);
 			if (envDenied) return envDenied;
+			// In the schedule's own environment: a role scoped to another one does not count.
+			const envPermissionDenied = await auth.requirePermission('schedules', 'edit', scheduleId ?? undefined);
+			if (envPermissionDenied) return envPermissionDenied;
 			const config = await getEnvUpdateCheckSettings(scheduleId);
 			if (!config) {
 				return json({ error: 'Schedule not found' }, { status: 404 });
@@ -126,6 +136,9 @@ export const POST: RequestHandler = async (event) => {
 			// scheduleId is environmentId for image prune
 			const envDenied = await auth.requireEnvAccess(scheduleId);
 			if (envDenied) return envDenied;
+			// In the schedule's own environment: a role scoped to another one does not count.
+			const envPermissionDenied = await auth.requirePermission('schedules', 'edit', scheduleId ?? undefined);
+			if (envPermissionDenied) return envPermissionDenied;
 			const config = await getImagePruneSettings(scheduleId);
 			if (!config) {
 				return json({ error: 'Schedule not found' }, { status: 404 });
@@ -149,6 +162,9 @@ export const POST: RequestHandler = async (event) => {
 			// scheduleId is environmentId for build cache prune
 			const envDenied = await auth.requireEnvAccess(scheduleId);
 			if (envDenied) return envDenied;
+			// In the schedule's own environment: a role scoped to another one does not count.
+			const envPermissionDenied = await auth.requirePermission('schedules', 'edit', scheduleId ?? undefined);
+			if (envPermissionDenied) return envPermissionDenied;
 			const config = await getBuildCachePruneSettings(scheduleId);
 			if (!config) {
 				return json({ error: 'Schedule not found' }, { status: 404 });
@@ -175,6 +191,12 @@ export const POST: RequestHandler = async (event) => {
 			}
 			const envDenied = await auth.requireEnvAccess(config.environmentId);
 			if (envDenied) return envDenied;
+			// In the schedule's own environment: a role scoped to another one does not count.
+			const envPermissionDenied = await auth.requirePermission('schedules', 'edit', config.environmentId ?? undefined);
+			if (envPermissionDenied) return envPermissionDenied;
+			if (config.environmentId && auth.isEnterprise && !(await backupsAllowedIn(auth, 'manage', config.environmentId))) {
+				return json({ error: 'Permission denied' }, { status: 403 });
+			}
 
 			const newEnabled = !config.enabled;
 			await updateBackupConfig(scheduleId, { enabled: newEnabled });
@@ -201,6 +223,8 @@ export const POST: RequestHandler = async (event) => {
 			if (!dest) {
 				return json({ error: 'Destination not found' }, { status: 404 });
 			}
+			const outOfScope = await denyDestinationOutsideScope(auth, destId);
+			if (outOfScope) return outOfScope;
 
 			const policies = dest.policies
 				? (() => { try { return JSON.parse(dest.policies); } catch { return {}; } })()

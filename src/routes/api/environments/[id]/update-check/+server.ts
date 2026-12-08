@@ -1,4 +1,6 @@
 import { json } from '@sveltejs/kit';
+import { isValidCron } from '$lib/server/scheduler/cron-utils';
+import { isVulnerabilityCriteria } from '$lib/vulnerability-criteria';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
 import {
@@ -18,7 +20,7 @@ import { parseMinimumReleaseAgeHours } from '$lib/server/minimum-release-age-cor
  * path: id:integer! Environment id (from GET /api/environments)
  * resp-200: {settings:{enabled:boolean!, cron:string!, autoUpdate:boolean!, vulnerabilityCriteria:string!, minimumReleaseAgeHours:number!, minimumReleaseAgeOverride:boolean!, minimumReleaseAgeOverridden:boolean!}!}
  * resp-200-example: {"settings":{"enabled":false,"cron":"0 4 * * *","autoUpdate":false,"vulnerabilityCriteria":"never"}}
- * resp-403: Permission denied (RBAC 'environments:view' missing)
+ * resp-403: Permission denied (RBAC 'environments:view' missing in this environment)
  * resp-404: Environment not found
  * resp-500: Unexpected error while loading the settings
  */
@@ -30,6 +32,9 @@ export const GET: RequestHandler = async ({ params, cookies }) => {
 	const id = parseInt(params.id);
 	const envAccessDenied = await auth.requireEnvAccess(id);
 	if (envAccessDenied) return envAccessDenied;
+	// The permission must hold IN this environment: a role scoped to another one does not count.
+	const envPermissionDenied = await auth.requirePermission('environments', 'view', id);
+	if (envPermissionDenied) return envPermissionDenied;
 
 	try {
 		// Verify environment exists
@@ -64,8 +69,8 @@ export const GET: RequestHandler = async ({ params, cookies }) => {
  * body: {enabled:boolean, cron:string, autoUpdate:boolean, vulnerabilityCriteria:string, minimumReleaseAgeHours:number, minimumReleaseAgeOverride:boolean}
  * body-example: {"enabled":true,"cron":"0 4 * * *","autoUpdate":false,"vulnerabilityCriteria":"never"}
  * resp-200: {success:boolean!, settings:{enabled:boolean!, cron:string!, autoUpdate:boolean!, vulnerabilityCriteria:string!, minimumReleaseAgeHours:number!, minimumReleaseAgeOverride:boolean!, minimumReleaseAgeOverridden:boolean!}!}
- * resp-400: Minimum image age must be a whole number from 0 to 720 hours
- * resp-403: Permission denied (RBAC 'environments:edit' missing)
+ * resp-400: Minimum image age must be a whole number from 0 to 720 hours, an invalid cron expression, or unknown vulnerability criteria
+ * resp-403: Permission denied (RBAC 'environments:edit' missing in this environment)
  * resp-404: Environment not found
  * resp-500: Unexpected error while saving the settings
  */
@@ -77,6 +82,9 @@ export const POST: RequestHandler = async ({ params, request, cookies }) => {
 	const id = parseInt(params.id);
 	const envAccessDenied = await auth.requireEnvAccess(id);
 	if (envAccessDenied) return envAccessDenied;
+	// The permission must hold IN this environment: a role scoped to another one does not count.
+	const envPermissionDenied = await auth.requirePermission('environments', 'edit', id);
+	if (envPermissionDenied) return envPermissionDenied;
 
 	try {
 		// Verify environment exists
@@ -86,6 +94,12 @@ export const POST: RequestHandler = async ({ params, request, cookies }) => {
 		}
 
 		const data = await request.json();
+		if (data.cron && (typeof data.cron !== 'string' || !isValidCron(data.cron))) {
+			return json({ error: 'Invalid cron expression' }, { status: 400 });
+		}
+		if (data.vulnerabilityCriteria && !isVulnerabilityCriteria(data.vulnerabilityCriteria)) {
+			return json({ error: 'Unknown vulnerability criteria' }, { status: 400 });
+		}
 		const age = await getMinimumReleaseAgeConfig(id);
 		const ageHours = data.minimumReleaseAgeOverride === true
 			? parseMinimumReleaseAgeHours(data.minimumReleaseAgeHours)

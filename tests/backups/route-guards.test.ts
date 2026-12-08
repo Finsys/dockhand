@@ -36,17 +36,21 @@ mock.module('../../src/lib/server/backups/index', () => ({
 	},
 }));
 registerDbFake('getBackupConfig', async (id: number) => configById(id));
+let allConfigs: any[] = [];
+registerDbFake('getBackupConfigs', async () => allConfigs);
 
 let rg: typeof import('../../src/lib/server/backups/route-guards');
 beforeAll(async () => { rg = await import('../../src/lib/server/backups/route-guards'); });
 
 /** Build an AuthorizationContext with just the fields the guards read. */
-function auth(over: Partial<{ authEnabled: boolean; isEnterprise: boolean; can: boolean; accessibleEnvs: number[] | 'all' }> = {}): any {
+function auth(over: Partial<{ authEnabled: boolean; isEnterprise: boolean; can: boolean; accessibleEnvs: number[] | 'all'; grants: Record<number, string[]> }> = {}): any {
 	const accessible = over.accessibleEnvs ?? 'all';
 	return {
 		authEnabled: over.authEnabled ?? true,
 		isEnterprise: over.isEnterprise ?? true,
-		can: async () => over.can ?? true,
+		// With `grants`, a permission asked for in an environment holds only if granted there.
+		can: async (_res: string, action: string, envId?: number) =>
+			envId !== undefined && over.grants ? (over.grants[envId] ?? []).includes(action) : (over.can ?? true),
 		canAccessEnvironment: async (id: number) => accessible === 'all' || accessible.includes(id),
 	};
 }
@@ -66,33 +70,65 @@ describe('requireBackups — global RBAC gate', () => {
 
 describe('loadConfigGateEnv — config load + per-env gate in one', () => {
 	it('400 on a non-numeric id', async () => {
-		const r = await rg.loadConfigGateEnv('abc', auth());
+		const r = await rg.loadConfigGateEnv('abc', auth(), 'view');
 		expect('response' in r && r.response.status).toBe(400);
 	});
 	it('404 when the config does not exist', async () => {
 		configById = () => null;
-		const r = await rg.loadConfigGateEnv('7', auth());
+		const r = await rg.loadConfigGateEnv('7', auth(), 'view');
 		expect('response' in r && r.response.status).toBe(404);
 	});
 	it('403 when enterprise caller lacks access to the config env', async () => {
 		configById = (id) => ({ id, environmentId: 9 });
-		const r = await rg.loadConfigGateEnv('7', auth({ isEnterprise: true, accessibleEnvs: [1, 2] }));
+		const r = await rg.loadConfigGateEnv('7', auth({ isEnterprise: true, accessibleEnvs: [1, 2] }), 'view');
 		expect('response' in r && r.response.status).toBe(403);
 	});
 	it('returns the config when access is allowed', async () => {
 		configById = (id) => ({ id, environmentId: 2 });
-		const r = await rg.loadConfigGateEnv('7', auth({ accessibleEnvs: [2] }));
+		const r = await rg.loadConfigGateEnv('7', auth({ accessibleEnvs: [2] }), 'view');
 		expect('config' in r && r.config.id).toBe(7);
 	});
 	it('does NOT env-gate a non-enterprise caller (free edition)', async () => {
 		configById = (id) => ({ id, environmentId: 9 });
-		const r = await rg.loadConfigGateEnv('7', auth({ isEnterprise: false, accessibleEnvs: [] }));
+		const r = await rg.loadConfigGateEnv('7', auth({ isEnterprise: false, accessibleEnvs: [] }), 'view');
 		expect('config' in r).toBe(true);
 	});
 	it('does NOT env-gate a config with no environmentId', async () => {
 		configById = (id) => ({ id, environmentId: null });
-		const r = await rg.loadConfigGateEnv('7', auth({ accessibleEnvs: [] }));
+		const r = await rg.loadConfigGateEnv('7', auth({ accessibleEnvs: [] }), 'view');
 		expect('config' in r).toBe(true);
+	});
+});
+
+describe('permissions granted for another environment do not count', () => {
+	it('a config on env 9: backups:manage granted only on env 1 is refused, granted on 9 is allowed', async () => {
+		configById = (id) => ({ id, environmentId: 9 });
+		const elsewhere = await rg.loadConfigGateEnv('7', auth({ grants: { 1: ['view', 'manage'], 9: [] } }), 'manage');
+		expect('response' in elsewhere && elsewhere.response.status).toBe(403);
+		const here = await rg.loadConfigGateEnv('7', auth({ grants: { 9: ['manage'] } }), 'manage');
+		expect('config' in here).toBe(true);
+	});
+	it('view on the config env does not allow manage there', async () => {
+		configById = (id) => ({ id, environmentId: 9 });
+		const r = await rg.loadConfigGateEnv('7', auth({ grants: { 9: ['view'] } }), 'manage');
+		expect('response' in r && r.response.status).toBe(403);
+	});
+	it('a snapshot of env 5 is refused without backups:view on 5', async () => {
+		resolveResult = { envId: 5, resolved: true };
+		expect(status(await rg.guardSnapshotEnvAccess(auth({ grants: { 1: ['view'] } }), 1, 'snap'))).toBe(403);
+		expect(await rg.guardSnapshotEnvAccess(auth({ grants: { 5: ['view'] } }), 1, 'snap')).toBeNull();
+		expect(status(await rg.guardSnapshotEnvAccess(auth({ grants: { 5: ['view'] } }), 1, 'snap', 'manage'))).toBe(403);
+	});
+	it('snapshot lists drop environments without backups:view', async () => {
+		const snaps = [{ id: 'a', tags: ['dockhand:envid=1'] }, { id: 'b', tags: ['dockhand:envid=2'] }, { id: 'c', tags: ['dockhand:envid=local'] }];
+		const kept = await rg.filterSnapshotsByEnvAccess(auth({ grants: { 1: ['view'], 2: ['manage'] } }), snaps);
+		expect(kept.map((s) => s.id)).toEqual(['a', 'c']);
+	});
+	it('backupsAllowedIn needs both access to the env and the permission in it', async () => {
+		expect(await rg.backupsAllowedIn(auth({ accessibleEnvs: [3], grants: { 3: ['view'] } }), 'view', 3)).toBe(true);
+		expect(await rg.backupsAllowedIn(auth({ accessibleEnvs: [], grants: { 3: ['view'] } }), 'view', 3)).toBe(false);
+		expect(await rg.backupsAllowedIn(auth({ accessibleEnvs: [3], grants: { 4: ['view'] } }), 'view', 3)).toBe(false);
+		expect(await rg.backupsAllowedIn(auth({ authEnabled: false, accessibleEnvs: 'all' }), 'manage', 3)).toBe(true);
 	});
 });
 
@@ -138,3 +174,17 @@ describe('filterSnapshotsByEnvAccess — drop inaccessible-env snapshots (list b
 		expect(await rg.filterSnapshotsByEnvAccess(auth(), [])).toEqual([]);
 	});
 });
+
+describe('denyDestinationOutsideScope - a destination reaches every environment that uses it', () => {
+	it('refuses when backups:manage is missing in any environment using the destination', async () => {
+		allConfigs = [{ destinationId: 4, environmentId: 1 }, { destinationId: 4, environmentId: 2 }, { destinationId: 9, environmentId: 3 }];
+		expect(status(await rg.denyDestinationOutsideScope(auth({ grants: { 1: ['manage'] } }), 4))).toBe(403);
+		expect(await rg.denyDestinationOutsideScope(auth({ grants: { 1: ['manage'], 2: ['manage'] } }), 4)).toBeNull();
+	});
+	it('ignores environments of other destinations, and the free edition', async () => {
+		allConfigs = [{ destinationId: 4, environmentId: 1 }, { destinationId: 9, environmentId: 3 }];
+		expect(await rg.denyDestinationOutsideScope(auth({ grants: { 1: ['manage'] } }), 4)).toBeNull();
+		expect(await rg.denyDestinationOutsideScope(auth({ isEnterprise: false, grants: {} }), 4)).toBeNull();
+	});
+});
+

@@ -1,4 +1,5 @@
 import { json } from '@sveltejs/kit';
+import { isValidCron } from '$lib/server/scheduler/cron-utils';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
 import {
@@ -16,7 +17,7 @@ import { registerSchedule, unregisterSchedule, triggerBuildCachePrune } from '$l
  * path: id:integer! Environment id (from GET /api/environments)
  * resp-200: {settings:{enabled:boolean!, cronExpression:string!, pruneMode:string!, until:string, reservedSpace:integer}!}
  * resp-200-example: {"settings":{"enabled":false,"cronExpression":"0 3 * * 0","pruneMode":"dangling"}}
- * resp-403: Permission denied (RBAC 'environments:view' missing)
+ * resp-403: Permission denied (RBAC 'environments:view' missing in this environment)
  * resp-404: Environment not found
  * resp-500: Unexpected error while loading the settings
  */
@@ -28,6 +29,9 @@ export const GET: RequestHandler = async ({ params, cookies }) => {
 	const id = parseInt(params.id);
 	const envAccessDenied = await auth.requireEnvAccess(id);
 	if (envAccessDenied) return envAccessDenied;
+	// The permission must hold IN this environment: a role scoped to another one does not count.
+	const envPermissionDenied = await auth.requirePermission('environments', 'view', id);
+	if (envPermissionDenied) return envPermissionDenied;
 
 	try {
 		const env = await getEnvironment(id);
@@ -59,7 +63,8 @@ export const GET: RequestHandler = async ({ params, cookies }) => {
  * body: {enabled:boolean, cronExpression:string, pruneMode:string, until:string, reservedSpace:integer}
  * body-example: {"enabled":true,"cronExpression":"0 3 * * 0","pruneMode":"dangling","until":"336h"}
  * resp-200: {success:boolean!, settings:{enabled:boolean!, cronExpression:string!, pruneMode:string!, until:string, reservedSpace:integer}!}
- * resp-403: Permission denied (RBAC 'environments:edit' missing)
+ * resp-400: Invalid cron expression
+ * resp-403: Permission denied (RBAC 'environments:edit' missing in this environment)
  * resp-404: Environment not found
  * resp-500: Unexpected error while saving the settings
  */
@@ -71,6 +76,9 @@ export const POST: RequestHandler = async ({ params, request, cookies }) => {
 	const id = parseInt(params.id);
 	const envAccessDenied = await auth.requireEnvAccess(id);
 	if (envAccessDenied) return envAccessDenied;
+	// The permission must hold IN this environment: a role scoped to another one does not count.
+	const envPermissionDenied = await auth.requirePermission('environments', 'edit', id);
+	if (envPermissionDenied) return envPermissionDenied;
 
 	try {
 		const env = await getEnvironment(id);
@@ -79,6 +87,9 @@ export const POST: RequestHandler = async ({ params, request, cookies }) => {
 		}
 
 		const data = await request.json();
+		if (data.cronExpression && (typeof data.cronExpression !== 'string' || !isValidCron(data.cronExpression))) {
+			return json({ error: 'Invalid cron expression' }, { status: 400 });
+		}
 
 		// Preserve lastPruned and lastResult across a settings edit.
 		const existingSettings = await getBuildCachePruneSettings(id);
@@ -123,7 +134,7 @@ export const POST: RequestHandler = async ({ params, request, cookies }) => {
  * path: id:integer! Environment id (from GET /api/environments)
  * resp-200: {success:boolean!}
  * resp-400: The prune operation itself failed (Docker error)
- * resp-403: Permission denied (RBAC 'environments:edit' missing)
+ * resp-403: Permission denied (RBAC 'environments:edit' missing in this environment)
  * resp-404: Environment not found
  * resp-500: Unexpected error while triggering the prune
  */
@@ -135,6 +146,9 @@ export const PUT: RequestHandler = async ({ params, cookies }) => {
 	const id = parseInt(params.id);
 	const envAccessDenied = await auth.requireEnvAccess(id);
 	if (envAccessDenied) return envAccessDenied;
+	// The permission must hold IN this environment: a role scoped to another one does not count.
+	const envPermissionDenied = await auth.requirePermission('environments', 'edit', id);
+	if (envPermissionDenied) return envPermissionDenied;
 
 	try {
 		const env = await getEnvironment(id);

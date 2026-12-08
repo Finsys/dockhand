@@ -23,6 +23,9 @@ export const POST: RequestHandler = async ({ params, cookies }) => {
 	const id = parseInt(params.id);
 	const envAccessDenied = await auth.requireEnvAccess(id);
 	if (envAccessDenied) return envAccessDenied;
+	// The permission must hold IN this environment: a role scoped to another one does not count.
+	const envPermissionDenied = await auth.requirePermission('environments', 'view', id ?? undefined);
+	if (envPermissionDenied) return envPermissionDenied;
 
 	try {
 		const env = await getEnvironment(id);

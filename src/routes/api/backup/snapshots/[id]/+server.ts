@@ -2,7 +2,7 @@ import { json } from '@sveltejs/kit';
 import { validateSnapshotId } from '$lib/server/docker-validation';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
-import { requireBackups } from '$lib/server/backups/route-guards';
+import { requireBackups, backupsAllowedIn } from '$lib/server/backups/route-guards';
 import { auditBackup } from '$lib/server/audit';
 import { getBackupDestination } from '$lib/server/db';
 import { forgetSnapshot } from '$lib/server/backups';
@@ -43,7 +43,7 @@ export const DELETE: RequestHandler = async (event) => {
 	const envId = envParam ? parseInt(envParam) : undefined;
 
 	// Environment access check (enterprise RBAC) — only when an env is specified.
-	if (envId !== undefined && Number.isInteger(envId) && envId > 0 && auth.isEnterprise && !await auth.canAccessEnvironment(envId)) {
+	if (envId !== undefined && Number.isInteger(envId) && envId > 0 && auth.isEnterprise && !await backupsAllowedIn(auth, 'manage', envId)) {
 		return json({ error: 'Access denied to this environment' }, { status: 403 });
 	}
 
@@ -52,7 +52,7 @@ export const DELETE: RequestHandler = async (event) => {
 	// fail closed. The caller-supplied `env` param above is not trusted for access
 	// control — omitting it previously skipped the RBAC check entirely on this
 	// DESTRUCTIVE (forget --prune) route.
-	const denied = await guardSnapshotEnvAccess(auth, destinationId, snapshotId);
+	const denied = await guardSnapshotEnvAccess(auth, destinationId, snapshotId, 'manage');
 	if (denied) return denied;
 
 	try {

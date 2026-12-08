@@ -45,7 +45,8 @@ export const GET: RequestHandler = async ({ params, cookies }) => {
 		// deploy-run-access.ts).
 		if (auth.authEnabled) {
 			const resource = resourceForScheduleType(execution.scheduleType);
-			if (!(await auth.can(resource, 'view'))) {
+			// In this execution's environment, so a role scoped elsewhere does not count.
+			if (!(await auth.can(resource, 'view', execution.environmentId ?? undefined))) {
 				return json({ error: 'Permission denied' }, { status: 403 });
 			}
 			if (
@@ -97,7 +98,8 @@ export const DELETE: RequestHandler = async ({ params, cookies }) => {
 		// env access in enterprise -- symmetric with the GET above.
 		if (auth.authEnabled) {
 			const resource = resourceForScheduleType(execution.scheduleType);
-			if (!(await auth.can(resource, 'edit'))) {
+			// In this execution's environment, so a role scoped elsewhere does not count.
+			if (!(await auth.can(resource, 'edit', execution.environmentId ?? undefined))) {
 				return json({ error: 'Permission denied' }, { status: 403 });
 			}
 			if (

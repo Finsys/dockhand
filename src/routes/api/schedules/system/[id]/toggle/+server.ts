@@ -23,12 +23,16 @@ const SYSTEM_SCAN_RETENTION_ID = 5;
  * path: id:integer! System schedule id (1=schedule cleanup, 2=event cleanup, 4=scanner cleanup) (from GET /api/schedules)
  * resp-200: {success:boolean!, enabled:boolean!}
  * resp-400: Invalid or unknown system schedule id
- * resp-403: Permission denied (RBAC 'settings:edit' missing)
+ * resp-403: Permission denied (RBAC 'settings:edit' missing; administrators only under Enterprise RBAC)
  * resp-500: Unexpected error while toggling the job
  */
 export const POST: RequestHandler = async ({ params, cookies }) => {
 	const auth = await authorize(cookies);
 	if (auth.authEnabled && !await auth.can('settings', 'edit')) {
+		return json({ error: 'Permission denied' }, { status: 403 });
+	}
+	// System jobs run for the whole instance: admin-only under RBAC.
+	if (auth.authEnabled && auth.isEnterprise && !auth.isAdmin) {
 		return json({ error: 'Permission denied' }, { status: 403 });
 	}
 
