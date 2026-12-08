@@ -3,6 +3,7 @@
 </svelte:head>
 
 <script lang="ts">
+	import { parseRegistryUrl } from '$lib/utils/registry-url';
 	import { onMount } from 'svelte';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -281,8 +282,7 @@
 		// Build full image name with registry prefix if applicable
 		if (selectedRegistry && supportsBrowsing()) {
 			// Extract host from URL (e.g., "https://registry.example.com" -> "registry.example.com")
-			const urlObj = new URL(selectedRegistry.url);
-			return `${urlObj.host}/${name}`;
+			return `${parseRegistryUrl(selectedRegistry.url).host}/${name}`;
 		}
 		return name;
 	}
@@ -489,8 +489,7 @@
 		// Build full image name with registry prefix if applicable
 		const imageWithTag = tag ? `${imageName}:${tag}` : imageName;
 		if (selectedRegistry && supportsBrowsing()) {
-			const urlObj = new URL(selectedRegistry.url);
-			runImageName = `${urlObj.host}/${imageWithTag}`;
+			runImageName = `${parseRegistryUrl(selectedRegistry.url).host}/${imageWithTag}`;
 		} else {
 			runImageName = imageWithTag;
 		}

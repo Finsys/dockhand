@@ -1,30 +1,16 @@
 /**
  * parseRegistryUrl Unit Tests
  *
- * Tests the registry URL parsing logic used by loginToRegistries() during stack deploys.
- * Covers bare hostnames (ghcr.io), full URLs (https://ghcr.io), ports, and paths.
+ * The registry URL parser shared by the server (registry login, credential matching)
+ * and the image pull, push and copy dialogs. Covers bare hostnames (ghcr.io), full
+ * URLs (https://ghcr.io), ports, and paths.
  *
- * The function is inlined here (mirrors docker.ts) because importing docker.ts triggers
- * the full DB module graph. Same pattern as notifications.test.ts.
- *
- * Run with: bun test tests/unit/parse-registry-url.test.ts
+ * Run with: bun test tests/parse-registry-url.test.ts
  */
 
 import { describe, test, expect } from 'bun:test';
 
-// Mirrors parseRegistryUrl() from src/lib/server/docker.ts
-function parseRegistryUrl(url: string): { host: string; path: string; fullRegistry: string; protocol: string } {
-	const protocol = url.startsWith('http://') ? 'http' : 'https';
-	const withoutProtocol = url.replace(/^https?:\/\//, '');
-	const trimmed = withoutProtocol.replace(/\/$/, '');
-	const slashIndex = trimmed.indexOf('/');
-	if (slashIndex === -1) {
-		return { host: trimmed, path: '', fullRegistry: trimmed, protocol };
-	}
-	const host = trimmed.substring(0, slashIndex);
-	const path = trimmed.substring(slashIndex);
-	return { host, path, fullRegistry: trimmed, protocol };
-}
+import { parseRegistryUrl } from '../src/lib/utils/registry-url';
 
 describe('parseRegistryUrl', () => {
 	test('bare hostname without protocol', () => {
@@ -113,5 +99,31 @@ describe('loginToRegistries host extraction (issue #397)', () => {
 		expect(() => new URL('ghcr.io')).toThrow();
 		// But parseRegistryUrl handles it fine
 		expect(() => parseRegistryUrl('ghcr.io')).not.toThrow();
+	});
+});
+
+describe('image prefix for a registry saved without a scheme (#1990)', () => {
+	// The pull, push and copy dialogs prefix the image with fullRegistry; the registry
+	// browser uses host. A bare hostname must give the same prefix as its https:// form.
+	test('bare hostname and its https:// form give the same prefix', () => {
+		expect(parseRegistryUrl('dhi.io').fullRegistry).toBe('dhi.io');
+		expect(parseRegistryUrl('https://dhi.io').fullRegistry).toBe('dhi.io');
+		expect(parseRegistryUrl('dhi.io/').fullRegistry).toBe('dhi.io');
+	});
+
+	test('an upper-case scheme is still recognised', () => {
+		expect(parseRegistryUrl('HTTPS://ghcr.io').fullRegistry).toBe('ghcr.io');
+		expect(parseRegistryUrl('HTTP://10.0.0.5:5000')).toEqual({ host: '10.0.0.5:5000', path: '', fullRegistry: '10.0.0.5:5000', protocol: 'http' });
+	});
+
+	test('a multi-segment path splits at the first slash', () => {
+		expect(parseRegistryUrl('registry.example.com/team/sub')).toEqual({
+			host: 'registry.example.com', path: '/team/sub', fullRegistry: 'registry.example.com/team/sub', protocol: 'https'
+		});
+	});
+
+	test('bare hostname with an organization path keeps the path', () => {
+		expect(parseRegistryUrl('registry.example.com:5000/team/').fullRegistry).toBe('registry.example.com:5000/team');
+		expect(parseRegistryUrl('registry.example.com:5000/team/').host).toBe('registry.example.com:5000');
 	});
 });
