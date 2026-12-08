@@ -186,6 +186,7 @@ function buildDockerStreamHttpRequest(path: string, target: DockerTarget, body =
 // ============ Stream Processing ============
 
 import { createDockerStreamState, processDockerStreamChunk, translateAttachInput, type DockerStreamState } from './src/lib/server/docker-stream-core';
+import { parseTerminalEnvId } from './src/lib/server/terminal-envid-core';
 
 // ============ Hawser Edge Exec Messages ============
 
@@ -555,9 +556,6 @@ function webSocketPlugin(): Plugin {
 
 			const wss = new WebSocketServer({ server: httpServer });
 
-			// Per-connection metadata
-			const wsMetadata = new Map<WsWebSocket, { url: string; connId?: string; edgeExecId?: string; remoteIp?: string }>();
-
 			wss.on('connection', (ws: WsWebSocket, req: any) => {
 				const url = new URL(req.url || '/', `http://localhost:${WS_PORT}`);
 				const remoteIp = (req.headers?.['x-forwarded-for'] || '').split(',')[0].trim()
@@ -607,8 +605,7 @@ function webSocketPlugin(): Plugin {
 					const mode = url.searchParams.get('mode') === 'attach' ? 'attach' : 'exec';
 					const shell = url.searchParams.get('shell') || '/bin/sh';
 					const user = url.searchParams.get('user') || 'root';
-					const envIdParam = url.searchParams.get('envId');
-					const envId = envIdParam ? parseInt(envIdParam, 10) : undefined;
+					const envId = parseTerminalEnvId(url.searchParams.get('envId'));
 
 					if (!containerId) {
 						ws.send(JSON.stringify({ type: 'error', message: 'No container ID' }));
@@ -892,6 +889,9 @@ function webSocketPlugin(): Plugin {
 	};
 }
 
+// Per-connection metadata; module scope because handleHawserMessage reads it too.
+const wsMetadata = new Map<WsWebSocket, { url: string; connId?: string; edgeExecId?: string; remoteIp?: string }>();
+
 // Rate limiter for failed Hawser token auth (dev mode)
 const hawserAuthFailCache = new Map<string, number>();
 const HAWSER_AUTH_FAIL_COOLDOWN_MS = 5 * 60_000; // 5 minutes
@@ -1147,7 +1147,7 @@ async function handleHawserMessage(ws: any, msg: any) {
 					pending.resolve({
 						statusCode: msg.statusCode,
 						headers: msg.headers || {},
-						body: msg.body || '',
+						body: msg.body,
 						isBinary: msg.isBinary || false
 					});
 				}
