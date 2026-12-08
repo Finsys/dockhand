@@ -10,6 +10,7 @@ import { isEnterprise } from './license';
 import { logAuditEvent, type AuditAction, type AuditEntityType, type AuditLogCreateData } from './db';
 import { authorize } from './authorize';
 import { getRequestContext } from './request-context';
+import { socketAddress } from './client-ip';
 
 export interface AuditContext {
 	userId?: number | null;
@@ -28,7 +29,7 @@ export async function getAuditContext(event: RequestEvent): Promise<AuditContext
 	// Get IP address from various headers (proxied requests)
 	const forwardedFor = event.request.headers.get('x-forwarded-for');
 	const realIp = event.request.headers.get('x-real-ip');
-	let ipAddress = forwardedFor?.split(',')[0]?.trim() || realIp || event.getClientAddress?.() || null;
+	let ipAddress = forwardedFor?.split(',')[0]?.trim() || realIp || socketAddress(event);
 
 	// Convert IPv6 loopback to more readable format
 	if (ipAddress === '::1' || ipAddress === '::ffff:127.0.0.1') {
@@ -459,7 +460,7 @@ export async function auditAuth(
 
 	const forwardedFor = event.request.headers.get('x-forwarded-for');
 	const realIp = event.request.headers.get('x-real-ip');
-	let ipAddress = forwardedFor?.split(',')[0]?.trim() || realIp || event.getClientAddress?.() || null;
+	let ipAddress = forwardedFor?.split(',')[0]?.trim() || realIp || socketAddress(event);
 
 	// Convert IPv6 loopback to more readable format
 	if (ipAddress === '::1' || ipAddress === '::ffff:127.0.0.1') {

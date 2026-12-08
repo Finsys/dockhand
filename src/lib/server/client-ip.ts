@@ -39,3 +39,12 @@ export function getClientIp(event: IpEventLike): string {
 	}
 	return 'unknown';
 }
+
+/** The socket address, or null when there is none to ask, e.g. a job that outlives its request. */
+export function socketAddress(event: Pick<IpEventLike, 'getClientAddress'>): string | null {
+	try {
+		return event.getClientAddress?.() || null;
+	} catch {
+		return null;
+	}
+}
