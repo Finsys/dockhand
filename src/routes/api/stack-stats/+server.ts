@@ -1,10 +1,9 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { listContainers, EnvironmentNotFoundError } from '$lib/server/docker';
+import { EnvironmentNotFoundError } from '$lib/server/docker';
 import { authorize } from '$lib/server/authorize';
 import { hasEnvironments } from '$lib/server/db';
-import type { ContainerStats } from '$lib/types';
-import { withTimeout, sampleContainerStats } from '$lib/server/container-stats';
+import { containerStatsCache } from '$lib/server/container-stats-cache';
 import { groupStackStats } from '$lib/utils/stack-stats';
 
 /**
@@ -41,15 +40,9 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	}
 
 	try {
-		const containers = await withTimeout(listContainers(true, envIdNum), 10000, []);
-		const running = containers.filter(
-			(c) => c.state === 'running' && c.labels?.['com.docker.compose.project']
-		);
-
-		const samples = await Promise.all(running.map((c) => sampleContainerStats(c, envIdNum)));
-		const statsById = new Map(
-			samples.filter((s): s is ContainerStats => s !== null).map((s) => [s.id, s])
-		);
+		const snapshot = await containerStatsCache.get(envIdNum);
+		const running = snapshot.running.filter((c) => c.labels?.['com.docker.compose.project']);
+		const statsById = new Map(snapshot.stats.map((s) => [s.id, s]));
 
 		return json(groupStackStats(running, statsById));
 	} catch (error: any) {
