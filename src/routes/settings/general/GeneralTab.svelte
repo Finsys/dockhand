@@ -1581,6 +1581,28 @@ services:
 						</div>
 						<p class="text-xs text-muted-foreground">{m.settings_general_protect_helper_images_hint()}</p>
 					</div>
+					<div class="space-y-1 pt-2 border-t">
+						<div class="flex items-center gap-3">
+							<Label>{m.settings_general_protect_labelled_containers()}</Label>
+							<Tooltip.Root>
+								<Tooltip.Trigger>
+									<HelpCircle class="w-3.5 h-3.5 text-muted-foreground" />
+								</Tooltip.Trigger>
+								<Tooltip.Content side="top" class="w-96 max-w-[90vw]">
+									<p>{m.settings_general_protect_labelled_containers_help()}</p>
+								</Tooltip.Content>
+							</Tooltip.Root>
+							<TogglePill
+								checked={$appSettings.protectLabelledContainers}
+								onchange={(checked) => {
+									appSettings.setProtectLabelledContainers(checked);
+									toast.success(checked ? m.settings_general_toast_labelled_containers_protected() : m.settings_general_toast_labelled_containers_unprotected());
+								}}
+								disabled={!$canAccess('settings', 'edit')}
+							/>
+						</div>
+						<p class="text-xs text-muted-foreground">{m.settings_general_protect_labelled_containers_hint()}</p>
+					</div>
 				</Card.Content>
 			</Card.Root>
 			{/if}

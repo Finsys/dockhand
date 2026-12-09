@@ -1753,7 +1753,7 @@
 					localized
 					open={confirmPrune}
 					action={m.confirm_action_prune()}
-					itemType={m.containers_list_confirm_stopped_containers()}
+					itemType={$appSettings.protectLabelledContainers ? m.containers_list_confirm_stopped_containers_keep_labelled() : m.containers_list_confirm_stopped_containers()}
 					title={m.containers_list_prune_title()}
 					position="left"
 					onConfirm={pruneContainers}

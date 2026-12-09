@@ -26485,6 +26485,9 @@
                   "protectScannerImages": {
                     "type": "boolean"
                   },
+                  "protectLabelledContainers": {
+                    "type": "boolean"
+                  },
                   "scanRetentionCron": {
                     "type": "string"
                   },
@@ -26588,6 +26591,7 @@
                 "metricsCollectionInterval": 0,
                 "primaryStackLocation": "string",
                 "protectScannerImages": true,
+                "protectLabelledContainers": true,
                 "scanRetentionCron": "string",
                 "scanRetentionEnabled": true,
                 "scanRetentionGraceDays": 0,
