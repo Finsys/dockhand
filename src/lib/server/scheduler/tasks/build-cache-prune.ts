@@ -112,7 +112,7 @@ export async function runBuildCachePrune(
 		// Notify only when something was actually reclaimed.
 		if (spaceReclaimed !== undefined && spaceReclaimed > 0) {
 			await sendEventNotification('build_cache_prune_success', {
-				title: `Build cache prune completed — ${env.name}`,
+				title: 'Build cache prune completed',
 				message: `${formatBytes(spaceReclaimed)} of build cache reclaimed (${cachesDeleted} records)`,
 				type: 'success'
 			}, envId);
@@ -129,7 +129,7 @@ export async function runBuildCachePrune(
 		});
 
 		await sendEventNotification('build_cache_prune_failed', {
-			title: `Build cache prune failed — ${env.name}`,
+			title: 'Build cache prune failed',
 			message: `Failed to prune build cache: ${error.message}`,
 			type: 'error'
 		}, envId);

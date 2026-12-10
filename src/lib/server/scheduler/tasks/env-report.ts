@@ -126,8 +126,9 @@ export async function runEnvReport(
 
 		const result = await sendSmtpNotification(channel.config as never, {
 			// The environment belongs in the subject: these arrive on a timer, and the reader
-			// has to tell one from another without opening the attachment.
-			title: `State report: ${env.name}`,
+			// has to tell one from another without opening the attachment. The SMTP sender
+			// adds it from environmentName ("[Dockhand] [env] State report").
+			title: 'State report',
 			message: `${summary}.\n\nGenerated ${generatedAt.replace('T', ' ').slice(0, 16)} UTC. The full report is attached as ${filename}.`,
 			type: t.critical > 0 ? 'warning' : 'info',
 			environmentId: env.id,

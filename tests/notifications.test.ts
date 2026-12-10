@@ -6,7 +6,7 @@
  */
 
 import { describe, test, expect } from 'bun:test';
-import { escapeTelegramMarkdown, buildGotifyUrl, parsePushoverUrl } from '../src/lib/utils/notification-parsers';
+import { escapeTelegramMarkdown, buildTelegramText, buildGotifyUrl, parsePushoverUrl } from '../src/lib/utils/notification-parsers';
 
 // Test the event type mapping logic (mirrors notifications.ts)
 const EVENT_TYPE_MAPPING: Record<string, string> = {
@@ -226,6 +226,24 @@ describe('Telegram URL Parsing', () => {
 	test('Returns null for invalid URLs', () => {
 		expect(parseTelegramUrl('tgram://only-token')).toBeNull();
 		expect(parseTelegramUrl('invalid://bot/chat')).toBeNull();
+	});
+});
+
+describe('Telegram message text', () => {
+	// Legacy Markdown: "[" outside an entity is escaped with a backslash, otherwise "[minipc]"
+	// parses as a link with no URL and the brackets are dropped (#2000).
+	test('escapes the opening bracket of the environment tag, not the closing one', () => {
+		expect(buildTelegramText('Containers updated', 'Updated 2 container(s)', 'minipc'))
+			.toBe('*Containers updated* \\[minipc]\nUpdated 2 container(s)');
+	});
+
+	test('no environment tag without an environment', () => {
+		expect(buildTelegramText('Backup failed', 'msg')).toBe('*Backup failed*\nmsg');
+	});
+
+	test('escapes Markdown inside the title, message and environment name', () => {
+		expect(buildTelegramText('a_b', 'c*d', 'my_env'))
+			.toBe('*a\\_b* \\[my\\_env]\nc\\*d');
 	});
 });
 

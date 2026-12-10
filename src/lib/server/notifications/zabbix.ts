@@ -1,5 +1,6 @@
 import {
 	notificationFetch,
+	titleWithEnv,
 	type NotificationPayload,
 	type NotificationResult
 } from './shared';
@@ -81,7 +82,7 @@ export async function sendZabbix(
 
 		const event = {
 			event_type: payload.eventType ?? null,
-			title: payload.title,
+			title: titleWithEnv(payload),
 			message: payload.message,
 			type: payload.type ?? 'info',
 			environment: payload.environmentName ?? null,

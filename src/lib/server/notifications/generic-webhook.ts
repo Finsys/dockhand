@@ -1,5 +1,5 @@
 /** Generic JSON webhook. json:// or jsons:// (HTTPS); json://user:pass@host/path sends Basic auth. */
-import { notificationFetch, drainResponse, splitBasicAuth, type NotificationPayload, type NotificationResult } from './shared';
+import { notificationFetch, drainResponse, splitBasicAuth, titleWithEnv, type NotificationPayload, type NotificationResult } from './shared';
 
 export async function sendGenericWebhook(appriseUrl: string, payload: NotificationPayload): Promise<NotificationResult> {
 	// json://hostname/path or jsons://hostname/path
@@ -24,7 +24,7 @@ export async function sendGenericWebhook(appriseUrl: string, payload: Notificati
 			method: 'POST',
 			headers,
 			body: JSON.stringify({
-				title: payload.title,
+				title: titleWithEnv(payload),
 				message: payload.message,
 				type: payload.type || 'info',
 				environment: payload.environmentName || null,

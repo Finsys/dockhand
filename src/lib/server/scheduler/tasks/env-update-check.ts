@@ -377,7 +377,7 @@ export async function runEnvUpdateCheckJob(
 			await log('');
 			await log(`Newer version tags: ${newSemverFindings.length} new`);
 			await sendEventNotification('newer_version_available', {
-				title: `Newer version tag${newSemverFindings.length !== 1 ? 's' : ''} available on ${env.name}`,
+				title: `Newer version tag${newSemverFindings.length !== 1 ? 's' : ''} available`,
 				message: `${newSemverFindings.length} container${newSemverFindings.length !== 1 ? 's have' : ' has'} a newer version tag published (advisory - not auto-applied):\n${lines}`,
 				type: 'info'
 			}, environmentId);
@@ -629,7 +629,7 @@ export async function runEnvUpdateCheckJob(
 			// Send notifications
 			if (blockedCount > 0) {
 				await sendEventNotification('auto_update_blocked', {
-					title: `${blockedCount} update(s) blocked in ${env.name}`,
+					title: `${blockedCount} update(s) blocked`,
 					message: blockedContainers.map(c => `- ${c.name}: ${c.reason}`).join('\n'),
 					type: 'warning'
 				}, environmentId);
@@ -640,7 +640,7 @@ export async function runEnvUpdateCheckJob(
 				: blockedCount > 0 ? `All updates blocked in ${env.name}` : `Update failed for all containers in ${env.name}`;
 
 			await sendEventNotification('batch_update_success', {
-				title: successCount > 0 ? `Containers updated in ${env.name}` : blockedCount > 0 ? `Updates blocked in ${env.name}` : `Container updates failed in ${env.name}`,
+				title: successCount > 0 ? 'Containers updated' : blockedCount > 0 ? 'Updates blocked' : 'Container updates failed',
 				message: notificationMessage,
 				type: successCount > 0 && failCount === 0 && blockedCount === 0 ? 'success' : successCount > 0 ? 'warning' : 'error'
 			}, environmentId);
@@ -677,7 +677,7 @@ export async function runEnvUpdateCheckJob(
 			// Pending rows were persisted above
 
 			await sendEventNotification('updates_detected', {
-				title: `Container updates available in ${env.name}`,
+				title: 'Container updates available',
 				message: `${updatesAvailable.length} update(s) available:\n${updateList}`,
 				type: 'info'
 			}, environmentId);
