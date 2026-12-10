@@ -1082,7 +1082,6 @@
 					options={connectionOptions}
 					placeholder={m.dashboard_all_connections()}
 					pluralLabel={m.dashboard_connections_plural()}
-					width="w-48"
 					defaultIcon={Plug}
 				/>
 				{#if searchConnectionActive}

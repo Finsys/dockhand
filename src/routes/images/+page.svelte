@@ -1179,8 +1179,9 @@
 </script>
 
 <div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
-	<div class="shrink-0 flex flex-wrap justify-between items-center gap-3 min-h-8">
+	<div class="shrink-0 flex flex-wrap justify-between items-start gap-3 min-h-8">
 		<TabbedPageHeader
+			class="shrink-0"
 			tabs={[
 				{
 					id: 'images',
@@ -1321,7 +1322,7 @@
 				onchange={handleLoadTar}
 			/>
 			{/if}
-			<Button size="sm" variant="outline" onclick={fetchImages}>{m.containers_list_refresh()}</Button>
+			<Button size="icon-sm" variant="outline" onclick={fetchImages} title={m.containers_list_refresh()} aria-label={m.containers_list_refresh()}><RefreshCw class="w-3.5 h-3.5" /></Button>
 		</div>
 		{/if}
 
@@ -1333,7 +1334,6 @@
 				options={vulnSeverityOptions}
 				placeholder={m.images_list_vuln_filter_all_severities()}
 				pluralLabel={m.images_list_vuln_filter_severities_plural()}
-				width="w-40"
 				defaultIcon={ShieldCheck}
 			/>
 			<MultiSelectFilter
@@ -1341,21 +1341,18 @@
 				options={vulnImageOptions}
 				placeholder={m.images_list_vuln_filter_all_images()}
 				pluralLabel={m.images_list_vuln_filter_images_plural()}
-				width="w-48"
 			/>
 			<MultiSelectFilter
 				bind:value={vulnContainerFilter}
 				options={vulnContainerOptions}
 				placeholder={m.images_list_vuln_filter_all_containers()}
 				pluralLabel={m.images_list_vuln_filter_containers_plural()}
-				width="w-48"
 			/>
 			<MultiSelectFilter
 				bind:value={vulnStackFilter}
 				options={vulnStackOptions}
 				placeholder={m.images_list_vuln_filter_all_stacks()}
 				pluralLabel={m.images_list_vuln_filter_stacks_plural()}
-				width="w-40"
 			/>
 			<div class="flex items-center gap-2 ml-auto">
 				<DropdownMenu.Root>
@@ -1382,9 +1379,8 @@
 						</DropdownMenu.Item>
 					</DropdownMenu.Content>
 				</DropdownMenu.Root>
-				<Button size="sm" variant="outline" onclick={refreshVulnerabilities} disabled={vulnList.loading}>
+				<Button size="icon-sm" variant="outline" onclick={refreshVulnerabilities} disabled={vulnList.loading} title={m.containers_list_refresh()} aria-label={m.containers_list_refresh()}>
 					<RefreshCw class="w-3.5 h-3.5 {vulnList.loading ? 'animate-spin' : ''}" />
-					{m.containers_list_refresh()}
 				</Button>
 				{#if anyScanner}
 					<Button size="sm" variant="secondary" onclick={() => showVulnScanModal = true}>

@@ -26,7 +26,7 @@
 		settingsExpanded?: boolean; // collapsed state of the settings section (bindable)
 		width?: string;
 	}
-	let { tags, selected = $bindable([]), mode = $bindable('all'), groupBy = $bindable(undefined), showTags = $bindable(undefined), showBands = $bindable(undefined), inlineEditing = $bindable(undefined), inheritStackTags = $bindable(undefined), settingsExpanded = $bindable(true), width = 'w-44' }: Props = $props();
+	let { tags, selected = $bindable([]), mode = $bindable('all'), groupBy = $bindable(undefined), showTags = $bindable(undefined), showBands = $bindable(undefined), inlineEditing = $bindable(undefined), inheritStackTags = $bindable(undefined), settingsExpanded = $bindable(true), width = 'w-auto' }: Props = $props();
 
 	// Whether any of the settings toggles are present, so the section only renders when it has content.
 	const hasSettings = $derived(groupBy !== undefined || showTags !== undefined || inlineEditing !== undefined || inheritStackTags !== undefined);
@@ -79,10 +79,14 @@
 <Popover.Root bind:open>
 	<Popover.Trigger>
 		{#snippet child({ props })}
-			<Button {...props} variant="outline" size="sm" class="{width} justify-between font-normal">
-				<span class="flex items-center gap-1.5 truncate">
-					<TagIcon class="h-3.5 w-3.5 text-muted-foreground" />
-					<span class="truncate {selected.length === 0 ? 'text-muted-foreground' : ''}">{label}</span>
+			<Button {...props} variant="outline" size="sm" class="{width} shrink-0 justify-between font-normal">
+				<span class="flex min-w-0 items-center gap-1.5">
+					<TagIcon class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+					<!-- An invisible copy of the placeholder shares one grid cell with the label: the w-auto trigger is as wide as the placeholder in the current locale, whatever is selected; a longer label truncates (full text in the title). -->
+					<span class="grid min-w-0 max-w-48 grid-cols-[minmax(0,max-content)] overflow-hidden text-left">
+						<span class="invisible col-start-1 row-start-1 whitespace-nowrap" aria-hidden="true">{m.tags_filter_all()}</span>
+						<span class="col-start-1 row-start-1 w-0 min-w-full truncate {selected.length === 0 ? 'text-muted-foreground' : ''}" title={selected.length > 0 ? label : undefined}>{label}</span>
+					</span>
 				</span>
 				<ChevronDown class="h-3.5 w-3.5 text-muted-foreground shrink-0" />
 			</Button>

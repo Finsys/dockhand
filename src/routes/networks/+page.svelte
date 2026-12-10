@@ -663,8 +663,8 @@
 </script>
 
 <div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
-	<div class="shrink-0 flex flex-wrap justify-between items-center gap-3 min-h-8">
-		<PageHeader icon={Network} title={m.nav_networks()} count={filteredNetworks.length} total={networks.length} countClass="min-w-20" />
+	<div class="shrink-0 flex flex-wrap justify-between items-start gap-3 min-h-8">
+		<PageHeader icon={Network} title={m.nav_networks()} count={filteredNetworks.length} total={networks.length} countClass="min-w-20" class="shrink-0" />
 		<div class="flex flex-wrap items-center gap-2">
 			<SearchInput bind:value={searchInput} placeholder={m.networks_list_search_placeholder()} class="h-8 w-48 text-sm" />
 			<!-- Driver filter -->
@@ -673,6 +673,7 @@
 				options={driverOptions}
 				placeholder={m.networks_list_filter_driver()}
 				pluralLabel={m.networks_list_filter_driver_plural()}
+				defaultIcon={Network}
 			/>
 			<!-- Scope filter -->
 			<MultiSelectFilter
@@ -680,6 +681,7 @@
 				options={scopeOptions}
 				placeholder={m.networks_list_filter_scope()}
 				pluralLabel={m.networks_list_filter_scope_plural()}
+				defaultIcon={Globe}
 			/>
 			{#if $canAccess('networks', 'remove') && !multi}
 			<ConfirmPopover
@@ -709,9 +711,8 @@
 				{/snippet}
 			</ConfirmPopover>
 			{/if}
-			<Button size="sm" variant="outline" onclick={fetchNetworks}>
+			<Button size="icon-sm" variant="outline" onclick={fetchNetworks} title={m.networks_list_refresh()} aria-label={m.networks_list_refresh()}>
 				<RefreshCw class="w-3.5 h-3.5" />
-				{m.networks_list_refresh()}
 			</Button>
 			{#if !multi}
 			<Button size="sm" variant="outline" onclick={openGraphModal}>

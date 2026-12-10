@@ -592,8 +592,8 @@
 </script>
 
 <div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
-	<div class="shrink-0 flex flex-wrap justify-between items-center gap-3 min-h-8">
-		<PageHeader icon={HardDrive} title={m.nav_volumes()} count={filteredVolumes.length} total={volumes.length} countClass="min-w-20" />
+	<div class="shrink-0 flex flex-wrap justify-between items-start gap-3 min-h-8">
+		<PageHeader icon={HardDrive} title={m.nav_volumes()} count={filteredVolumes.length} total={volumes.length} countClass="min-w-20" class="shrink-0" />
 		<div class="flex flex-wrap items-center gap-2">
 			<SearchInput bind:value={searchInput} placeholder={m.volumes_list_search_placeholder()} class="h-8 w-48 text-sm" />
 			<MultiSelectFilter
@@ -601,7 +601,6 @@
 				options={driverOptions}
 				placeholder={m.volumes_driver()}
 				pluralLabel={m.volumes_list_filter_drivers_plural()}
-				width="w-28"
 				defaultIcon={Database}
 			/>
 			<MultiSelectFilter
@@ -609,7 +608,6 @@
 				options={usageOptions}
 				placeholder={m.volumes_list_filter_usage()}
 				pluralLabel={m.volumes_list_filter_usages_plural()}
-				width="w-28"
 				defaultIcon={CircleDot}
 			/>
 			{#if $canAccess('volumes', 'remove') && !multi}
@@ -640,7 +638,7 @@
 				{/snippet}
 			</ConfirmPopover>
 			{/if}
-			<Button size="sm" variant="outline" onclick={fetchVolumes}>{m.containers_list_refresh()}</Button>
+			<Button size="icon-sm" variant="outline" onclick={fetchVolumes} title={m.containers_list_refresh()} aria-label={m.containers_list_refresh()}><RefreshCw class="w-3.5 h-3.5" /></Button>
 			{#if $canAccess('volumes', 'create')}
 			<Button size="sm" variant="secondary" onclick={() => showCreateModal = true}>
 				<Plus class="w-3.5 h-3.5" />

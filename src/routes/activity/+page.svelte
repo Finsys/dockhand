@@ -670,7 +670,6 @@
 				options={actionOptions}
 				placeholder={m.activity_filter_action()}
 				pluralLabel={m.activity_filter_actions_plural()}
-				width="w-36"
 				defaultIcon={Activity}
 			/>
 
