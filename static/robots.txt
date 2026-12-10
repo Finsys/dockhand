@@ -1,3 +1,4 @@
-# allow crawling everything by default
+# disallow crawling everything by default
 User-agent: *
-Disallow:
+Disallow: /
+
