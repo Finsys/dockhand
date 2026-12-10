@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.0.62",
+    "date": "",
+    "comingSoon": true,
+    "changes": [
+      { "type": "feature", "text": "choose the Docker network the backup helper joins, for repos only reachable on a user-defined network (#1942)" },
+      { "type": "fix", "text": "self-update works on hosts that keep the Docker store under a subvolume, such as UGREEN NAS (#2002)" }
+    ],
+    "imageTag": "fnsys/dockhand:v1.0.62"
+  },
+  {
     "version": "1.0.61",
     "date": "2026-12-10",
     "comingSoon": false,
