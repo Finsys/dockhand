@@ -9,6 +9,17 @@ const MIN_REPLACEABLE_LENGTH = 8;
 const PLACEHOLDER = '***';
 
 /**
+ * Compose status lines whose only variable part is a resource NAME: `Image <name>
+ * Built|Pulled` and `Container <name> Created|Recreated|Started`. An image or container
+ * name is an identifier (it must match the registry / shows in `docker ps`), never a
+ * secret, and the deploy summary reads these names - so a secret value that coincides
+ * with a name (e.g. a Doppler DB name reused as the image name) must NOT mask them.
+ * Anchored, so a secret appearing anywhere else in the line still redacts normally.
+ */
+const RESOURCE_NAME_LINE =
+	/^\s*(?:Image\s+\S+\s+(?:Built|Pulled)|Container\s+\S+\s+(?:Created|Recreated|Started))\s*$/;
+
+/**
  * Removes known secret values from a single output line.
  *
  * This does NOT pattern-match "things that look like secrets" — that approach fails for
@@ -18,6 +29,10 @@ const PLACEHOLDER = '***';
  * Returns the redacted line, or null when the line must be withheld entirely.
  */
 export function redactLine(line: string, secrets: string[]): string | null {
+	// A pure compose status line carries only a resource name, never a secret value, so
+	// it is passed through verbatim (keeps the deploy summary's image/container names real).
+	if (RESOURCE_NAME_LINE.test(line)) return line;
+
 	let result = line;
 
 	for (const secret of secrets) {
