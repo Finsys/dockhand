@@ -25,11 +25,14 @@ const _log = console.log;
 const _error = console.error;
 const _warn = console.warn;
 const _info = console.info;
+const _debug = console.debug;
 const ts = () => new Date().toISOString();
 console.log = (...args) => _log(ts(), 'INFO ', ...args);
 console.info = (...args) => _info(ts(), 'INFO ', ...args);
 console.warn = (...args) => _warn(ts(), 'WARN ', ...args);
 console.error = (...args) => _error(ts(), 'ERROR', ...args);
+const debugLogging = (process.env.LOG_LEVEL || '').trim().toLowerCase() === 'debug';
+console.debug = debugLogging ? (...args) => _debug(ts(), 'DEBUG', ...args) : () => {};
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const HOST = process.env.HOST || '0.0.0.0';

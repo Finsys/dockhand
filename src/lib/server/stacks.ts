@@ -1320,12 +1320,7 @@ async function executeLocalCompose(
 			for (const change of rewriteResult.changes) {
 				console.log(`${logPrefix} [HostPath]${change}`);
 			}
-			console.log(`${logPrefix} [HostPath] Translated compose content:`);
-			console.log(`${logPrefix} [HostPath] ----------------------------------------`);
-			for (const line of finalComposeContent.split('\n')) {
-				console.log(`${logPrefix} [HostPath] ${line}`);
-			}
-			console.log(`${logPrefix} [HostPath] ----------------------------------------`);
+			console.debug(`${logPrefix} [HostPath] Translated compose content:\n${finalComposeContent}`);
 		}
 	}
 
@@ -3518,8 +3513,7 @@ export async function deployStack(options: DeployStackOptions): Promise<StackOpe
 		}
 
 		console.log(`${logPrefix} Compose content length:`, compose.length, 'chars');
-		console.log(`${logPrefix} Compose content (full):`);
-		console.log(compose);
+		console.debug(`${logPrefix} Compose content (full):\n${compose}`);
 
 		// Fetch overrides and secrets from DB
 		const initialDbNonSecretVars = await getNonSecretEnvVarsAsRecord(name, envId);

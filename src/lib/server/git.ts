@@ -1108,8 +1108,7 @@ export async function syncGitStack(stackId: number): Promise<SyncResult> {
 
 		const composeContent = readFileSync(composePath, 'utf-8');
 		console.log(`${logPrefix} Compose content length:`, composeContent.length, 'chars');
-		console.log(`${logPrefix} Compose content:`);
-		console.log(composeContent);
+		console.debug(`${logPrefix} Compose content:\n${composeContent}`);
 
 		// Determine the source directory and compose filename
 		// If contextDir is set, use it as the source directory (relative to repo root)
