@@ -39,4 +39,15 @@ describe('visibleRange', () => {
 	test('empty list', () => {
 		expect(visibleRange([0], 0, 300, 100)).toEqual({ start: 0, end: 0 });
 	});
+
+	test('a larger overscan widens the window on both sides (fast-scroll buffer)', () => {
+		const vp = 300;
+		const one = visibleRange(offsets, 3000, vp, vp); // one viewport each side
+		const two = visibleRange(offsets, 3000, vp, vp * 2); // two viewports each side
+		expect(two.start).toBeLessThan(one.start); // reaches further up
+		expect(two.end).toBeGreaterThan(one.end); // and further down
+		// two-viewport overscan spans ~5 viewports of rows (above + visible + below).
+		const rowsPerViewport = vp / 30;
+		expect(two.end - two.start).toBeGreaterThanOrEqual(5 * rowsPerViewport);
+	});
 });

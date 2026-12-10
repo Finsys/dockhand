@@ -564,7 +564,10 @@
 		heightsVersion;
 		return buildOffsets(flatEntries.map((e) => measuredHeights.get(e.vkey) ?? rowHeight));
 	});
-	const measuredRange = $derived(visibleRange(entryOffsets, scrollTop, containerHeight, containerHeight));
+	// Overscan two viewports each side (not one): a fast scroll flick jumps several
+	// viewports between frames, and with a one-viewport buffer the window cannot keep up,
+	// so the spacer shows as a blank gap until the next frame renders the rows.
+	const measuredRange = $derived(visibleRange(entryOffsets, scrollTop, containerHeight, containerHeight * 2));
 	// Plain numbers, so a scroll frame that keeps the same range re-renders nothing.
 	const measuredStart = $derived(measuredRange.start);
 	const measuredEnd = $derived(measuredRange.end);
