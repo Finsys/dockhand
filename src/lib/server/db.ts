@@ -95,7 +95,7 @@ import {
 
 import type { AllGridPreferences, GridId, GridColumnPreferences } from '$lib/types';
 import { encrypt, decrypt, decryptStrict, isEncrypted } from './encryption.js';
-import { parseEnvInterpolation } from './env-interpolation';
+import { secretKeysToMask } from './env-interpolation';
 import { parseInjectedSecretKeys, serializeInjectedSecretKeys } from './stack-secret-keys';
 import { planStackSourceRebase } from './stack-path-rebase';
 import { invalidateVulnerabilitiesCache } from './vulnerabilities-cache';
@@ -6035,15 +6035,17 @@ export async function getSecretKeyNames(
  * Handles two cases:
  * 1. Direct match: env var key == secret key in DB (e.g., DB_PASS=${DB_PASS})
  * 2. Interpolation: env var key differs from secret key (e.g., MYSQL_PASSWORD=${db_secret})
- *    Detected by parsing the compose file for ${variable} references in environment: sections.
+ *    Detected by parsing the compose file for ${variable} references in environment: sections
+ *    (list or map form).
  *
- * @param composeContent - Optional compose file content. If provided, interpolation
- *   references are parsed to detect secrets injected under different key names.
+ * @param composeContent - Optional compose file content, or several (the main file and its
+ *   override). If provided, interpolation references are parsed to detect secrets injected
+ *   under different key names.
  */
 export async function getSecretKeysToMask(
 	stackName: string,
 	environmentId?: number | null,
-	composeContent?: string | null
+	composeContent?: string | null | Array<string | null | undefined>
 ): Promise<Set<string>> {
 	const vars = await getStackEnvVars(stackName, environmentId, true);
 	const secretKeyNames = new Set(vars.filter(v => v.isSecret).map(v => v.key));
@@ -6054,21 +6056,10 @@ export async function getSecretKeysToMask(
 	const injected = await getStackInjectedSecretKeys(stackName, environmentId);
 	for (const key of injected) secretKeyNames.add(key);
 
-	if (secretKeyNames.size === 0) return secretKeyNames;
-
-	// If we have compose content, parse interpolation references to find
-	// container env keys that map to secret interpolation variables.
+	// Parse interpolation references to find container env keys that map to secret
+	// interpolation variables.
 	// e.g., "MYSQL_PASSWORD=${db_secret}" → if db_secret is a secret, mask MYSQL_PASSWORD too.
-	if (composeContent) {
-		const interpolated = parseEnvInterpolation(composeContent);
-		for (const [containerKey, varName] of interpolated) {
-			if (secretKeyNames.has(varName)) {
-				secretKeyNames.add(containerKey);
-			}
-		}
-	}
-
-	return secretKeyNames;
+	return secretKeysToMask(secretKeyNames, Array.isArray(composeContent) ? composeContent : [composeContent]);
 }
 
 export { parseEnvInterpolation } from './env-interpolation';
