@@ -1,6 +1,6 @@
 // @ts-expect-error -- bun:test is a runtime built-in with no types installed
 import { describe, test, expect } from 'bun:test';
-import { mergeScopedStates, createScopedMerger, scopedNameKey, forEachLimited, mapLimit, groupUpdateIdsByEnv, groupUpdateRowsByEnv, visibleContainerRows } from '../src/lib/utils/container-scope-core';
+import { mergeScopedStates, createScopedMerger, scopedNameKey, forEachLimited, mapLimit, groupUpdateIdsByEnv, groupUpdateRowsByEnv, visibleContainerRows, createScopeOverlay } from '../src/lib/utils/container-scope-core';
 
 function state(over: Record<string, unknown> = {}) {
 	return {
@@ -331,3 +331,55 @@ describe('visibleContainerRows (stores outlive the page)', () => {
 	});
 });
 
+
+describe('createScopeOverlay (multi-view tag/icon cache that survives navigation)', () => {
+	const entry = (n: number) => ({
+		tags: { tags: { [`c${n}`]: [n] }, stack: {} },
+		icons: { [`c${n}`]: `icon${n}` }
+	});
+
+	test('set then has/entries returns what was stored, keyed by env id', () => {
+		const o = createScopeOverlay();
+		expect(o.has(1)).toBe(false);
+		o.set(1, entry(1));
+		o.set(2, entry(2));
+		expect(o.has(1)).toBe(true);
+		expect(o.has(3)).toBe(false);
+		expect(o.entries()).toEqual([
+			[1, entry(1)],
+			[2, entry(2)]
+		]);
+	});
+
+	test('set overwrites an env, never duplicates it', () => {
+		const o = createScopeOverlay();
+		o.set(1, entry(1));
+		o.set(1, entry(9));
+		expect(o.entries()).toEqual([[1, entry(9)]]);
+	});
+
+	test('clear drops every env (the sign-out reset, so one user cannot leak to the next)', () => {
+		const o = createScopeOverlay();
+		o.set(1, entry(1));
+		o.set(2, entry(2));
+		o.clear();
+		expect(o.has(1)).toBe(false);
+		expect(o.entries()).toEqual([]);
+	});
+
+	test('entries returns a fresh array snapshot, not the live map backing', () => {
+		const o = createScopeOverlay();
+		o.set(1, entry(1));
+		const snap = o.entries();
+		o.set(2, entry(2));
+		expect(snap).toEqual([[1, entry(1)]]); // the earlier snapshot is unchanged
+		expect(o.entries().length).toBe(2);
+	});
+
+	test('separate instances do not share state', () => {
+		const a = createScopeOverlay();
+		const b = createScopeOverlay();
+		a.set(1, entry(1));
+		expect(b.has(1)).toBe(false);
+	});
+});

@@ -250,3 +250,23 @@ export function visibleContainerRows<R extends { envId?: number }>(
 	return { rows: singleStore.data as R[], stale: false };
 }
 
+
+/**
+ * Per-env tag/icon overlays for the multi view. Kept in a long-lived instance (created
+ * once at module scope by container-scope.ts) so the overlays survive a page navigation
+ * like the merged rows do; without this the page re-fetches every environment on re-entry.
+ * Pure state, no store/SvelteKit import, so it is unit-testable here.
+ */
+export interface OverlayEntry {
+	tags: { tags: Record<string, number[]>; stack: Record<string, number[]> };
+	icons: Record<string, string>;
+}
+export function createScopeOverlay() {
+	const overlay = new Map<number, OverlayEntry>();
+	return {
+		entries: (): [number, OverlayEntry][] => [...overlay],
+		has: (id: number) => overlay.has(id),
+		set: (id: number, entry: OverlayEntry) => overlay.set(id, entry),
+		clear: () => overlay.clear()
+	};
+}

@@ -103,7 +103,7 @@
 	import { EmptyState, NoEnvironment } from '$lib/components/ui/empty-state';
 	import { currentEnvironment, environments, appendEnvParam, clearStaleEnvironment } from '$lib/stores/environment';
 	import { containerStore } from '$lib/stores/containers';
-	import { containerScope } from '$lib/stores/container-scope';
+	import { containerScope, scopeOverlay } from '$lib/stores/container-scope';
 	import { environmentScope, environmentsInScope } from '$lib/stores/environment-scope';
 	import { scopedNameKey, groupUpdateIdsByEnv, groupUpdateRowsByEnv, visibleContainerRows, type UpdateEnvGroup } from '$lib/utils/container-scope-core';
 	import type { BatchItem } from '$lib/utils/batch-groups-core';
@@ -171,7 +171,12 @@
 	}
 	// User-set per-container icon overrides for the current env (name -> icon), batch-loaded.
 	let iconOverrides = $state<Record<string, string>>({});
-	let scopedIcons = $state<Record<number, Record<string, string>>>({});
+	// Seed the scoped overlays from the surviving module-level cache so a re-entry renders
+	// tags and icons at once and the scope effect refreshes in the background instead of
+	// showing a cold load.
+	let scopedIcons = $state<Record<number, Record<string, string>>>(
+		Object.fromEntries(scopeOverlay.entries().map(([id, v]) => [id, v.icons]))
+	);
 	function iconFor(c: Row): string | undefined {
 		return multi && c.envId !== undefined ? scopedIcons[c.envId]?.[c.name] : iconOverrides[c.name];
 	}
@@ -203,7 +208,9 @@
 	// half-built, so a saved selection must not be measured against it.
 	let tagsLoaded = $state(false);
 	const tagById = $derived(new Map(tagCatalog.map((t) => [t.id, t])));
-	let scopedTags = $state<Record<number, { tags: Record<string, number[]>; stack: Record<string, number[]> }>>({});
+	let scopedTags = $state<Record<number, { tags: Record<string, number[]>; stack: Record<string, number[]> }>>(
+		Object.fromEntries(scopeOverlay.entries().map(([id, v]) => [id, v.tags]))
+	);
 	async function loadScopedTagsAndIcons(ids: number[]) {
 		const tags: typeof scopedTags = {};
 		const icons: typeof scopedIcons = {};
@@ -220,6 +227,7 @@
 				tags[id] = { tags: {}, stack: {} };
 				icons[id] = {};
 			}
+			scopeOverlay.set(id, { tags: tags[id], icons: icons[id] });
 		}));
 		scopedTags = { ...scopedTags, ...tags };
 		scopedIcons = { ...scopedIcons, ...icons };
@@ -510,22 +518,26 @@
 	let initialFetchDone = $state(false);
 	let singleViewStale = false;
 
-	// The multi view follows the ticked environments.
+	// The multi view follows the ticked environments. Both the merged rows
+	// (container-scope.ts) and the tag/icon overlays (scopeOverlay) persist across a
+	// navigation, so a re-entry shows them at once and this effect only refreshes them;
+	// a cold env (no cached rows) still shows its spinner while it loads.
 	$effect(() => {
 		const ids = $environmentScope;
 		if (ids.length < 2) {
 			containerScope.setScope([]);
 			return;
 		}
-		// Fetch only environments new to the scope, plus any this page has not loaded:
-		// the scope store outlives the page, its scopedTags/scopedIcons do not.
-		const added = containerScope.setScope(ids);
-		const loaded = untrack(() => scopedTags);
-		const load = ids.filter((id) => added.includes(id) || !(id in loaded));
-		if (load.length === 0) return;
-		containerScope.refresh(load);
-		loadScopedTagsAndIcons(load);
-		if (load.length === ids.length) loadTagCatalog();
+		containerScope.setScope(ids);
+		// Refresh every env's rows (a cached env keeps its rows and shows no spinner), but
+		// only fetch tag/icon overlays for envs the surviving cache does not already hold,
+		// so a steady-state re-entry does not re-issue the per-env overlay fetches.
+		containerScope.refresh(ids);
+		const needOverlay = untrack(() => ids.filter((id) => !scopeOverlay.has(id)));
+		if (needOverlay.length) loadScopedTagsAndIcons(needOverlay);
+		// The tag catalog is global and component-local, so it is empty after a remount:
+		// reload it unless this mount already has it.
+		if (!untrack(() => tagsLoaded)) loadTagCatalog();
 	});
 
 	// Subscribe to environment changes using $effect

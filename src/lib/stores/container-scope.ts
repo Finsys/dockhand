@@ -1,7 +1,7 @@
 import { writable, derived, get, type Readable } from 'svelte/store';
 import { createContainerStore, type ContainerStoreState } from '$lib/stores/containers';
 import { environments } from '$lib/stores/environment';
-import { mergeScopedStates, createScopedMerger, forEachLimited, type MergedScope } from '$lib/utils/container-scope-core';
+import { mergeScopedStates, createScopedMerger, forEachLimited, createScopeOverlay, type MergedScope } from '$lib/utils/container-scope-core';
 import type { ContainerInfo, ContainerStats } from '$lib/types';
 import type { AutoUpdateSetting } from '$lib/stores/containers';
 
@@ -14,6 +14,14 @@ const CONCURRENCY = 4;
 
 const stores = new Map<number, Store>();
 const scopeIds = writable<number[]>([]);
+
+/**
+ * Per-env tag/icon overlays for the multi view, kept here (not in the page component) so
+ * they survive a page navigation like the merged rows do. Without this the overlays reset
+ * on every mount and the page re-fetches every environment on re-entry although the rows
+ * are still cached. Cleared on sign-out together with the rows (resetUserViewState).
+ */
+export const scopeOverlay = createScopeOverlay();
 
 // Merges at most this often. Every environment's stats stream and refresh lands as
 // separate store updates; one merge per window keeps the page cost independent of

@@ -4,7 +4,7 @@ import { licenseStore } from './license';
 import { writable, derived } from 'svelte/store';
 import { environments } from './environment';
 import { environmentScope } from './environment-scope';
-import { containerScope } from './container-scope';
+import { containerScope, scopeOverlay } from './container-scope';
 import { containerStore } from './containers';
 import { dashboardData } from './dashboard';
 import { m } from '$lib/paraglide/messages.js';
@@ -60,6 +60,7 @@ export function resetUserViewState(): void {
 	clearViewCaches();
 	environmentScope.clear();
 	containerScope.setScope([]);
+	scopeOverlay.clear();
 	containerStore.clear();
 	dashboardData.reset();
 	try {
