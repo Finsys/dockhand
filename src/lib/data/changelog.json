@@ -1,8 +1,8 @@
 [
   {
     "version": "1.0.61",
-    "date": "",
-    "comingSoon": true,
+    "date": "2026-12-10",
+    "comingSoon": false,
     "changes": [
       { "type": "feature", "text": "view containers, stacks, images, volumes and networks from multiple environments in one view" },
       { "type": "feature", "text": "container and stack backups are enabled by default; set FEAT_BACKUPS_ENABLED=false to turn them off" },
@@ -11,12 +11,15 @@
       { "type": "fix", "text": "the SSO role-mapping claim field (groups vs roles) is editable in the provider form, for Azure AD app roles" },
       { "type": "fix", "text": "scheduled and batch updates follow the new image's command and healthcheck (#1985)" },
       { "type": "fix", "text": "container CPU on Podman matches podman stats instead of reading 10-15x too high (#1975)" },
-      { "type": "improvement", "text": "faster containers and images lists and shared container stats, for hosts with thousands of containers" },
+      { "type": "feature", "text": "faster containers and images lists and shared container stats, for hosts with thousands of containers" },
       { "type": "fix", "text": "accurate dashboard top containers and CPU tile on hosts with thousands of containers and on Podman" },
       { "type": "fix", "text": "image pull, push and copy work with a registry saved without https:// (#1990)" },
       { "type": "fix", "text": "secret values no longer appear in the container recreation diff log during auto-update (#1992)" },
+      { "type": "fix", "text": "compose file content is logged only with LOG_LEVEL=debug" },
       { "type": "fix", "text": "validate an SFTP backup SSH key when the container runs under a UID not in /etc/passwd, such as on TrueNAS (#1993)" },
-      { "type": "fix", "text": "DISABLE_EVENTS and DISABLE_METRICS work on their own again, and the per-environment activity toggle stops event collection" }
+      { "type": "fix", "text": "DISABLE_EVENTS and DISABLE_METRICS work on their own again, and the per-environment activity toggle stops event collection" },
+      { "type": "fix", "text": "notifications show the environment name once, and Telegram keeps its brackets (#2000)" },
+      { "type": "fix", "text": "webhook and Zabbix notification titles include the environment, like the other channels" }
     ],
     "imageTag": "fnsys/dockhand:v1.0.61"
   },
