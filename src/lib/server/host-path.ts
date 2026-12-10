@@ -23,6 +23,7 @@ import { readFileSync } from 'node:fs';
 import * as http from 'node:http';
 import { resolve } from 'node:path';
 import { isSelfInspectCandidate } from './host-path-core';
+import { resolveOwnContainerId } from './container-id-core';
 
 // Cache the host data dir to avoid repeated API calls
 let cachedHostDataDir: string | null = null;
@@ -49,36 +50,18 @@ let cachedOwnExtraHosts: string[] | null = null;
  * Get our own container ID
  */
 export function getOwnContainerId(): string | null {
-	// Method 1: From cgroup (works in most cases)
-	try {
-		const cgroup = readFileSync('/proc/self/cgroup', 'utf-8');
-		// Look for docker container ID (64 hex chars)
-		const match = cgroup.match(/[a-f0-9]{64}/);
-		if (match) {
-			return match[0];
+	const read = (p: string): string | null => {
+		try {
+			return readFileSync(p, 'utf-8');
+		} catch {
+			return null;
 		}
-	} catch {
-		// Can't read cgroup
-	}
-
-	// Method 2: From mountinfo
-	try {
-		const mountinfo = readFileSync('/proc/self/mountinfo', 'utf-8');
-		const match = mountinfo.match(/\/docker\/containers\/([a-f0-9]{64})/);
-		if (match) {
-			return match[1];
-		}
-	} catch {
-		// Can't read mountinfo
-	}
-
-	// Method 3: HOSTNAME might be container ID (short form)
-	const hostname = process.env.HOSTNAME;
-	if (hostname && /^[a-f0-9]{12}$/.test(hostname)) {
-		return hostname;
-	}
-
-	return null;
+	};
+	return resolveOwnContainerId({
+		cgroup: read('/proc/self/cgroup'),
+		mountinfo: read('/proc/self/mountinfo'),
+		hostname: process.env.HOSTNAME
+	});
 }
 
 /**
