@@ -24,6 +24,7 @@ import { runProcess } from './process-core';
 import type { MetadataFile } from './backup-script';
 import { getInstanceId } from './identity';
 import { decryptBackupDestination, getSetting } from '../db';
+import { parseDnsSetting, parseNetworkModeSetting } from '../helper-network-core';
 import type { BackupDestination } from '../db';
 import {
 	buildResticEnv,
@@ -152,6 +153,11 @@ export interface HelperRunSpec {
 	/** Small in-RAM files (e.g. metadata.json) put-archived into the container BEFORE it
 	 * starts. `path` is the full path from the container root. */
 	metadataFiles?: MetadataFile[];
+	/** Docker network mode for the helper (a network name, `host`, `none`, ...). Undefined
+	 * inherits the daemon default. Lets the helper reach a repo on a user-defined network. */
+	networkMode?: string;
+	/** Custom DNS servers for the helper; empty inherits the daemon's DNS. */
+	dns?: string[];
 }
 
 export class Restic {
@@ -261,6 +267,11 @@ export class Restic {
 			destination.hostPath || translateLocalRepoPath(repo)
 		);
 		const image = await ensureHelperImage(spec.envId);
+		// Global backup-helper network defaults (mirrors the scanner's). A per-run spec
+		// value wins; otherwise the stored setting; otherwise the daemon default.
+		const helperNet = await getBackupHelperNetwork();
+		const networkMode = spec.networkMode ?? helperNet.networkMode;
+		const dns = spec.dns ?? helperNet.dns;
 		// Both paths append the exit marker so readExitMarker() sees the real exit
 		// code. A caller-supplied script (e.g. the in-place restore swap) may use
 		// `set -e`, so capture its exit in a subshell - the marker line must still
@@ -324,6 +335,8 @@ export class Restic {
 				name: spec.name,
 				labels: { [INSTANCE_LABEL]: await getInstanceId() },
 				envId: spec.envId ?? undefined,
+				networkMode,
+				dns,
 				beforeStart,
 				onStderr: (data) => {
 					stderr += data;
@@ -369,6 +382,19 @@ const HELPER_PULL_TIMEOUT_MS = Number(process.env.BACKUP_HELPER_PULL_TIMEOUT ?? 
 // the TTL. Keyed by (image, envId).
 const helperImagePresentUntil = new Map<string, number>();
 const HELPER_IMAGE_MEMO_MS = 30_000;
+
+/**
+ * Global backup-helper network defaults (the sibling of `default_backup_image`), so a repo
+ * reachable only on a user-defined network can be backed up. Empty values inherit the
+ * daemon default.
+ */
+export async function getBackupHelperNetwork(): Promise<{ networkMode?: string; dns: string[] }> {
+	const [mode, dns] = await Promise.all([
+		getSetting('default_backup_network_mode'),
+		getSetting('default_backup_dns')
+	]);
+	return { networkMode: parseNetworkModeSetting(mode), dns: parseDnsSetting(dns) };
+}
 
 export async function ensureHelperImage(envId?: number | null): Promise<string> {
 	const image = (await getSetting('default_backup_image')) || DEFAULT_HELPER_IMAGE;

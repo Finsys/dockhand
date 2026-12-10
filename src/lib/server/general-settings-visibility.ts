@@ -82,6 +82,8 @@ export function visibleGeneralSettings<T extends object>(
  */
 export const ADMIN_ONLY_WRITE_SETTINGS = [
 	'defaultBackupImage',
+	'defaultBackupNetworkMode',
+	'defaultBackupDns',
 	'defaultGrypeArgs',
 	'defaultGrypeImage',
 	'defaultScannerDns',

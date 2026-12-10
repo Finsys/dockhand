@@ -11,6 +11,7 @@
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { Label } from '$lib/components/ui/label';
 	import { appSettings } from '$lib/stores/settings';
+	import { currentEnvironment, appendEnvParam } from '$lib/stores/environment';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import * as Table from '$lib/components/ui/table';
 	import { formatDateTime, formatRelativeTime } from '$lib/stores/settings';
@@ -191,6 +192,53 @@
 			else toast.error(m.settings_backups_save_failed());
 		} catch { toast.error(m.settings_backups_save_failed()); }
 		finally { savingImage = false; }
+	}
+
+	// Backup helper container network (mirrors the scanner's). A repo reachable only on a
+	// user-defined network needs the helper to join it instead of the default bridge.
+	let backupNetworkMode = $derived($appSettings.defaultBackupNetworkMode);
+	let backupDns = $derived($appSettings.defaultBackupDns);
+	// The host's own user-defined networks (e.g. `anton`), so the point of the setting - join
+	// a user-defined network - is reachable from the dropdown, not just host/bridge/none. The
+	// setting is global, so these come from the current environment as a convenience; the saved
+	// value is a plain network name and is kept even when it is not in this host's list.
+	let hostNetworks = $state<string[]>([]);
+	async function loadHostNetworks() {
+		const envId = $currentEnvironment?.id;
+		if (envId == null) { hostNetworks = []; return; }
+		try {
+			const res = await fetch(appendEnvParam('/api/networks', envId));
+			if (!res.ok) { hostNetworks = []; return; }
+			const nets = (await res.json()) as { name?: string }[];
+			// Drop the built-ins already offered as fixed options; keep user-defined names.
+			hostNetworks = nets
+				.map((n) => n.name)
+				.filter((n): n is string => !!n && !['bridge', 'host', 'none'].includes(n));
+		} catch {
+			hostNetworks = [];
+		}
+	}
+	$effect(() => { void $currentEnvironment?.id; loadHostNetworks(); });
+	async function saveBackupNetwork(body: Record<string, unknown>) {
+		try {
+			const res = await fetch('/api/settings/general', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(body)
+			});
+			if (res.ok) await appSettings.refresh();
+			else toast.error(m.settings_backups_save_failed());
+		} catch { toast.error(m.settings_backups_save_failed()); }
+	}
+	function handleBackupNetworkModeChange(value: string | undefined) {
+		const next = (value ?? '').trim();
+		if (next !== backupNetworkMode) saveBackupNetwork({ defaultBackupNetworkMode: next });
+	}
+	function handleBackupDnsBlur(e: Event) {
+		const cleaned = (e.target as HTMLInputElement).value
+			.split(',').map((s) => s.trim()).filter(Boolean);
+		const unchanged = cleaned.length === backupDns.length && cleaned.every((v, i) => v === backupDns[i]);
+		if (!unchanged) saveBackupNetwork({ defaultBackupDns: cleaned });
 	}
 	let initializingId = $state<number | null>(null);
 	let runningTask = $state<{ destId: number; task: string } | null>(null);
@@ -599,6 +647,58 @@
 		<Button variant="outline" size="sm" class="h-8" onclick={saveBackupImage} disabled={savingImage}>
 			{#if savingImage}<Loader2 class="w-3.5 h-3.5 animate-spin" />{:else if imageSavedOk}<CheckCircle class="w-3.5 h-3.5 text-green-500" />{:else}<Save class="w-3.5 h-3.5" />{/if}
 		</Button>
+	</div>
+
+	<!-- Backup helper container network (for repos only reachable on a user-defined network) -->
+	<div class="flex items-center gap-3 p-3 border rounded-md bg-muted/20">
+		<Label for="backup-network-mode" class="text-xs shrink-0 flex items-center gap-1.5">
+			{m.settings_backups_helper_network()}
+			<Tooltip.Provider delayDuration={200}>
+				<Tooltip.Root>
+					<Tooltip.Trigger>
+						<CircleHelp class="w-3 h-3 text-muted-foreground/70 cursor-help" />
+					</Tooltip.Trigger>
+					<Tooltip.Portal>
+						<Tooltip.Content side="bottom" sideOffset={4} class="!w-80 text-xs">
+							{m.settings_backups_helper_network_hint()}
+						</Tooltip.Content>
+					</Tooltip.Portal>
+				</Tooltip.Root>
+			</Tooltip.Provider>
+		</Label>
+		<Select.Root type="single" value={backupNetworkMode} onValueChange={handleBackupNetworkModeChange}>
+			<Select.Trigger id="backup-network-mode" class="w-44">
+				<span>{backupNetworkMode || m.settings_backups_helper_network_default()}</span>
+			</Select.Trigger>
+			<Select.Content>
+				<Select.Item value="">{m.settings_backups_helper_network_default()}</Select.Item>
+				<Select.Item value="host">host</Select.Item>
+				<Select.Item value="bridge">bridge</Select.Item>
+				<Select.Item value="none">none</Select.Item>
+				{#each hostNetworks as net (net)}
+					<Select.Item value={net}>{net}</Select.Item>
+				{/each}
+				{#if backupNetworkMode && !['host', 'bridge', 'none', ...hostNetworks].includes(backupNetworkMode)}
+					<Select.Item value={backupNetworkMode}>{backupNetworkMode}</Select.Item>
+				{/if}
+			</Select.Content>
+		</Select.Root>
+		<Label for="backup-dns" class="text-xs shrink-0 flex items-center gap-1.5 ml-2">
+			{m.containers_settings_dns_servers()}
+			<Tooltip.Provider delayDuration={200}>
+				<Tooltip.Root>
+					<Tooltip.Trigger>
+						<CircleHelp class="w-3 h-3 text-muted-foreground/70 cursor-help" />
+					</Tooltip.Trigger>
+					<Tooltip.Portal>
+						<Tooltip.Content side="bottom" sideOffset={4} class="!w-80 text-xs">
+							{m.settings_backups_helper_dns_hint()}
+						</Tooltip.Content>
+					</Tooltip.Portal>
+				</Tooltip.Root>
+			</Tooltip.Provider>
+		</Label>
+		<Input id="backup-dns" value={backupDns.join(', ')} onblur={handleBackupDnsBlur} class="w-64" placeholder="1.1.1.1, 8.8.8.8" />
 	</div>
 
 	<div class="flex justify-between items-center">

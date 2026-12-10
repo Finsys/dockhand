@@ -65,6 +65,8 @@ export interface AppSettings {
 	defaultComposeTemplate: string;
 	labelFilterMode: LabelFilterMode;
 	defaultBackupImage: string;
+	defaultBackupNetworkMode: string;   // '' | 'host' | 'bridge' | 'none' | <custom-network>
+	defaultBackupDns: string[];         // empty = inherit from the daemon
 	honorProxyLabels: boolean;
 	showImageChangelogLinks: boolean;
 	// Fetch app logos from selfh.st for container icons (off by default; opt-in).
@@ -143,7 +145,9 @@ services:
 `,
 	// Empty until the API responds with the real version-pinned default — never
 	// flash a hardcoded `:latest` (which the backup engine never actually uses).
-	defaultBackupImage: ''
+	defaultBackupImage: '',
+	defaultBackupNetworkMode: '',
+	defaultBackupDns: []
 };
 
 // Derive logMaxLines from a settings payload — prefers the new field; if absent
@@ -214,6 +218,8 @@ function createSettingsStore() {
 					defaultComposeTemplate: settings.defaultComposeTemplate ?? DEFAULT_SETTINGS.defaultComposeTemplate,
 					labelFilterMode: settings.labelFilterMode ?? DEFAULT_SETTINGS.labelFilterMode,
 					defaultBackupImage: settings.defaultBackupImage ?? DEFAULT_SETTINGS.defaultBackupImage,
+					defaultBackupNetworkMode: settings.defaultBackupNetworkMode ?? DEFAULT_SETTINGS.defaultBackupNetworkMode,
+					defaultBackupDns: Array.isArray(settings.defaultBackupDns) ? settings.defaultBackupDns : DEFAULT_SETTINGS.defaultBackupDns,
 					honorProxyLabels: settings.honorProxyLabels ?? DEFAULT_SETTINGS.honorProxyLabels,
 					showImageChangelogLinks: settings.showImageChangelogLinks ?? DEFAULT_SETTINGS.showImageChangelogLinks,
 					useSelfhstIcons: settings.useSelfhstIcons ?? DEFAULT_SETTINGS.useSelfhstIcons,
@@ -281,6 +287,8 @@ function createSettingsStore() {
 					defaultComposeTemplate: updatedSettings.defaultComposeTemplate ?? DEFAULT_SETTINGS.defaultComposeTemplate,
 					labelFilterMode: updatedSettings.labelFilterMode ?? DEFAULT_SETTINGS.labelFilterMode,
 					defaultBackupImage: updatedSettings.defaultBackupImage ?? DEFAULT_SETTINGS.defaultBackupImage,
+					defaultBackupNetworkMode: updatedSettings.defaultBackupNetworkMode ?? DEFAULT_SETTINGS.defaultBackupNetworkMode,
+					defaultBackupDns: Array.isArray(updatedSettings.defaultBackupDns) ? updatedSettings.defaultBackupDns : DEFAULT_SETTINGS.defaultBackupDns,
 					honorProxyLabels: updatedSettings.honorProxyLabels ?? DEFAULT_SETTINGS.honorProxyLabels,
 					showImageChangelogLinks: updatedSettings.showImageChangelogLinks ?? DEFAULT_SETTINGS.showImageChangelogLinks,
 					useSelfhstIcons: updatedSettings.useSelfhstIcons ?? DEFAULT_SETTINGS.useSelfhstIcons,
@@ -613,6 +621,20 @@ function createSettingsStore() {
 			update((current) => {
 				const newSettings = { ...current, defaultBackupImage: value };
 				saveSettings({ defaultBackupImage: value });
+				return newSettings;
+			});
+		},
+		setDefaultBackupNetworkMode: (value: string) => {
+			update((current) => {
+				const newSettings = { ...current, defaultBackupNetworkMode: value };
+				saveSettings({ defaultBackupNetworkMode: value });
+				return newSettings;
+			});
+		},
+		setDefaultBackupDns: (value: string[]) => {
+			update((current) => {
+				const newSettings = { ...current, defaultBackupDns: value };
+				saveSettings({ defaultBackupDns: value });
 				return newSettings;
 			});
 		},

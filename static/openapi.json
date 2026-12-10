@@ -26447,6 +26447,15 @@
                   "defaultBackupImage": {
                     "type": "string"
                   },
+                  "defaultBackupNetworkMode": {
+                    "type": "string"
+                  },
+                  "defaultBackupDns": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "defaultComposeTemplate": {
                     "type": "string"
                   },
@@ -26607,6 +26616,10 @@
                 "confirmDestructive": true,
                 "dateFormat": "string",
                 "defaultBackupImage": "string",
+                "defaultBackupNetworkMode": "string",
+                "defaultBackupDns": [
+                  "string"
+                ],
                 "defaultComposeTemplate": "string",
                 "defaultGrypeArgs": "string",
                 "defaultGrypeImage": "string",

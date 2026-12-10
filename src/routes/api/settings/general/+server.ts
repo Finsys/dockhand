@@ -128,6 +128,9 @@ export interface GeneralSettings {
 	labelFilterMode: 'any' | 'all';
 	// Backup image
 	defaultBackupImage: string;
+	// Backup helper container network (mirrors the scanner's)
+	defaultBackupNetworkMode: string;
+	defaultBackupDns: string[];
 	// Whether to surface URLs inferred from reverse-proxy labels — currently
 	// Traefik (traefik.http.routers.*) and Pangolin
 	// (pangolin.{public,private}-resources.*).
@@ -196,6 +199,8 @@ const DEFAULT_SETTINGS: Omit<GeneralSettings, 'scheduleRetentionDays' | 'eventRe
 	protectScannerImages: true,
 	defaultScannerNetworkMode: '',
 	defaultScannerDns: [],
+	defaultBackupNetworkMode: '',
+	defaultBackupDns: [],
 	stackLogOperations: DEFAULT_STACK_LOG_OPERATIONS,
 	defaultComposeTemplate: `version: "3.8"
 
@@ -321,6 +326,8 @@ export const GET: RequestHandler = async ({ cookies }) => {
 			protectScannerImages,
 			defaultScannerNetworkMode,
 			defaultScannerDnsRaw,
+			defaultBackupNetworkMode,
+			defaultBackupDnsRaw,
 			stackLogOperationsRaw
 		] = await Promise.all([
 			getSetting('confirm_destructive'),
@@ -381,6 +388,8 @@ export const GET: RequestHandler = async ({ cookies }) => {
 			getSetting('protect_scanner_images'),
 			getSetting('default_scanner_network_mode'),
 			getSetting('default_scanner_dns'),
+			getSetting('default_backup_network_mode'),
+			getSetting('default_backup_dns'),
 			getSetting('stack_log_operations')
 		]);
 
@@ -445,6 +454,8 @@ export const GET: RequestHandler = async ({ cookies }) => {
 			protectScannerImages: protectScannerImages ?? DEFAULT_SETTINGS.protectScannerImages,
 			defaultScannerNetworkMode: defaultScannerNetworkMode ?? DEFAULT_SETTINGS.defaultScannerNetworkMode,
 			defaultScannerDns: parseScannerDnsStorage(defaultScannerDnsRaw),
+			defaultBackupNetworkMode: defaultBackupNetworkMode ?? DEFAULT_SETTINGS.defaultBackupNetworkMode,
+			defaultBackupDns: parseScannerDnsStorage(defaultBackupDnsRaw),
 			stackLogOperations: parseStackLogOperationsStorage(stackLogOperationsRaw)
 		};
 
@@ -462,7 +473,7 @@ export const GET: RequestHandler = async ({ cookies }) => {
  * @openapi
  * summary: Update global general settings (all fields optional; only supplied keys are written)
  * description: A large flat settings bag - theme/fonts, scanner defaults, cleanup schedules, event/metrics collection, editor options (e.g. editorIndentGuides), and more.
- * body: {animateIcons:boolean, editorIndentGuides:boolean, coloredActionButtons:boolean, lightTheme:string, darkTheme:string, defaultTimezone:string, logBufferSizeKb:integer, externalStackPaths:string, actionIconSize:string, compactPorts:boolean, confirmDestructive:boolean, dateFormat:string, defaultBackupImage:string, defaultComposeTemplate:string, defaultGrypeArgs:string, defaultGrypeImage:string, defaultScannerDns:array<string>, defaultScannerNetworkMode:string, defaultTrivyArgs:string, defaultTrivyImage:string, deployLogReconcileCron:string, deployLogReconcileEnabled:boolean, downloadFormat:string, editorFont:string, editorTheme:string, eventCleanupCron:string, eventCleanupEnabled:boolean, eventCollectionMode:string, eventPollInterval:integer, eventRetentionDays:integer, font:string, fontSize:string, formatLogTimestamps:boolean, gridFontSize:string, highlightUpdates:boolean, honorProxyLabels:boolean, labelFilterMode:string, logMaxLines:integer, metricsCollectionInterval:integer, primaryStackLocation:string, protectScannerImages:boolean, scanRetentionCron:string, scanRetentionEnabled:boolean, scanRetentionGraceDays:integer, scanRetentionKeep:integer, scannerCleanupCron:string, scannerCleanupEnabled:boolean, scheduleCleanupCron:string, scheduleCleanupEnabled:boolean, scheduleRetentionDays:integer, showExposedPorts:boolean, showGitCommitHash:boolean, showImageChangelogLinks:boolean, showStoppedContainers:boolean, showWhatsNew:boolean, terminalFont:string, timeFormat:string, useSelfhstIcons:boolean, stackLogOperations:array<string>}
+ * body: {animateIcons:boolean, editorIndentGuides:boolean, coloredActionButtons:boolean, lightTheme:string, darkTheme:string, defaultTimezone:string, logBufferSizeKb:integer, externalStackPaths:string, actionIconSize:string, compactPorts:boolean, confirmDestructive:boolean, dateFormat:string, defaultBackupImage:string, defaultBackupNetworkMode:string, defaultBackupDns:array<string>, defaultComposeTemplate:string, defaultGrypeArgs:string, defaultGrypeImage:string, defaultScannerDns:array<string>, defaultScannerNetworkMode:string, defaultTrivyArgs:string, defaultTrivyImage:string, deployLogReconcileCron:string, deployLogReconcileEnabled:boolean, downloadFormat:string, editorFont:string, editorTheme:string, eventCleanupCron:string, eventCleanupEnabled:boolean, eventCollectionMode:string, eventPollInterval:integer, eventRetentionDays:integer, font:string, fontSize:string, formatLogTimestamps:boolean, gridFontSize:string, highlightUpdates:boolean, honorProxyLabels:boolean, labelFilterMode:string, logMaxLines:integer, metricsCollectionInterval:integer, primaryStackLocation:string, protectScannerImages:boolean, scanRetentionCron:string, scanRetentionEnabled:boolean, scanRetentionGraceDays:integer, scanRetentionKeep:integer, scannerCleanupCron:string, scannerCleanupEnabled:boolean, scheduleCleanupCron:string, scheduleCleanupEnabled:boolean, scheduleRetentionDays:integer, showExposedPorts:boolean, showGitCommitHash:boolean, showImageChangelogLinks:boolean, showStoppedContainers:boolean, showWhatsNew:boolean, terminalFont:string, timeFormat:string, useSelfhstIcons:boolean, stackLogOperations:array<string>}
  * resp-403: Permission denied (needs settings:edit; the scanner and backup helper keys - images, default scanner args, scanner network mode and DNS - and the system job keys - cleanup/retention/reconcile enabled, cron and retention values - need an administrator)
  * resp-500: Failed to save settings
  */
@@ -480,7 +491,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 			return json({ error: 'Changing scanner or backup helper settings requires administrator access' }, { status: 403 });
 		}
 
-		const { confirmDestructive, showStoppedContainers, highlightUpdates, coloredActionButtons, actionIconSize, timeFormat, dateFormat, downloadFormat, defaultGrypeArgs, defaultTrivyArgs, scheduleRetentionDays, eventRetentionDays, scheduleCleanupCron, eventCleanupCron, scheduleCleanupEnabled, eventCleanupEnabled, scannerCleanupCron, scannerCleanupEnabled, deployLogReconcileCron, deployLogReconcileEnabled, scanRetentionCron, scanRetentionEnabled, scanRetentionKeep, scanRetentionGraceDays, logBufferSizeKb, logMaxLines, defaultTimezone, eventCollectionMode, eventPollInterval, metricsCollectionInterval, lightTheme, darkTheme, font, fontSize, gridFontSize, terminalFont, editorFont, editorTheme, compactPorts, showExposedPorts, showGitCommitHash, formatLogTimestamps, externalStackPaths, primaryStackLocation, defaultGrypeImage, defaultTrivyImage, defaultComposeTemplate, labelFilterMode, defaultBackupImage, honorProxyLabels, showImageChangelogLinks, useSelfhstIcons, animateIcons, editorIndentGuides, protectScannerImages, showWhatsNew, defaultScannerNetworkMode, defaultScannerDns, stackLogOperations } = body;
+		const { confirmDestructive, showStoppedContainers, highlightUpdates, coloredActionButtons, actionIconSize, timeFormat, dateFormat, downloadFormat, defaultGrypeArgs, defaultTrivyArgs, scheduleRetentionDays, eventRetentionDays, scheduleCleanupCron, eventCleanupCron, scheduleCleanupEnabled, eventCleanupEnabled, scannerCleanupCron, scannerCleanupEnabled, deployLogReconcileCron, deployLogReconcileEnabled, scanRetentionCron, scanRetentionEnabled, scanRetentionKeep, scanRetentionGraceDays, logBufferSizeKb, logMaxLines, defaultTimezone, eventCollectionMode, eventPollInterval, metricsCollectionInterval, lightTheme, darkTheme, font, fontSize, gridFontSize, terminalFont, editorFont, editorTheme, compactPorts, showExposedPorts, showGitCommitHash, formatLogTimestamps, externalStackPaths, primaryStackLocation, defaultGrypeImage, defaultTrivyImage, defaultComposeTemplate, labelFilterMode, defaultBackupImage, honorProxyLabels, showImageChangelogLinks, useSelfhstIcons, animateIcons, editorIndentGuides, protectScannerImages, showWhatsNew, defaultScannerNetworkMode, defaultScannerDns, defaultBackupNetworkMode, defaultBackupDns, stackLogOperations } = body;
 
 		if (confirmDestructive !== undefined) {
 			await setSetting('confirm_destructive', confirmDestructive);
@@ -691,6 +702,19 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 				.slice(0, 10); // sane upper bound; Docker accepts more but no one needs it
 			await setSetting('default_scanner_dns', JSON.stringify(cleaned));
 		}
+		if (defaultBackupNetworkMode !== undefined && typeof defaultBackupNetworkMode === 'string') {
+			// Free-form network mode (host / bridge / none / custom-network-name / '').
+			const trimmed = defaultBackupNetworkMode.trim().slice(0, 200);
+			await setSetting('default_backup_network_mode', trimmed);
+		}
+		if (defaultBackupDns !== undefined && Array.isArray(defaultBackupDns)) {
+			const cleaned = defaultBackupDns
+				.filter((d) => typeof d === 'string')
+				.map((d: string) => d.trim())
+				.filter((d) => d.length > 0)
+				.slice(0, 10);
+			await setSetting('default_backup_dns', JSON.stringify(cleaned));
+		}
 		if (stackLogOperations !== undefined && Array.isArray(stackLogOperations)) {
 			// Store the sanitized list verbatim; an empty array is a valid "log nothing" choice.
 			await setSetting('stack_log_operations', JSON.stringify(sanitizeStackLogOperations(stackLogOperations)));
@@ -756,6 +780,8 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 			protectScannerImagesVal,
 			defaultScannerNetworkModeVal,
 			defaultScannerDnsRawVal,
+			defaultBackupNetworkModeVal,
+			defaultBackupDnsRawVal,
 			stackLogOperationsRawVal
 		] = await Promise.all([
 			getSetting('confirm_destructive'),
@@ -816,6 +842,8 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 			getSetting('protect_scanner_images'),
 			getSetting('default_scanner_network_mode'),
 			getSetting('default_scanner_dns'),
+			getSetting('default_backup_network_mode'),
+			getSetting('default_backup_dns'),
 			getSetting('stack_log_operations')
 		]);
 
@@ -880,6 +908,8 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 			editorIndentGuides: editorIndentGuidesVal ?? DEFAULT_SETTINGS.editorIndentGuides,
 			defaultScannerNetworkMode: defaultScannerNetworkModeVal ?? DEFAULT_SETTINGS.defaultScannerNetworkMode,
 			defaultScannerDns: parseScannerDnsStorage(defaultScannerDnsRawVal),
+			defaultBackupNetworkMode: defaultBackupNetworkModeVal ?? DEFAULT_SETTINGS.defaultBackupNetworkMode,
+			defaultBackupDns: parseScannerDnsStorage(defaultBackupDnsRawVal),
 			stackLogOperations: parseStackLogOperationsStorage(stackLogOperationsRawVal)
 		};
 

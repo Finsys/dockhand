@@ -49,6 +49,7 @@ import {
 import { resolve } from 'node:path';
 import { mkdir, chown, rm } from 'node:fs/promises';
 import { resolveScannerOverrides } from '$lib/utils/scanner-overrides';
+import { parseDnsSetting } from './helper-network-core';
 import { PROTECTED_VOLUME_NAMES } from './volume-prune-core';
 
 export type ScannerType = 'none' | 'grype' | 'trivy' | 'both';
@@ -207,23 +208,6 @@ export interface ScanProgress {
 	results?: ScanResult[]; // All scanner results when using 'both'
 	error?: string;
 	output?: string; // Line of scanner output
-}
-
-function parseDnsSetting(raw: string | null | undefined): string[] {
-	if (!raw) return [];
-	const trimmed = raw.trim();
-	if (!trimmed) return [];
-	// Tolerate either JSON-array storage (preferred) or comma-separated string
-	// (defensive — UI submits JSON, but legacy / hand-edited values may exist).
-	if (trimmed.startsWith('[')) {
-		try {
-			const parsed = JSON.parse(trimmed);
-			return Array.isArray(parsed) ? parsed.filter((v) => typeof v === 'string') : [];
-		} catch {
-			return [];
-		}
-	}
-	return trimmed.split(',').map((s) => s.trim()).filter(Boolean);
 }
 
 // Get global default scanner CLI args and images from general settings (or fallback to hardcoded defaults)
