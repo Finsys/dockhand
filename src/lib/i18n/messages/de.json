@@ -1693,7 +1693,6 @@
 	"updates_pinned_digest_short": "{count} per Digest gepinnt",
 	"updates_cooling_down_short": "{count} zurückgehalten",
 	"updates_check_title": "Nach verfügbaren Updates suchen",
-	"updates_checking_progress": "Prüfe {checked}/{total}",
 	"updates_check": "Nach Updates suchen",
 	"updates_dismiss_all_title": "Alle Update-Hinweise verwerfen",
 	"updates_cooling_down_title": [

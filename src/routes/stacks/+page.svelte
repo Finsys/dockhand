@@ -18,7 +18,7 @@
 <script lang="ts">
 	import type { BatchItem } from '$lib/utils/batch-groups-core';
 	import { matchesStackFilter } from '$lib/utils/grid-filters';
-	import { onMount, onDestroy, tick } from 'svelte';
+	import { onMount, onDestroy, tick, untrack } from 'svelte';
 	import { goto, afterNavigate } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { toast } from 'svelte-sonner';
@@ -1224,6 +1224,17 @@
 		stacks.some((s) => s.updatesAvailable || (s.newerVersionCount ?? 0) > 0 || (s.coolingDownCount ?? 0) > 0 || (s.pinnedDigestCount ?? 0) > 0) ||
 			failedUpdateCheckIds.size > 0
 	);
+	// While a check runs, the dismiss chip keeps its pre-check counts and space (rendered
+	// invisible), so the right-aligned toolbar does not shift as each env reports in.
+	let isCheckingUpdates = $state(false);
+	type ToolbarCounts = { show: boolean; updates: number; newer: number; cooling: number; pinned: number };
+	let frozenToolbar = $state<ToolbarCounts | null>(null);
+	function setCheckingUpdates(checking: boolean) {
+		// The multi path snapshots from onStart, before it clears the failed set; keep that one.
+		if (checking && frozenToolbar) { isCheckingUpdates = true; return; }
+		frozenToolbar = checking ? untrack(() => ({ show: hasUpdateIndicators, updates: stackDigestCount, newer: stackNewerVersionCount, cooling: stackCoolingDownCount, pinned: stackPinnedCount })) : null;
+		isCheckingUpdates = checking;
+	}
 	// Counts for the compact dismiss: stacks with a digest update, and total containers
 	// with a newer version tag - each shown with its icon, mirroring the containers page.
 	const stackDigestCount = $derived(stacks.filter((s) => s.updatesAvailable).length);
@@ -2221,8 +2232,8 @@
 </script>
 
 <div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
-	<div class="shrink-0 flex flex-wrap justify-between items-center gap-3 min-h-8">
-		<PageHeader icon={Layers} title={m.stacks_list_title()} count={filteredStacks.length} total={stacks.length} countClass="min-w-20">
+	<div class="shrink-0 flex flex-wrap justify-between items-start gap-3 min-h-8">
+		<PageHeader icon={Layers} title={m.stacks_list_title()} count={filteredStacks.length} total={stacks.length} countClass="min-w-20" class="shrink-0">
 			{#if stacks.length > 0}
 				<button
 					type="button"
@@ -2247,13 +2258,11 @@
 				options={filterOptions}
 				placeholder={m.containers_list_filter_all_statuses()}
 				pluralLabel={m.stacks_list_filter_plural()}
-				width="w-48"
 				defaultIcon={Layers}
 			/>
 			<TagFilter tags={filterTags} bind:selected={tagFilter} bind:mode={tagFilterMode} bind:groupBy={groupByTag} bind:showTags={showTags} bind:showBands={showBands} bind:inlineEditing={inlineTagEditing} bind:settingsExpanded={tagSettingsExpanded} />
-			<Button size="sm" variant="outline" onclick={fetchStacks}>
+			<Button size="icon-sm" variant="outline" onclick={fetchStacks} title={m.containers_list_refresh()} aria-label={m.containers_list_refresh()}>
 				<RefreshCw class="w-3.5 h-3.5" />
-				{m.containers_list_refresh()}
 			</Button>
 			<CheckUpdatesButton
 				envId={multi ? null : envId}
@@ -2261,6 +2270,7 @@
 				hasPendingUpdates={stacks.some((s) => s.updatesAvailable)}
 				containerIds={loading ? undefined : stackContainerIds}
 				onStart={() => {
+					setCheckingUpdates(true);
 					// A fresh multi check rebuilds the failed set; clear it before the per-env
 					// callbacks merge in, so a container that now succeeds loses its stale badge.
 					failedUpdateCheckIds = new Set();
@@ -2283,15 +2293,20 @@
 					}
 				}}
 				onAllComplete={() => fetchStacks()}
+				onCheckingChange={setCheckingUpdates}
 			/>
+			{#if frozenToolbar?.show ?? hasUpdateIndicators}
+			<span class="inline-flex {isCheckingUpdates ? 'invisible' : ''}">
 			<DismissUpdatesButton
-				show={hasUpdateIndicators}
-				digestCount={stackDigestCount}
-				newerVersionCount={stackNewerVersionCount}
-				coolingDownCount={stackCoolingDownCount}
-				pinnedCount={stackPinnedCount}
+				show
+				digestCount={frozenToolbar?.updates ?? stackDigestCount}
+				newerVersionCount={frozenToolbar?.newer ?? stackNewerVersionCount}
+				coolingDownCount={frozenToolbar?.cooling ?? stackCoolingDownCount}
+				pinnedCount={frozenToolbar?.pinned ?? stackPinnedCount}
 				onDismiss={dismissStackUpdates}
 			/>
+			</span>
+			{/if}
 			<Button
 				size="sm"
 				variant="outline"

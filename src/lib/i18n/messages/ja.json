@@ -1594,7 +1594,6 @@
 	"updates_pinned_digest_short": "{count} 件がダイジェスト固定",
 	"updates_cooling_down_short": "{count} 件がクールダウン中",
 	"updates_check_title": "利用可能な更新を確認",
-	"updates_checking_progress": "確認中 {checked}/{total}",
 	"updates_check": "更新を確認",
 	"updates_dismiss_all_title": "すべての更新インジケーターを非表示にする",
 	"updates_cooling_down_title": "{count} 件の更新がイメージの最小経過時間を待機中です",

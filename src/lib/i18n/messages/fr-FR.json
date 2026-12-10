@@ -1594,7 +1594,6 @@
 	"updates_pinned_digest_short": "{count} épinglé(s) par empreinte",
 	"updates_cooling_down_short": "{count} en attente",
 	"updates_check_title": "Vérifier les mises à jour disponibles",
-	"updates_checking_progress": "Vérification {checked}/{total}",
 	"updates_check": "Vérifier les mises à jour",
 	"updates_dismiss_all_title": "Ignorer tous les indicateurs de mise à jour",
 	"updates_cooling_down_title": "{count} mise(s) à jour en attente de l'âge minimal de l'image",

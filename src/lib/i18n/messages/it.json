@@ -1622,7 +1622,6 @@
 	"updates_pinned_digest_short": "{count} fissati per digest",
 	"updates_cooling_down_short": "{count} in raffreddamento",
 	"updates_check_title": "Controlla gli aggiornamenti disponibili",
-	"updates_checking_progress": "Controllo {checked}/{total}",
 	"updates_check": "Controlla aggiornamenti",
 	"updates_dismiss_all_title": "Ignora tutti gli indicatori di aggiornamento",
 	"updates_cooling_down_title": "{count} update in attesa del superamento dell'età minima dell'image",

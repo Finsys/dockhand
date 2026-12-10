@@ -143,6 +143,12 @@
 	// current environment or scope; otherwise the page waits for its own load.
 	const visible = $derived(visibleContainerRows<Row>(multi, $containerStore as { data: Row[]; envId: number | null }, $containerScope.data as Row[], $currentEnvironment?.id ?? null, $environmentScope));
 	const containers = $derived(visible.rows);
+	// Most containers in one environment of the scope; sizes the update-check counter.
+	const maxEnvContainers = $derived.by(() => {
+		const perEnv = new Map<number, number>();
+		for (const c of containers) if (c.envId !== undefined) perEnv.set(c.envId, (perEnv.get(c.envId) ?? 0) + 1);
+		return Math.max(0, ...perEnv.values());
+	});
 	/** The environment a row belongs to: its own in the multi view (never a fallback), the page's otherwise. */
 	function envOf(c: { envId?: number } | null | undefined): number | null {
 		return c?.envId ?? (multi ? null : envId);
@@ -628,6 +634,14 @@
 	// True while a (single- or multi-env) update check is running. Hides "Update all" so its
 	// count does not appear and climb while envs are still being scanned.
 	let isCheckingUpdates = $state(false);
+	// While a check runs, Update all and the dismiss chip keep their pre-check counts and space
+	// (rendered invisible), so the right-aligned toolbar does not shift as each env reports in.
+	type ToolbarCounts = { show: boolean; updates: number; newer: number; cooling: number; pinned: number };
+	let frozenToolbar = $state<ToolbarCounts | null>(null);
+	function setCheckingUpdates(checking: boolean) {
+		frozenToolbar = checking ? untrack(() => ({ show: hasUpdateIndicators, updates: updatableContainersCount, newer: cs.newerVersions.size, cooling: coolingDownMap.size, pinned: pinnedDigestSet.size })) : null;
+		isCheckingUpdates = checking;
+	}
 
 	// Update check state
 	let checkUpdatesBtn = $state<{ reset: () => void } | null>(null);
@@ -1898,10 +1912,10 @@
 </script>
 
 <div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
-	<div class="shrink-0 flex flex-wrap justify-between items-center gap-3 min-h-8">
-		<PageHeader icon={Box} title={m.nav_containers()} count={filteredContainers.length} total={containers.length} countClass="min-w-20" />
+	<div class="shrink-0 flex flex-wrap justify-between items-start gap-3 min-h-8">
+		<PageHeader icon={Box} title={m.nav_containers()} count={filteredContainers.length} total={containers.length} countClass="min-w-20" class="shrink-0" />
 		<div class="flex flex-wrap items-center gap-2">
-			<SearchInput bind:value={searchQuery} bind:wildcard={searchWildcard} onwildcardchange={(on) => saveLocalFlag(SEARCH_WILDCARD_KEY, on)} placeholder={m.containers_list_search_placeholder()} class="h-8 w-64 text-sm" />
+			<SearchInput bind:value={searchQuery} bind:wildcard={searchWildcard} onwildcardchange={(on) => saveLocalFlag(SEARCH_WILDCARD_KEY, on)} placeholder={m.containers_list_search_placeholder()} class="h-8 w-56 text-sm" />
 			<!-- Status filter (multi-select). The synthetic 'update-available'
 			     entry appears once at least one container has a pending update,
 			     and ANDs with selected real states (#1063). -->
@@ -1910,7 +1924,6 @@
 				options={filterOptions}
 				placeholder={m.containers_list_filter_all_statuses()}
 				pluralLabel={m.containers_list_filter_plural()}
-				width="w-48"
 				defaultIcon={Box}
 			/>
 			<TagFilter tags={filterTags} bind:selected={tagFilter} bind:mode={tagFilterMode} bind:groupBy={groupByTag} bind:showTags={showTags} bind:showBands={showBands} bind:inlineEditing={inlineTagEditing} bind:inheritStackTags bind:settingsExpanded={tagSettingsExpanded} />
@@ -1931,9 +1944,11 @@
 					hasPendingUpdates={updatableContainersCount > 0}
 					onComplete={handleUpdateCheckComplete}
 					onAllComplete={multi ? () => loadPendingUpdates() : undefined}
-					onCheckingChange={(checking) => isCheckingUpdates = checking}
+					onCheckingChange={setCheckingUpdates}
+					maxEnvTotal={multi ? maxEnvContainers : containers.length}
 				/>
-				{#if updatableContainersCount > 0 && !isCheckingUpdates}
+				{#if (frozenToolbar?.updates ?? updatableContainersCount) > 0}
+				<span class="inline-flex {isCheckingUpdates ? 'invisible' : ''}">
 				<ConfirmPopover
 					localized
 					open={confirmUpdateAll}
@@ -1954,19 +1969,24 @@
 							class="border-amber-500/40 text-amber-600 hover:bg-amber-500/10 hover:border-amber-500"
 						>
 							<CircleArrowUp class="w-3.5 h-3.5" />
-							{m.containers_list_update_all_count({ count: updatableContainersCount })}
+							{m.containers_list_update_all_count({ count: frozenToolbar?.updates ?? updatableContainersCount })}
 						</Button>
 					{/snippet}
 				</ConfirmPopover>
+				</span>
 				{/if}
+				{#if frozenToolbar?.show ?? hasUpdateIndicators}
+				<span class="inline-flex {isCheckingUpdates ? 'invisible' : ''}">
 				<DismissUpdatesButton
-					show={hasUpdateIndicators}
-					digestCount={updatableContainersCount}
-					newerVersionCount={cs.newerVersions.size}
-					coolingDownCount={coolingDownMap.size}
-					pinnedCount={pinnedDigestSet.size}
+					show
+					digestCount={frozenToolbar?.updates ?? updatableContainersCount}
+					newerVersionCount={frozenToolbar?.newer ?? cs.newerVersions.size}
+					coolingDownCount={frozenToolbar?.cooling ?? coolingDownMap.size}
+					pinnedCount={frozenToolbar?.pinned ?? pinnedDigestSet.size}
 					onDismiss={dismissPendingUpdates}
 				/>
+				</span>
+				{/if}
 				{#if $canAccess('containers', 'remove') && !multi}
 				<ConfirmPopover
 					localized
@@ -1995,7 +2015,7 @@
 					{/snippet}
 				</ConfirmPopover>
 				{/if}
-				<Button size="sm" variant="outline" onclick={fetchContainers}>{m.containers_list_refresh()}</Button>
+				<Button size="icon-sm" variant="outline" onclick={fetchContainers} title={m.containers_list_refresh()} aria-label={m.containers_list_refresh()}><RefreshCw class="w-3.5 h-3.5" /></Button>
 				<Button
 					size="sm"
 					variant="outline"

@@ -1594,7 +1594,6 @@
 	"updates_pinned_digest_short": "다이제스트 고정 {count}개",
 	"updates_cooling_down_short": "대기 시간 적용 중 {count}개",
 	"updates_check_title": "사용 가능한 업데이트 확인",
-	"updates_checking_progress": "확인 중 {checked}/{total}",
 	"updates_check": "업데이트 확인",
 	"updates_dismiss_all_title": "모든 업데이트 표시 지우기",
 	"updates_cooling_down_title": "최소 이미지 경과 시간이 지나기를 기다리는 업데이트 {count}개",

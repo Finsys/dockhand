@@ -1594,7 +1594,6 @@
 	"updates_pinned_digest_short": "{count} digest ile sabitlenmiş",
 	"updates_cooling_down_short": "{count} bekleme süresinde",
 	"updates_check_title": "Mevcut güncellemeleri denetle",
-	"updates_checking_progress": "Denetleniyor {checked}/{total}",
 	"updates_check": "Güncellemeleri denetle",
 	"updates_dismiss_all_title": "Tüm güncelleme göstergelerini kapat",
 	"updates_cooling_down_title": "{count} güncelleme asgari Image yaşının dolmasını bekliyor",

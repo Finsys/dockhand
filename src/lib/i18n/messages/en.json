@@ -1594,7 +1594,6 @@
 	"updates_pinned_digest_short": "{count} pinned by digest",
 	"updates_cooling_down_short": "{count} cooling down",
 	"updates_check_title": "Check for available updates",
-	"updates_checking_progress": "Checking {checked}/{total}",
 	"updates_check": "Check for updates",
 	"updates_dismiss_all_title": "Dismiss all update indicators",
 	"updates_cooling_down_title": "{count} update(s) waiting out the minimum image age",

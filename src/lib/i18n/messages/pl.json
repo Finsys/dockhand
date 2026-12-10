@@ -1650,7 +1650,6 @@
 	"updates_pinned_digest_short": "{count} przypiętych digestem",
 	"updates_cooling_down_short": "{count} czeka",
 	"updates_check_title": "Sprawdź dostępne aktualizacje",
-	"updates_checking_progress": "Sprawdzanie {checked}/{total}",
 	"updates_check": "Sprawdź aktualizacje",
 	"updates_dismiss_all_title": "Ukryj wszystkie oznaczenia aktualizacji",
 	"updates_cooling_down_title": "{count} aktualizacji czeka na minimalny wiek obrazu",

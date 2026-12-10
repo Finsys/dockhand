@@ -1594,7 +1594,6 @@
 	"updates_pinned_digest_short": "{count} vastgezet op digest",
 	"updates_cooling_down_short": "{count} in afkoelperiode",
 	"updates_check_title": "Controleren op beschikbare updates",
-	"updates_checking_progress": "Controleren {checked}/{total}",
 	"updates_check": "Controleren op updates",
 	"updates_dismiss_all_title": "Alle update-indicatoren negeren",
 	"updates_cooling_down_title": "{count} update(s) wachten de minimale image-leeftijd af",

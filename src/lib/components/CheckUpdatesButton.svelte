@@ -2,6 +2,7 @@
 	import { onDestroy } from 'svelte';
 	import { Button } from '$lib/components/ui/button';
 	import { CircleArrowUp, Check, XCircle } from 'lucide-svelte';
+	import UpdateCheckProgress from './UpdateCheckProgress.svelte';
 	import { toast } from 'svelte-sonner';
 	import { noUpdatesOutcome, summarizeCheck, type UpdateCheckResultItem, type PinnedDigestItem, type NewerVersionItem, type FailedCheckItem, type CheckResult } from '$lib/utils/update-check-outcome';
 	import CheckUpdatesToast from './CheckUpdatesToast.svelte';
@@ -42,9 +43,20 @@
 		 *  caller hide controls like "Update all" while a check is still running - its count
 		 *  would otherwise climb as each env reports in. */
 		onCheckingChange?: (checking: boolean) => void;
+		/** The most containers one environment in scope has (the current one in single-env mode). Sizes the progress counter up front so it holds one width for the whole run. */
+		maxEnvTotal?: number;
 	}
 
-	let { envId, envIds, hasPendingUpdates = false, containerIds, onComplete, onStart, onAllComplete, onCheckingChange }: Props = $props();
+	let { envId, envIds, hasPendingUpdates = false, containerIds, onComplete, onStart, onAllComplete, onCheckingChange, maxEnvTotal }: Props = $props();
+
+	const multiEnvCount = $derived(envIds?.length ?? 0);
+	// Digits of the container counter for the run: known up front from maxEnvTotal, otherwise it
+	// grows to the largest total seen so far, never shrinking mid-run.
+	const plannedDigits = $derived(Math.max(2, String(maxEnvTotal ?? 0).length));
+	let runDigits = $state(2);
+	$effect(() => { if (progress.total > 0 && String(progress.total).length > runDigits) runDigits = String(progress.total).length; });
+	const counterDigits = $derived(Math.max(plannedDigits, runDigits));
+	const widestTotal = $derived(10 ** counterDigits - 1);
 
 	type Status = 'idle' | 'checking' | 'found' | 'none' | 'error';
 	let status = $state<Status>('idle');
@@ -57,7 +69,10 @@
 			onCheckingChange?.(checking);
 		}
 	});
-	let progress = $state({ checked: 0, total: 0 });
+	// checked/total are the CURRENT environment's own counts (straight from its backend
+	// ticks). envIndex/envCount position it in a multi-env run ("env 2 of 3"); both 0 in
+	// single-env mode, which hides the prefix.
+	let progress = $state({ checked: 0, total: 0, envIndex: 0, envCount: 0 });
 	let btnEl = $state<HTMLButtonElement | null>(null);
 	let errorTimeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -132,11 +147,12 @@
 		if (envIds && envIds.length > 0) return checkMulti(envIds);
 
 		status = 'checking';
-		progress = { checked: 0, total: 0 };
+		progress = { checked: 0, total: 0, envIndex: 0, envCount: 0 };
+		runDigits = 2;
 		if (btnEl) btnEl.style.minWidth = `${btnEl.offsetWidth}px`;
 
 		try {
-			const result = await runCheck(envId, (p) => { progress = p; });
+			const result = await runCheck(envId, (p) => { progress = { ...p, envIndex: 0, envCount: 0 }; });
 			if (!result) { failError(); return; }
 			unlockWidth();
 			const { withUpdates, pinned, failed, deferred, newerVersions, counts } = result;
@@ -183,33 +199,29 @@
 
 	// Multi-env check: run each env in turn, routing its results to the caller (with the
 	// envId) so it lands in that env's store. An env whose check fails is skipped. The
-	// button shows aggregate progress and one combined summary toast.
+	// button shows "<env N of M>: <checked>/<total>" - the current env's own progress
+	// against its own backend total, so the counter neither climbs a lazily-grown
+	// denominator nor stalls when one env has fewer containers than another.
 	async function checkMulti(ids: number[]) {
 		status = 'checking';
-		progress = { checked: 0, total: 0 };
+		progress = { checked: 0, total: 0, envIndex: 0, envCount: ids.length };
+		runDigits = 2;
 		if (btnEl) btnEl.style.minWidth = `${btnEl.offsetWidth}px`;
 		onStart?.();
 
 		let totalUpdates = 0, totalNewer = 0, totalPinned = 0, totalCooling = 0, anyResult = false;
 		const allFailed: FailedCheckItem[] = [];
-		// Per-env progress is reported against that env's own total; accumulate a global
-		// checked/total so the bar reflects the whole scope. Each env's total is learned
-		// from its first progress tick and added to the running total as it arrives.
-		let doneBefore = 0;
-		let totalSoFar = 0;
 
+		let envIndex = 0;
 		for (const eid of ids) {
-			let envTotal = 0;
+			envIndex++;
+			progress = { checked: 0, total: 0, envIndex, envCount: ids.length };
 			let result: Summary | null = null;
 			try {
-				result = await runCheck(eid, (p) => {
-					if (p.total > envTotal) { totalSoFar += p.total - envTotal; envTotal = p.total; }
-					progress = { checked: doneBefore + p.checked, total: totalSoFar };
-				});
+				result = await runCheck(eid, (p) => { progress = { ...p, envIndex, envCount: ids.length }; });
 			} catch {
 				result = null;
 			}
-			doneBefore += envTotal;
 			if (!result) continue; // env offline/failed - skip, keep the rest
 			anyResult = true;
 			totalUpdates += result.withUpdates.length;
@@ -253,25 +265,30 @@
 	title={m.updates_check_title()}
 	class="relative overflow-hidden"
 >
-	{#if displayStatus === 'checking'}
-		<CircleArrowUp class="w-3.5 h-3.5 animate-spin" />
-		{#if progress.total > 0}
-			<span class="tabular-nums">{m.updates_checking_progress({ checked: String(progress.checked).padStart(String(progress.total).length, ' '), total: progress.total })}</span>
-			<div
-				class="absolute bottom-0 left-0 h-px bg-foreground transition-[width] duration-150 ease-out"
-				style="width: {(progress.checked / progress.total) * 100}%"
-			></div>
-		{:else}
-			{m.updates_check()}
-		{/if}
-	{:else if displayStatus === 'none' || displayStatus === 'found'}
-		<Check class="w-3.5 h-3.5 mr-1 text-green-600" />
-		{m.updates_check()}
-	{:else if displayStatus === 'error'}
-		<XCircle class="w-3.5 h-3.5 mr-1 text-destructive" />
-		{m.updates_check()}
-	{:else}
-		<CircleArrowUp class="w-3.5 h-3.5" />
-		{m.updates_check()}
+	<!-- Invisible copies of the widest counter and the widest idle label share one grid cell with the content, so the button keeps one width through the whole run. -->
+	<span class="grid place-items-center">
+		<span class="invisible col-start-1 row-start-1 inline-flex items-center gap-1.5" aria-hidden="true"><CircleArrowUp class="w-3.5 h-3.5" /><UpdateCheckProgress envIndex={multiEnvCount} envCount={multiEnvCount} checked={widestTotal} total={widestTotal} digits={counterDigits} /></span>
+		<span class="invisible col-start-1 row-start-1 inline-flex items-center gap-1.5" aria-hidden="true"><Check class="w-3.5 h-3.5 mr-1" />{m.updates_check()}</span>
+		<span class="col-start-1 row-start-1 inline-flex items-center gap-1.5">
+			{#if displayStatus === 'checking'}
+				<CircleArrowUp class="w-3.5 h-3.5 animate-spin" />
+				<UpdateCheckProgress envIndex={progress.envIndex} envCount={progress.envCount} checked={progress.checked} total={progress.total} digits={counterDigits} />
+			{:else if displayStatus === 'none' || displayStatus === 'found'}
+				<Check class="w-3.5 h-3.5 mr-1 text-green-600" />
+				{m.updates_check()}
+			{:else if displayStatus === 'error'}
+				<XCircle class="w-3.5 h-3.5 mr-1 text-destructive" />
+				{m.updates_check()}
+			{:else}
+				<CircleArrowUp class="w-3.5 h-3.5" />
+				{m.updates_check()}
+			{/if}
+		</span>
+	</span>
+	{#if displayStatus === 'checking' && progress.total > 0}
+		<div
+			class="absolute bottom-0 left-0 h-px bg-foreground transition-[width] duration-150 ease-out"
+			style="width: {(progress.checked / progress.total) * 100}%"
+		></div>
 	{/if}
 </Button>

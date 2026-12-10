@@ -1650,7 +1650,6 @@
 	"updates_pinned_digest_short": "Закріплено за дайджестом: {count}",
 	"updates_cooling_down_short": "{count} очікують",
 	"updates_check_title": "Перевірити наявність оновлень",
-	"updates_checking_progress": "Перевірка {checked}/{total}",
 	"updates_check": "Перевірити наявність оновлень",
 	"updates_dismiss_all_title": "Закрити всі індикатори оновлення",
 	"updates_cooling_down_title": "Оновлення ({count}) очікують досягнення мінімального віку образу",

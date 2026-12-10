@@ -1666,7 +1666,6 @@
 	"updates_pinned_digest_short": "Закреплено по дайджесту: {count}",
 	"updates_cooling_down_short": "На удержании: {count}",
 	"updates_check_title": "Проверить наличие доступных обновлений",
-	"updates_checking_progress": "Проверка: {checked}/{total}",
 	"updates_check": "Проверить обновления",
 	"updates_dismiss_all_title": "Скрыть все индикаторы обновлений",
 	"updates_cooling_down_title": "Обновлений, ожидающих минимального возраста образа: {count}",
