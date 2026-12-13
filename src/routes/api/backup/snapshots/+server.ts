@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
-import { requireBackups } from '$lib/server/backups/route-guards';
+import { requireBackups, backupsAllowedIn } from '$lib/server/backups/route-guards';
 import { getBackupConfig, getBackupDestinations } from '$lib/server/db';
 import { listSnapshots } from '$lib/server/backups';
 import { withAbortTimeout } from '$lib/server/backups/helpers';
@@ -56,7 +56,7 @@ export const GET: RequestHandler = async ({ url, cookies, request }) => {
 
 		// (audit #41) The config is environment-scoped; enforce env access before
 		// listing snapshots (ids/sizes/paths/tags reveal the env-B workload).
-		if (config.environmentId && auth.isEnterprise && !await auth.canAccessEnvironment(config.environmentId)) {
+		if (config.environmentId && auth.isEnterprise && !await backupsAllowedIn(auth, 'view', config.environmentId)) {
 			return json({ error: 'Environment access denied' }, { status: 403 });
 		}
 

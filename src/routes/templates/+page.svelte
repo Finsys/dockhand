@@ -8,6 +8,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Input } from '$lib/components/ui/input';
 	import * as Select from '$lib/components/ui/select';
+	import * as Tabs from '$lib/components/ui/tabs';
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import { EmptyState } from '$lib/components/ui/empty-state';
 	import PageHeader from '$lib/components/PageHeader.svelte';
@@ -126,43 +127,35 @@
 	});
 </script>
 
-<div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
-	<!-- Header -->
-	<div class="shrink-0 flex flex-wrap justify-between items-center gap-3 min-h-8">
-		<PageHeader icon={LibraryBig} title={m.nav_templates()} count={loading ? undefined : filteredTemplates.length} showConnection={false}>
-			<button
-				class="p-1 rounded hover:bg-muted transition-colors"
-				onclick={() => fetchTemplates(true)}
-				disabled={loading}
-				title={m.templates_refresh()}
-			>
-				{#if loading}
-					<Loader2 class="w-3.5 h-3.5 animate-spin text-emerald-500" />
-				{:else}
-					<RefreshCw class="w-3.5 h-3.5 text-muted-foreground hover:text-foreground" />
-				{/if}
-			</button>
-		</PageHeader>
-		<div class="flex items-center gap-2">
-			<!-- Tab toggle -->
-			<div class="flex items-center gap-0.5 bg-zinc-200 dark:bg-zinc-700 rounded-md p-0.5">
-				<button
-					class="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium transition-colors {activeTab === 'browse' ? 'bg-white dark:bg-zinc-900 shadow-sm' : 'text-muted-foreground hover:text-foreground'}"
-					onclick={() => activeTab = 'browse'}
-				>
-					<Package class="w-3.5 h-3.5" />
-					{m.templates_tab_browse()}
-				</button>
-				<button
-					class="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium transition-colors {activeTab === 'sources' ? 'bg-white dark:bg-zinc-900 shadow-sm' : 'text-muted-foreground hover:text-foreground'}"
-					onclick={() => activeTab = 'sources'}
-				>
-					<Settings2 class="w-3.5 h-3.5" />
-					{m.templates_tab_sources()}
-				</button>
-			</div>
-		</div>
-	</div>
+<Tabs.Root bind:value={activeTab} class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
+	<!-- Title (into the top bar) plus a refresh action forwarded alongside it. -->
+	<PageHeader icon={LibraryBig} title={m.nav_templates()} count={loading ? undefined : filteredTemplates.length} showConnection={false}>
+		<button
+			class="p-1 rounded hover:bg-muted transition-colors"
+			onclick={() => fetchTemplates(true)}
+			disabled={loading}
+			title={m.templates_refresh()}
+		>
+			{#if loading}
+				<Loader2 class="w-3.5 h-3.5 animate-spin text-emerald-500" />
+			{:else}
+				<RefreshCw class="w-3.5 h-3.5 text-muted-foreground hover:text-foreground" />
+			{/if}
+		</button>
+	</PageHeader>
+
+	<!-- Browse / Sources: the Settings tab styling, but only two tabs, so sized to their
+	     content and left-aligned rather than stretched across the row. -->
+	<Tabs.List class="inline-flex h-auto gap-1 p-1 shrink-0 self-start">
+		<Tabs.Trigger value="browse" class="flex items-center gap-1.5 px-3">
+			<Package class="w-4 h-4" />
+			{m.templates_tab_browse()}
+		</Tabs.Trigger>
+		<Tabs.Trigger value="sources" class="flex items-center gap-1.5 px-3">
+			<Settings2 class="w-4 h-4" />
+			{m.templates_tab_sources()}
+		</Tabs.Trigger>
+	</Tabs.List>
 
 	{#if activeTab === 'browse'}
 		<!-- Filter bar -->
@@ -286,7 +279,7 @@
 			<TemplateSourcesTab onSourcesChanged={handleSourcesChanged} />
 		</div>
 	{/if}
-</div>
+</Tabs.Root>
 
 <!-- StackModal for deploying templates -->
 <StackModal

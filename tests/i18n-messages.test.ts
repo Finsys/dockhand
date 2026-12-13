@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
  * keeps it complete as each area lands.
  */
 
-const COMPLETE_LOCALES = ['de'];
+const COMPLETE_LOCALES = ['de', 'it', 'nl'];
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MESSAGES = join(ROOT, 'src/lib/i18n/messages');
@@ -225,6 +225,8 @@ describe('UI translations', () => {
 		}
 	});
 
+	// Reads every file under src/: well under a second alone, but past bun's 5s default
+	// when CI runs the whole suite at once.
 	test('every message used in the code exists', () => {
 		const used = new Set<string>();
 		for (const file of sourceFiles(join(ROOT, 'src'))) {
@@ -236,5 +238,5 @@ describe('UI translations', () => {
 		}
 		const unknown = [...used].filter((key) => !(key in base));
 		expect(unknown).toEqual([]);
-	});
+	}, 30_000);
 });

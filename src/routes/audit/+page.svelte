@@ -554,16 +554,20 @@
 		}
 	}
 
+	let destroyed = false;
 	onMount(async () => {
 		loadFiltersFromStorage();
 		await fetchEnvironments();
 
 		const licenseState = await licenseStore.waitUntilLoaded();
+		if (destroyed) return;
 
 		if (licenseState.isEnterprise) {
 			initialized = true;
 			await fetchLogs();
 			await fetchUsers();
+			// Left while loading: onDestroy has run, start nothing.
+			if (destroyed) return;
 
 			connectAuditSSE();
 			unsubscribeSSE = onAuditEvent(handleNewAuditEvent);
@@ -575,6 +579,7 @@
 	});
 
 	onDestroy(() => {
+		destroyed = true;
 		disconnectAuditSSE();
 		if (unsubscribeSSE) {
 			unsubscribeSSE();
@@ -601,13 +606,10 @@
 </svelte:head>
 
 <div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
-	<!-- Header -->
-	<div class="shrink-0 flex flex-wrap justify-between items-center gap-3 min-h-8">
-		<div class="flex items-center gap-3">
-			<PageHeader icon={Crown} title={m.nav_audit_log()} iconClass="text-amber-500" count={visibleEnd > 0 ? `${visibleStart}-${visibleEnd}` : undefined} total={total > 0 ? total : undefined} countClass="min-w-32" />
-		</div>
+	<!-- Header (title + filters all ride in the top bar; nothing renders in-body here). -->
+	<PageHeader icon={Crown} title={m.nav_audit_log()} iconClass="text-amber-500" count={visibleEnd > 0 ? `${visibleStart}-${visibleEnd}` : undefined} total={total > 0 ? total : undefined} countClass="min-w-32">
 		{#if $licenseStore.isEnterprise}
-			<div class="flex flex-wrap items-center gap-2">
+			<div class="flex items-center gap-2">
 				<!-- User filter (multi-select) -->
 				<Select.Root type="multiple" bind:value={filterUsernames}>
 					<Select.Trigger size="sm" class="w-32 text-sm">
@@ -841,7 +843,7 @@
 				</div>
 			</div>
 		{/if}
-	</div>
+	</PageHeader>
 
 	{#if $licenseStore.loading}
 		<div class="flex flex-col items-center justify-center py-16 text-center">

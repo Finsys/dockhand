@@ -14,11 +14,14 @@ import {
 	listContainers,
 	listImages,
 	listNetworks,
-	getContainerStats,
+	dockerJsonRequest,
 	dockerPing,
 	DockerConnectionError
 } from '$lib/server/docker';
 import { listComposeStacks } from '$lib/server/stacks';
+import { containerStatsCache } from '$lib/server/container-stats-cache';
+import { topContainersByCpu, reportedTopContainers, topFromSnapshotAllowed } from '$lib/server/stats-cache-core';
+import { getTopContainers } from '$lib/server/metrics-store';
 import { countLivePending, countImageUpdates, countLivePinnedDigest, countPinnedDigest, countLiveNewerVersion, countNewerVersion } from '$lib/server/pending-updates-core';
 import { authorize } from '$lib/server/authorize';
 import { prefersJSON, sseToJSON } from '$lib/server/sse';
@@ -26,8 +29,6 @@ import type { EnvironmentStats } from '../+server';
 import { parseLabels } from '$lib/utils/label-colors';
 import { isEdgeConnected } from '$lib/server/hawser';
 import { getImageDiskUsageTotalSize } from '$lib/server/docker-disk-usage-core';
-import { calculateCpuPercent, calculateMemoryUsage, calculateMemoryLimit } from '$lib/server/stats-calc-core';
-import { containerDisplayName } from '$lib/utils/container-display-name';
 import { getCachedDiskUsage, SKIP_DF_COLLECTION } from '$lib/server/disk-usage-cache';
 
 
@@ -44,7 +45,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
 	});
 }
 
-// Limit for per-container stats (reduced from 15 to improve performance)
+// Number of busiest containers shown per environment
 const TOP_CONTAINERS_LIMIT = 8;
 
 // Calculate CPU percentage from Docker stats (same logic as container stats endpoint)
@@ -56,7 +57,8 @@ const METRICS_HISTORY_WINDOW_MS = 15 * 60 * 1000;
 async function getEnvironmentStatsProgressive(
 	env: any,
 	onPartialUpdate: (stats: Partial<EnvironmentStats> & { id: number }) => void,
-	metricsPointCount: number
+	metricsPointCount: number,
+	topMaxAgeMs: number
 ): Promise<EnvironmentStats> {
 	const envStats: EnvironmentStats = {
 		id: env.id,
@@ -212,7 +214,13 @@ async function getEnvironmentStatsProgressive(
 
 		// PHASE 1: Containers (usually fast) - this determines online status
 		// Use 10s timeout - this is the critical path that determines if env is online
-		const containersPromise = withTimeout(listContainers(true, env.id), 10000, null)
+		// One container list per refresh, shared by the containers, images, networks and
+		// stacks counts below instead of four identical requests.
+		const rawContainers = dockerJsonRequest<any[]>('/containers/json?all=true', {}, env.id);
+		rawContainers.catch(() => {}); // a failure is reported by the consumers below
+		const listedContainers = listContainers(true, env.id, rawContainers);
+		listedContainers.catch(() => {});
+		const containersPromise = withTimeout(listedContainers, 10000, null)
 			.then(async (containers) => {
 				// Timeout returns null
 				if (containers === null) {
@@ -275,7 +283,7 @@ async function getEnvironmentStatsProgressive(
 			});
 
 		// PHASE 2: Images, Networks, Stacks (medium speed) - run in parallel
-		const imagesPromise = withTimeout(listImages(env.id).catch(() => []), 10000, [])
+		const imagesPromise = withTimeout(listImages(env.id, rawContainers).catch(() => []), 10000, [])
 			.then((images) => {
 				envStats.images.total = images.length;
 				envStats.images.totalSize = images.reduce((sum: number, img: any) => sum + getValidSize(img.size), 0);
@@ -295,7 +303,7 @@ async function getEnvironmentStatsProgressive(
 				return [];
 			});
 
-		const networksPromise = withTimeout(listNetworks(env.id).catch(() => []), 10000, [])
+		const networksPromise = withTimeout(listNetworks(env.id, rawContainers).catch(() => []), 10000, [])
 			.then((networks) => {
 				envStats.networks.total = networks.length;
 				envStats.loading!.networks = false;
@@ -314,7 +322,7 @@ async function getEnvironmentStatsProgressive(
 				return [];
 			});
 
-		const stacksPromise = withTimeout(listComposeStacks(env.id).catch(() => []), 10000, [])
+		const stacksPromise = withTimeout(listComposeStacks(env.id, listedContainers).catch(() => []), 10000, [])
 			.then((stacks) => {
 				envStats.stacks.total = stacks.length;
 				envStats.stacks.running = stacks.filter((s: any) => s.status === 'running').length;
@@ -389,42 +397,16 @@ async function getEnvironmentStatsProgressive(
 					return null;
 				});
 
-		// PHASE 4: Top containers (slow - requires per-container stats)
-		// Limited to TOP_CONTAINERS_LIMIT containers to reduce API calls
+		// PHASE 4: Top containers by CPU across every running container. The collection
+		// worker reports them with each metrics cycle, so a dashboard load costs no stats
+		// calls; without a recent report (metrics off, edge env) the shared snapshot is used,
+		// unless the environment runs too many containers to sample on every refresh.
 		const topContainersPromise = containersPromise.then(async (containers) => {
-			const runningContainersList = containers.filter((c: any) => c.state === 'running');
-
-			const topContainersPromises = runningContainersList.slice(0, TOP_CONTAINERS_LIMIT).map(async (container: any) => {
-				try {
-					// 5 second timeout per container (increased from 2s for Hawser environments)
-					const stats = await withTimeout(
-						getContainerStats(container.id, env.id) as Promise<any>,
-						5000,
-						null
-					);
-					if (!stats) return null;
-
-					const cpuPercent = calculateCpuPercent(stats);
-					const memoryUsage = calculateMemoryUsage(stats.memory_stats).usage;
-					const memoryLimit = calculateMemoryLimit(stats);
-					const memoryPercent = memoryLimit > 0 ? (memoryUsage / memoryLimit) * 100 : 0;
-
-					return {
-						name: container.name,
-						displayName: containerDisplayName(container),
-						cpuPercent: Math.round(cpuPercent * 100) / 100,
-						memoryPercent: Math.round(memoryPercent * 100) / 100
-					};
-				} catch {
-					return null;
-				}
-			});
-
-			const topContainersResults = await Promise.all(topContainersPromises);
-			envStats.topContainers = topContainersResults
-				.filter((c): c is { name: string; displayName: string; cpuPercent: number; memoryPercent: number } => c !== null)
-				.sort((a, b) => b.cpuPercent - a.cpuPercent)
-				.slice(0, 10);
+			const runningIds = new Set<string>(containers.filter((c: any) => c.state === 'running').map((c: any) => c.id));
+			envStats.topContainers = reportedTopContainers(getTopContainers(env.id, topMaxAgeMs), runningIds, TOP_CONTAINERS_LIMIT)
+				?? (topFromSnapshotAllowed(runningIds.size)
+					? topContainersByCpu(await withTimeout(containerStatsCache.get(env.id), 15000, null), TOP_CONTAINERS_LIMIT)
+					: []);
 			envStats.loading!.topContainers = false;
 
 			onPartialUpdate({
@@ -564,7 +546,7 @@ export const GET: RequestHandler = async ({ request, cookies }) => {
 					await getEnvironmentStatsProgressive(env, (partialStats) => {
 						// Send partial update as it arrives
 						safeEnqueue(`event: partial\ndata: ${JSON.stringify(partialStats)}\n\n`);
-					}, metricsPointCount);
+					}, metricsPointCount, 3 * metricsIntervalMs);
 					// Send final complete stats event for this environment
 					safeEnqueue(`event: complete\ndata: ${JSON.stringify({ id: env.id })}\n\n`);
 				} catch (error) {

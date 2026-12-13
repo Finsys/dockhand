@@ -20,6 +20,8 @@ export interface DockerStatsPayload {
 		cpu_usage?: { total_usage?: number; percpu_usage?: number[] };
 		system_cpu_usage?: number;
 		online_cpus?: number;
+		// Podman-only: its presence marks a Podman payload (see isPodmanStats).
+		cpu?: unknown;
 	};
 	precpu_stats?: {
 		cpu_usage?: { total_usage?: number };
@@ -43,6 +45,15 @@ export function isWindowsStats(stats: DockerStatsPayload | null | undefined): bo
 }
 
 /**
+ * True for a Podman stats payload. Podman emits a `cpu_stats.cpu` field Docker never
+ * sends, and its `system_cpu_usage` tracks the container cgroup rather than host-wide
+ * all-core time, so the Docker cpu-vs-system ratio over-reports by roughly online_cpus.
+ */
+export function isPodmanStats(stats: DockerStatsPayload | null | undefined): boolean {
+	return stats?.cpu_stats?.cpu !== undefined;
+}
+
+/**
  * Container CPU usage as a percentage. Unix uses the cpu-vs-system delta ratio;
  * Windows uses (cpu delta) / (num_procs * elapsed-ns), since it has no
  * system_cpu_usage. Returns 0 when the deltas are non-positive (first sample, idle).
@@ -62,6 +73,20 @@ export function calculateCpuPercent(stats: DockerStatsPayload | null | undefined
 		const possIntervals = (stats.num_procs ?? 0) * (readMs - prereadMs);
 		if (Number.isFinite(possIntervals) && possIntervals > 0 && cpuDelta > 0) {
 			return cpuDelta / (possIntervals * 100);
+		}
+		return 0;
+	}
+
+	if (isPodmanStats(stats)) {
+		// total_usage is container CPU-ns summed over all cores, but Podman's
+		// system_cpu_usage is cgroup-scoped, so the Docker ratio over-reports. Use the
+		// wall gap directly: cpuDelta-ns / elapsed-ns * 100 gives the same single-core
+		// percentage the Docker ratio yields (systemDelta/online_cpus ~= elapsed-ns).
+		const readNs = stats.read ? new Date(stats.read).getTime() * 1e6 : Number.NaN;
+		const prereadNs = stats.preread ? new Date(stats.preread).getTime() * 1e6 : Number.NaN;
+		const elapsedNs = readNs - prereadNs;
+		if (Number.isFinite(elapsedNs) && elapsedNs > 0 && cpuDelta > 0) {
+			return (cpuDelta / elapsedNs) * 100;
 		}
 		return 0;
 	}

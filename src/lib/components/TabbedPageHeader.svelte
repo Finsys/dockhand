@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { themeStore, type FontSize } from '$lib/stores/theme';
-	import { sseConnected } from '$lib/stores/events';
+	import { liveStatus } from '$lib/stores/live-status';
 	import { m } from '$lib/paraglide/messages.js';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Wifi } from 'lucide-svelte';
@@ -93,9 +93,9 @@
 						{countDisplay(tab)}
 					</Badge>
 				{/if}
-				{#if tab.showConnection}
-					<span title={$sseConnected ? m.pageheader_live_active() : m.pageheader_live_connecting()}>
-						<Wifi class="w-3.5 h-3.5 {$sseConnected ? 'text-emerald-500' : 'text-muted-foreground'}" />
+				{#if tab.showConnection && $liveStatus !== 'idle'}
+					<span title={$liveStatus === 'live' ? m.pageheader_live_active() : m.pageheader_live_connecting()}>
+						<Wifi class="w-3.5 h-3.5 {$liveStatus === 'live' ? 'text-emerald-500' : 'text-muted-foreground'}" />
 					</span>
 				{/if}
 			</button>

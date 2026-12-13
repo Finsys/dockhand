@@ -165,6 +165,7 @@
 		}
 	}
 
+	let destroyed = false;
 	onMount(async () => {
 		window.addEventListener('resize', handleResize);
 
@@ -180,15 +181,18 @@
 
 		// Load CSS
 		await import('@xterm/xterm/css/xterm.css');
+		// Left while xterm loaded: onDestroy has run, open nothing.
+		if (destroyed) return;
 		xtermLoaded = true;
 
 		// Initialize terminal after xterm is loaded
 		setTimeout(() => {
-			initTerminal();
+			if (!destroyed) initTerminal();
 		}, 100);
 	});
 
 	onDestroy(() => {
+		destroyed = true;
 		window.removeEventListener('resize', handleResize);
 		cleanup();
 	});

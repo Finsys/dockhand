@@ -5,6 +5,7 @@
  * All lifecycle operations use docker compose commands.
  */
 
+import type { ContainerInfo } from './docker';
 import { existsSync, mkdirSync, rmSync, readdirSync, cpSync, statSync, lstatSync, readlinkSync, unlinkSync, renameSync, readFileSync, writeFileSync, realpathSync, accessSync, constants as fsConstants } from 'node:fs';
 import { attachResolvedSecrets } from './resolved-secrets.js';
 import { join, resolve, relative, dirname, basename, isAbsolute, normalize as pathNormalize, sep as pathSep } from 'node:path';
@@ -69,11 +70,14 @@ import { deleteGitStackFiles, parseEnvFileContent } from './git';
 import { isDeletableStackDir } from './stack-delete-guard';
 import { cleanPem } from '$lib/utils/pem';
 import { quoteForEnvFile } from '$lib/utils/env-file-values';
-import { rewriteComposeVolumePaths, getHostDataDir } from './host-path';
+import { rewriteComposeVolumePaths, getHostDataDir, getOwnContainerId } from './host-path';
+import { SELF_STOPPING_COMPOSE_OPS, wouldStopOwnContainer, OWN_STACK_REFUSED } from './own-container-core';
 import { compareContainerOrder } from './container-labels';
 import { stackLabelTags, type LabelTagSpec } from '$lib/utils/tags-core';
 import { pendingRowsToClear } from './pending-updates-core';
-import { buildDockhandOverrideFile } from './dockhand-override-file';
+import { shouldCleanupStackContainer } from './stack-orphan-core';
+import { buildDockhandOverrideFile, planDockhandOverrideFile } from './dockhand-override-file';
+import { withComposeRateLimitRetry } from './pull-retry';
 
 // =============================================================================
 // TYPES
@@ -101,6 +105,13 @@ export interface StackOperationResult {
 	success: boolean;
 	output?: string;
 	error?: string;
+	/**
+	 * A non-fatal problem the operation chose to continue past. removeStack sets it
+	 * when a forced removal swallows a failed `docker compose down`: the stack is gone
+	 * but `down` never reached volume cleanup, so volumes may be left behind. Callers
+	 * surface it to the user instead of reporting a clean success.
+	 */
+	warning?: string;
 	/** The docker compose command that was executed (for debugging/testing) */
 	command?: string;
 	/** Result of applying git deletion sync (files removed / kept, with reasons) */
@@ -165,6 +176,8 @@ export interface ComposeStackInfo {
 	name: string;
 	containers: string[];
 	containerDetails: ContainerDetail[];
+	/** Holds the container Dockhand itself runs in (see refuseOwnStack). */
+	ownStack?: boolean;
 	status: 'running' | 'stopped' | 'partial' | 'restarting' | 'created';
 	sourceType?: StackSourceType;
 	hasComposeFile?: boolean;
@@ -1307,12 +1320,7 @@ async function executeLocalCompose(
 			for (const change of rewriteResult.changes) {
 				console.log(`${logPrefix} [HostPath]${change}`);
 			}
-			console.log(`${logPrefix} [HostPath] Translated compose content:`);
-			console.log(`${logPrefix} [HostPath] ----------------------------------------`);
-			for (const line of finalComposeContent.split('\n')) {
-				console.log(`${logPrefix} [HostPath] ${line}`);
-			}
-			console.log(`${logPrefix} [HostPath] ----------------------------------------`);
+			console.debug(`${logPrefix} [HostPath] Translated compose content:\n${finalComposeContent}`);
 		}
 	}
 
@@ -1477,18 +1485,23 @@ async function executeLocalCompose(
 		args.push('--env-file', customEnvPath);
 	}
 
-	// For git stacks: write non-secret overrides to .env.dockhand and add as second --env-file.
+	// For git stacks: write non-secret overrides to .env.dockhand.
 	// Docker Compose applies env files in order, so later files override earlier ones.
 	// This lets the repo's .env provide defaults while our overrides take precedence.
 	// Secrets are still injected via shell env only (never written to disk).
-	// ONLY when there ARE overrides: any --env-file on the CLI suppresses Compose's
-	// auto-discovery of the adjacent default .env, so writing one for a zero-var stack
-	// would blank a subdir compose's own .env interpolation (#1136). Internal/adopted
-	// stacks already have their non-secrets in the .env file written by the UI.
-	if (useOverrideFile && envVars && Object.keys(envVars).length > 0) {
+	// Always write the file (header-only when empty) so a removed override is cleared on
+	// disk and a compose referencing env_file: .env.dockhand still resolves. Attach the
+	// CLI --env-file only when overrides exist: any --env-file suppresses Compose's
+	// auto-discovery of the adjacent default .env, so a zero-var stack must not pass one
+	// or it blanks a subdir compose's own .env interpolation. Internal/adopted stacks
+	// already have their non-secrets in the .env file written by the UI.
+	const overridePlan = planDockhandOverrideFile(!!useOverrideFile, envVars);
+	if (overridePlan.shouldWrite) {
 		const overrideEnvPath = join(composeFileDir, '.env.dockhand');
-		writeFileSync(overrideEnvPath, buildDockhandOverrideFile(envVars));
-		args.push('--env-file', overrideEnvPath);
+		writeFileSync(overrideEnvPath, overridePlan.content);
+		if (overridePlan.attachCliArg) {
+			args.push('--env-file', overrideEnvPath);
+		}
 	}
 
 	if (useStdin) {
@@ -1749,6 +1762,16 @@ async function executeComposeViaHawser(
 			console.log(`${logPrefix} Sending ${registries.length} registry credentials to Hawser`);
 		}
 
+		// When a stack's only non-secret var is marked secret, no .env is generated and so
+		// none is sent; the agent must delete the stale plaintext .env it wrote earlier, or
+		// compose keeps reading the old value from the host. `files` is final here, so a .env
+		// we ARE sending is never listed. Deploy ops only; the agent re-checks its allow-list.
+		// (.env.dockhand on the Hawser deploy path is intentionally not cleared here - clearing it safely needs the
+		// agent to drive the --env-file list so a header-only file still resolves env_file:
+		// without being forced onto the command line, which is deferred to a follow-up.)
+		const clearEnvFiles =
+			(operation === 'up' || operation === 'build') && !('.env' in files) ? ['.env'] : [];
+
 		const body = JSON.stringify({
 			operation,
 			projectName: stackName,
@@ -1775,6 +1798,7 @@ async function executeComposeViaHawser(
 				: undefined,
 			// Stack deletion (#1162): remove the agent-side stack dir on down
 			removeFiles: removeFiles || false,
+			clearEnvFiles: clearEnvFiles.length > 0 ? clearEnvFiles : undefined,
 			// Ask the agent to also send its output line by line while the command runs.
 			// Old agents ignore the field and just return the block as before.
 			streamOutput: !!onLine
@@ -1878,6 +1902,34 @@ async function executeComposeViaHawser(
 }
 
 /**
+ * Refuse an operation that would stop the container Dockhand runs in, or null to allow
+ * it. Called at the entry of every stop/restart/down/remove path, before compose or the
+ * container fallback, and again for compose `up`. Containers are found by the project
+ * label, so stacks without a compose file are covered. Not in a container: nothing to protect.
+ */
+async function refuseOwnStack(
+	operation: string,
+	stackName: string,
+	envId?: number | null
+): Promise<StackOperationResult | null> {
+	if (!SELF_STOPPING_COMPOSE_OPS.includes(operation)) return null;
+	const ownId = getOwnContainerId();
+	if (!ownId) return null;
+	let ids: string[] = [];
+	try {
+		const { dockerJsonRequest } = await import('./docker.js');
+		const filters = encodeURIComponent(JSON.stringify({ label: [`com.docker.compose.project=${stackName}`] }));
+		const containers = await dockerJsonRequest<{ Id: string }[]>(`/containers/json?all=true&filters=${filters}`, {}, envId);
+		ids = (containers ?? []).map((c) => c.Id);
+	} catch {
+		return null;
+	}
+	if (!wouldStopOwnContainer(operation, ids, ownId)) return null;
+	console.warn(`[Stack:${stackName}] Refused '${operation}': the stack contains Dockhand's own container`);
+	return { success: false, output: '', error: OWN_STACK_REFUSED };
+}
+
+/**
  * Route compose command to appropriate executor based on connection type.
  *
  * @param envVars - Non-secret environment variables (from .env file)
@@ -1894,6 +1946,9 @@ async function executeComposeCommand(
 	onLine?: (line: string) => void
 ): Promise<StackOperationResult> {
 	const { stackName, envId, forceRecreate, build, noBuildCache, pullBase, noBuild, pullPolicy, removeVolumes, stackFiles, stackFileModes, stackFilesSkipped, workingDir, composePath, envPath, useOverrideFile, serviceName, composeFileName, filesToDelete, removeFiles, keepOnHost } = options;
+
+	const refused = await refuseOwnStack(operation, stackName, envId);
+	if (refused) return refused;
 
 	// Stack deployments (including Git automation) are outside the container-update cooldown.
 
@@ -2129,13 +2184,14 @@ async function executeComposeCommand(
 // =============================================================================
 
 /**
- * List all compose stacks from Docker containers
+ * List all compose stacks from Docker containers. `listed`: the environment's containers
+ * already listed by the caller, to list once.
  */
-export async function listComposeStacks(envId?: number | null): Promise<ComposeStackInfo[]> {
+export async function listComposeStacks(envId?: number | null, listed?: Promise<ContainerInfo[]>): Promise<ComposeStackInfo[]> {
 	// Import dynamically to avoid circular dependency
 	const { listContainers } = await import('./docker.js');
 
-	const containers = await listContainers(true, envId);
+	const containers = await (listed ?? listContainers(true, envId));
 	const stacks = new Map<string, Set<string>>();
 
 	// Container IDs with a pending DIGEST image update (the classic amber icon).
@@ -2244,6 +2300,7 @@ export async function listComposeStacks(envId?: number | null): Promise<ComposeS
 			name,
 			containers: Array.from(containerIds),
 			containerDetails,
+			ownStack: stackContainers.some((c) => c.ownContainer),
 			// The union of what this stack's containers name: compose keeps a
 			// project-level label off the containers, so a service label is the only
 			// one that reaches the daemon.
@@ -2309,9 +2366,11 @@ async function cleanupOrphanStackContainers(
 ): Promise<void> {
 	try {
 		const containers = await getStackContainers(stackName, envId);
-		const targets = containers.filter(
-			(c) => c.state === 'running' || c.state === 'restarting'
-		);
+		// Decision is the pure shouldCleanupStackContainer (unit-tested): 'restart' acts only
+		// on orphans so the recreate post-step never bounces a compose service (which kills a
+		// network_mode: service:X dependent mid-startup); stop/remove sweep every running
+		// container as a teardown safety net.
+		const targets = containers.filter((c) => shouldCleanupStackContainer(operation, c.state, c.labels));
 		if (targets.length === 0) return;
 
 		const { stopContainer, removeContainer, restartContainer } = await import('./docker.js');
@@ -2675,6 +2734,9 @@ export async function stopStack(
 	envId?: number | null,
 	onLine?: (line: string) => void
 ): Promise<StackOperationResult> {
+	const refused = await refuseOwnStack('stop', stackName, envId);
+	if (refused) return refused;
+
 	const result = await requireComposeFile(stackName, envId);
 
 	if (!result.success) {
@@ -2731,6 +2793,9 @@ export async function restartStack(
 	mode: 'restart' | 'ordered' | 'recreate' = 'restart',
 	onLine?: (line: string) => void
 ): Promise<StackOperationResult> {
+	const refused = await refuseOwnStack('restart', stackName, envId);
+	if (refused) return refused;
+
 	const result = await requireComposeFile(stackName, envId);
 
 	if (!result.success) {
@@ -2786,6 +2851,9 @@ export async function downStack(
 	removeVolumes = false,
 	onLine?: (line: string) => void
 ): Promise<StackOperationResult> {
+	const refused = await refuseOwnStack('down', stackName, envId);
+	if (refused) return refused;
+
 	const result = await requireComposeFile(stackName, envId);
 
 	if (!result.success) {
@@ -2888,7 +2956,15 @@ export async function removeStack(
 	if (!isValidStackName(stackName)) {
 		return { success: false, error: 'Invalid stack name' };
 	}
+	// Before the lock and the forced path: force must not override this refusal.
+	const refused = await refuseOwnStack('down', stackName, envId);
+	if (refused) return refused;
 	return withStackLock(stackName, async () => {
+		// A forced removal continues past a failed `docker compose down`, but that down is
+		// what removes volumes - so a swallowed failure can leave volumes behind silently.
+		// Captured here and surfaced on the success result instead of reporting a clean ok.
+		let downWarning: string | undefined;
+
 		// Get compose file (may not exist for external stacks)
 		const composeResult = await getStackComposeFile(stackName, envId);
 
@@ -2956,6 +3032,16 @@ export async function removeStack(
 			);
 			if (!downResult.success && !force) {
 				return downResult;
+			}
+			if (!downResult.success && force) {
+				// Forced past a failed down: containers get cleaned up below, but `down`
+				// never reached volume removal, so volumes (if the caller asked to remove
+				// them) may be left behind. Surface this rather than report a clean success.
+				const detail = (downResult.error || downResult.output || '').trim();
+				downWarning = removeVolumes
+					? `docker compose down failed, so volumes may not have been removed${detail ? `: ${detail}` : ''}`
+					: `docker compose down failed during removal${detail ? `: ${detail}` : ''}`;
+				console.warn(`[Stack:${stackName}] ${downWarning}`);
 			}
 
 			// Remove any dynamically-spawned child containers not handled by compose
@@ -3141,7 +3227,7 @@ export async function removeStack(
 			? `Stack "${stackName}" removed with cleanup warnings: ${cleanupErrors.join('; ')}`
 			: `Stack "${stackName}" removed successfully`;
 
-		return { success: true, output };
+		return { success: true, output, warning: downWarning };
 	});
 }
 
@@ -3427,8 +3513,7 @@ export async function deployStack(options: DeployStackOptions): Promise<StackOpe
 		}
 
 		console.log(`${logPrefix} Compose content length:`, compose.length, 'chars');
-		console.log(`${logPrefix} Compose content (full):`);
-		console.log(compose);
+		console.debug(`${logPrefix} Compose content (full):\n${compose}`);
 
 		// Fetch overrides and secrets from DB
 		const initialDbNonSecretVars = await getNonSecretEnvVarsAsRecord(name, envId);
@@ -3496,18 +3581,22 @@ export async function deployStack(options: DeployStackOptions): Promise<StackOpe
 		console.log(`${logPrefix} Deploy plan: ${deployPlan(build, build && pullBase, noBuildCache, pullPolicy)}`);
 		console.log(`${logPrefix} Calling executeComposeCommand...`);
 		// `--no-cache` and `--pull` are `build` flags that `up` lacks, so either one builds in its own step.
+		// A step the registry rate-limits (GHCR throttles when many stacks pull at once) is
+		// retried with the update check's waits instead of failing the deploy.
+		const retryRateLimited = <T extends StackOperationResult>(operation: string, step: () => Promise<T>) =>
+			withComposeRateLimitRetry(step, { log: warn, label: `stack ${name} (${operation})` });
 		const result = runsSeparateBuild(build, pullBase, noBuildCache)
 			? await pullBuildThenUp(
 					pullPolicy,
 					// The Hawser agent's up has no --no-build and its pull takes no flags.
 					(operation, opts) =>
-						executeComposeCommand(operation, stepOptions(cmdOptions, opts), compose, composeEnvVars, secretVars, onLine),
+						retryRateLimited(operation, () => executeComposeCommand(operation, stepOptions(cmdOptions, opts), compose, composeEnvVars, secretVars, onLine)),
 					warn
 				)
 			: await pullThenUp(
 					pullPolicy,
 					(operation, upPullPolicy) =>
-						executeComposeCommand(operation, { ...cmdOptions, pullPolicy: upPullPolicy }, compose, composeEnvVars, secretVars, onLine),
+						retryRateLimited(operation, () => executeComposeCommand(operation, { ...cmdOptions, pullPolicy: upPullPolicy }, compose, composeEnvVars, secretVars, onLine)),
 					warn
 				);
 		// F4 fix: `secretVars` here is POST-resolveProviderEnvVars (line ~3059 above) --

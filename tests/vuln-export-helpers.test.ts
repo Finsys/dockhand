@@ -107,8 +107,8 @@ describe('sortFindings', () => {
 
 	test('container: sorts by the alphabetically-first container name (min of the list)', () => {
 		const rows = [
-			f({ cve: 'A', containers: [{ name: 'zeta' }, { name: 'beta' }] }), // min = beta
-			f({ cve: 'B', containers: [{ name: 'alpha' }] }),                   // min = alpha
+			f({ cve: 'A', containers: [{ id: 'z1', name: 'zeta' }, { id: 'b1', name: 'beta' }] }), // min = beta
+			f({ cve: 'B', containers: [{ id: 'a1', name: 'alpha' }] }),                            // min = alpha
 			f({ cve: 'C', containers: [] })                                     // min = '' (first)
 		];
 		expect(sortFindings(rows, 'container', 'asc').map((r) => r.cve)).toEqual(['C', 'B', 'A']);

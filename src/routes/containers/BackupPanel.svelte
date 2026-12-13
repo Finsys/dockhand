@@ -19,7 +19,8 @@
 	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import * as Select from '$lib/components/ui/select';
-	import { currentEnvironment, appendEnvParam, environments } from '$lib/stores/environment';
+	import { appendEnvParam, environments } from '$lib/stores/environment';
+	import { fallbackEnv } from '$lib/stores/environment-scope';
 	import { formatDateTime } from '$lib/stores/settings';
 	import { watchJob } from '$lib/utils/sse-fetch';
 	import ConfirmPopover from '$lib/components/ConfirmPopover.svelte';
@@ -169,8 +170,8 @@
 	const progressDest = $derived(destinations.find((d) => d.id === progressDestId));
 	const progressEnv = $derived($environments.find((e) => e.id === envId));
 
-	const envId = $derived(environmentId ?? $currentEnvironment?.id ?? null);
-	// The full env carries connectionType/host (currentEnvironment does not), needed
+	const envId = $derived(environmentId ?? $fallbackEnv?.id ?? null);
+	// The full env carries connectionType/host (the fallback env does not), needed
 	// for the local-repo guard.
 	const fullEnv = $derived($environments.find((e) => e.id === envId));
 
@@ -569,7 +570,7 @@
 	}
 
 	onMount(() => { fetchDestinations(); fetchConfigs(); });
-	// Resolve the stack path once envId is known (it's derived from $currentEnvironment, which
+	// Resolve the stack path once envId is known (it can come from $fallbackEnv, which
 	// may not be ready at mount). Re-runs if the environment changes.
 	$effect(() => { if (type === 'stack' && envId != null) { void fetchStackPath(); void fetchStackListing(); } });
 </script>

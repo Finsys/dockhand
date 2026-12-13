@@ -59,7 +59,7 @@
 	import VulnerabilityCriteriaBadge from '$lib/components/VulnerabilityCriteriaBadge.svelte';
 	import UpdateSummaryStats from '$lib/components/UpdateSummaryStats.svelte';
 	import ExecutionLogViewer from '$lib/components/ExecutionLogViewer.svelte';
-	import { canAccess } from '$lib/stores/auth';
+	import { canAccess, canManageInstance } from '$lib/stores/auth';
 
 	const canEditSchedules = $derived($canAccess('schedules', 'edit'));
 
@@ -167,7 +167,7 @@
 
 	interface ScheduleExecution {
 		id: number;
-		scheduleType: 'container_update' | 'container_start' | 'container_stop' | 'git_stack_sync' | 'system_cleanup' | 'env_update_check' | 'image_prune' | 'backup' | 'repo_prune' | 'repo_check' | 'repo_verify' | 'stack_deploy' | 'deploy_log_reconcile';
+		scheduleType: 'container_update' | 'container_start' | 'container_stop' | 'git_stack_sync' | 'system_cleanup' | 'env_update_check' | 'image_prune' | 'build_cache_prune' | 'backup' | 'repo_prune' | 'repo_check' | 'repo_verify' | 'stack_deploy' | 'deploy_log_reconcile';
 		scheduleId: number;
 		environmentId: number | null;
 		entityName: string;
@@ -186,7 +186,7 @@
 	interface Schedule {
 		key: string; // Unique key: type-id
 		id: number;
-		type: 'container_update' | 'container_start' | 'container_stop' | 'git_stack_sync' | 'system_cleanup' | 'env_update_check' | 'image_prune' | 'backup' | 'repo_prune' | 'repo_check' | 'repo_verify' | 'stack_deploy' | 'deploy_log_reconcile';
+		type: 'container_update' | 'container_start' | 'container_stop' | 'git_stack_sync' | 'system_cleanup' | 'env_update_check' | 'image_prune' | 'build_cache_prune' | 'backup' | 'repo_prune' | 'repo_check' | 'repo_verify' | 'stack_deploy' | 'deploy_log_reconcile';
 		name: string;
 		entityName: string;
 		description?: string;
@@ -911,6 +911,7 @@
 		}
 	}
 
+	let destroyed = false;
 	onMount(async () => {
 		// Load settings and environments in parallel
 		loadSettings();
@@ -923,6 +924,8 @@
 		// Load initial data from REST immediately for fast display
 		// This ensures we have data even if SSE connection is slow/fails
 		await refreshSchedulesFromRest();
+		// Left before it loaded: onDestroy has run, start nothing.
+		if (destroyed) return;
 
 		// Then connect to SSE for live updates
 		connectToStream();
@@ -935,6 +938,7 @@
 	});
 
 	onDestroy(() => {
+		destroyed = true;
 		document.removeEventListener('visibilitychange', handleVisibilityChange);
 		document.removeEventListener('resume', handleVisibilityChange);
 		if (eventSource) {
@@ -957,10 +961,9 @@
 </svelte:head>
 
 <div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
-	<!-- Header with filters -->
-	<div class="shrink-0 flex flex-wrap justify-between items-center gap-3 min-h-8">
-		<PageHeader icon={Timer} title={m.nav_schedules()} count={filteredSchedules.length} />
-		<div class="flex flex-wrap items-center gap-2">
+	<!-- Header (title + filters all ride in the top bar; nothing renders in-body here). -->
+	<PageHeader icon={Timer} title={m.nav_schedules()} count={filteredSchedules.length}>
+		<div class="flex items-center gap-2">
 			<div class="relative">
 				<Search class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
 				<Input
@@ -991,6 +994,8 @@
 								{m.schedules_type_env_update_checks()}
 							{:else if filterTypes[0] === 'image_prune'}
 								{m.schedules_type_image_prune()}
+							{:else if filterTypes[0] === 'build_cache_prune'}
+								{m.schedules_type_build_cache_prune()}
 							{:else if filterTypes[0] === 'backup'}
 								{m.nav_backups()}
 							{:else if filterTypes[0] === 'repo_prune'}
@@ -1044,6 +1049,10 @@
 					<Select.Item value="image_prune">
 						<Trash2 class="w-4 h-4 mr-2 inline text-amber-500 drop-shadow-[0_0_3px_rgba(245,158,11,0.4)]" />
 						{m.schedules_type_image_prune()}
+					</Select.Item>
+					<Select.Item value="build_cache_prune">
+						<Trash2 class="w-4 h-4 mr-2 inline text-violet-500 drop-shadow-[0_0_3px_rgba(139,92,246,0.4)]" />
+						{m.schedules_type_build_cache_prune()}
 					</Select.Item>
 					<Select.Item value="stack_deploy">
 						<Server class="w-4 h-4 mr-2 inline text-indigo-500 drop-shadow-[0_0_3px_rgba(99,102,241,0.4)]" />
@@ -1212,7 +1221,7 @@
 				<RefreshCw class="w-3.5 h-3.5 {refreshing ? 'animate-spin' : ''}" />
 			</Button>
 		</div>
-	</div>
+	</PageHeader>
 
 	<!-- DataGrid -->
 	<DataGrid
@@ -1263,6 +1272,8 @@
 						{/if}
 					{:else if schedule.type === 'image_prune'}
 						<Trash2 class="w-4 h-4 text-amber-500 glow-amber shrink-0" />
+					{:else if schedule.type === 'build_cache_prune'}
+						<Trash2 class="w-4 h-4 text-violet-500 shrink-0" />
 					{:else if schedule.type === 'backup'}
 						<Archive class="w-4 h-4 text-blue-500 glow-blue shrink-0" />
 					{:else if schedule.type === 'repo_prune'}
@@ -1313,6 +1324,8 @@
 								<span class="truncate">{schedule.description || m.schedules_desc_env_update_check()}</span>
 							{:else if schedule.type === 'image_prune'}
 								<span class="truncate">{schedule.description || m.images_list_prune_unused_title()}</span>
+							{:else if schedule.type === 'build_cache_prune'}
+								<span class="truncate">{schedule.description || m.images_build_cache_title()}</span>
 							{:else if schedule.type === 'backup'}
 								{@const parts = (schedule.description || '').split(' to ')}
 								{#if parts.length === 2}
@@ -1455,7 +1468,7 @@
 							<FileText class="grid-action-icon grid-action-logs text-muted-foreground hover:text-blue-500" />
 						</button>
 					{/if}
-					{#if canEditSchedules}
+					{#if canEditSchedules && (!schedule.isSystem || $canManageInstance)}
 						<button
 							type="button"
 							onclick={(e) => { e.stopPropagation(); toggleScheduleEnabled(schedule); }}
@@ -1469,7 +1482,7 @@
 							{/if}
 						</button>
 					{/if}
-					{#if canRunSchedules}
+					{#if canRunSchedules && (!schedule.isSystem || $canManageInstance)}
 						<button
 							type="button"
 							onclick={(e) => { e.stopPropagation(); triggerSchedule(schedule); }}

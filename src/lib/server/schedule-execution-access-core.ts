@@ -59,3 +59,31 @@ export function viewableScheduleTypes(
 	}
 	return allowed;
 }
+
+/**
+ * The schedule types the caller may view in each environment, asking the permission IN
+ * that environment (a role scoped elsewhere does not count). null = every type.
+ */
+export async function viewableTypesByEnv(
+	envIds: readonly number[],
+	canIn: (resource: 'schedules' | 'stacks' | 'backups', envId: number) => Promise<boolean>,
+	allKnownTypes: readonly string[]
+): Promise<Map<number, string[] | null>> {
+	const out = new Map<number, string[] | null>();
+	for (const id of envIds) {
+		out.set(id, viewableScheduleTypes(
+			{ schedules: await canIn('schedules', id), stacks: await canIn('stacks', id), backups: await canIn('backups', id) },
+			allKnownTypes
+		));
+	}
+	return out;
+}
+
+/** Whether an execution row may be shown: unattributed rows always, others per their env's types. */
+export function executionVisible(row: { environmentId: number | null; scheduleType: string }, byEnv: Map<number, string[] | null>): boolean {
+	if (row.environmentId == null) return true;
+	if (!byEnv.has(row.environmentId)) return false;
+	const types = byEnv.get(row.environmentId)!;
+	return types === null || types.includes(row.scheduleType);
+}
+

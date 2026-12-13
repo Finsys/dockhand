@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { initialEnvPick } from '$lib/utils/env-pick-core';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
 	import { Badge } from '$lib/components/ui/badge';
@@ -8,8 +9,9 @@
 	import CodeEditor from '$lib/components/CodeEditor.svelte';
 	import yaml from 'js-yaml';
 	import { toast } from 'svelte-sonner';
-	import { currentEnvironment, environments } from '$lib/stores/environment';
-	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
+	import { environments } from '$lib/stores/environment';
+	import { environmentScope, environmentsInScope, fallbackEnv } from '$lib/stores/environment-scope';
+	import HeaderEnvPicker from '$lib/components/HeaderEnvPicker.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 
 	interface DiscoveredStack {
@@ -52,12 +54,23 @@
 	let previewComposeName = $state<string | null>(null);
 	let loadingPreview = $state(false);
 
-	// Use current environment from store
-	const envId = $derived($currentEnvironment?.id ?? null);
-	const envName = $derived($currentEnvironment?.name ?? m.stacks_import_unknown_environment());
-	// Look up the icon from the environments list since currentEnvironment doesn't store it
+	// Adopt target: with several environments on screen the user picks where to adopt;
+	// otherwise the current environment, as always. The picker is reset to the default
+	// each time the modal opens so a previous choice never leaks into the next adopt.
+	const multi = $derived($environmentScope.length >= 2);
+	let pickedEnvId = $state<number | null>(null);
+	$effect(() => {
+		if (open && pickedEnvId == null) pickedEnvId = initialEnvPick($environmentsInScope, null, $fallbackEnv?.id) ?? $fallbackEnv?.id ?? null;
+	});
+	$effect(() => {
+		if (!open) pickedEnvId = null;
+	});
+	const envId = $derived((multi ? pickedEnvId : $fallbackEnv?.id) ?? null);
+	const envName = $derived(
+		($environments.find((e) => e.id === envId)?.name ?? $fallbackEnv?.name) ?? m.stacks_import_unknown_environment()
+	);
+	// Look up the icon from the environments list since the fallback env doesn't store it
 	const currentEnvData = $derived($environments.find(e => e.id === envId));
-	const envIcon = $derived(currentEnvData?.icon || 'globe');
 	const isRemoteEnv = $derived(
 		currentEnvData?.connectionType === 'hawser-standard' ||
 		currentEnvData?.connectionType === 'hawser-edge' ||
@@ -310,10 +323,8 @@
 	const selectedCount = $derived([...stackSelections.values()].filter(v => v).length);
 	const allSelected = $derived(scanResults.length > 0 && scanResults.every(s => stackSelections.get(s.composePath)));
 
-	// Browser title with environment info
-	const browserTitle = $derived.by(() => {
-		return envName ? m.stacks_import_browser_title_env({ env: envName }) : m.stacks_import_browser_title();
-	});
+	// The env name moves into the amber headerExtra snippet, so the title stays neutral.
+	const browserTitle = m.stacks_import_browser_title();
 
 	const browserDescription = $derived.by(() => {
 		if (isRemoteEnv) {
@@ -322,6 +333,10 @@
 		return m.stacks_import_browser_description();
 	});
 </script>
+
+{#snippet adoptTargetHeader()}
+	<HeaderEnvPicker bind:value={pickedEnvId} choices={$environmentsInScope} />
+{/snippet}
 
 {#if view === 'browse'}
 	<!-- File Browser View - using FilesystemBrowser component -->
@@ -338,17 +353,17 @@
 		{scanning}
 		onSelect={() => {}}
 		onClose={handleClose}
+		headerExtra={adoptTargetHeader}
 	/>
 {:else}
 	<!-- Scan Results View -->
 	<Dialog.Root bind:open onOpenChange={(o) => !o && handleClose()}>
 		<Dialog.Content class="max-w-4xl h-[80vh] flex flex-col p-0 gap-0">
 			<Dialog.Header class="px-6 py-4 border-b shrink-0">
-				<Dialog.Title class="flex items-center gap-2">
+				<Dialog.Title class="flex items-center gap-2 flex-wrap">
 					<Import class="w-5 h-5" />
 					{m.stacks_import_results_title()}
-					<EnvironmentIcon icon={envIcon} envId={envId} class="w-4 h-4 text-muted-foreground" />
-					<span class="text-muted-foreground font-normal">{envName}</span>
+					<HeaderEnvPicker bind:value={pickedEnvId} choices={$environmentsInScope} />
 				</Dialog.Title>
 				<Dialog.Description>
 					{m.stacks_import_results_description({ count: scanResults.length, env: envName })}

@@ -1,4 +1,6 @@
 import { json } from '@sveltejs/kit';
+import { isOwnContainer } from '$lib/server/own-container-guard';
+import { OWN_CONTAINER_REFUSED } from '$lib/server/own-container-core';
 import type { RequestHandler } from './$types';
 import { pauseContainer, inspectContainer } from '$lib/server/docker';
 import { authorize } from '$lib/server/authorize';
@@ -15,6 +17,7 @@ import { validateDockerIdParam } from '$lib/server/docker-validation';
  * resp-200: {success:boolean!}
  * resp-200-example: {"success":true}
  * resp-403: Permission denied
+ * resp-409: The container is the Dockhand container itself
  * resp-500: Failed to pause the container
  */
 export const POST: RequestHandler = async (event) => {
@@ -30,6 +33,11 @@ export const POST: RequestHandler = async (event) => {
 	// Permission check with environment context (pause/unpause uses 'stop' permission)
 	if (auth.authEnabled && !await auth.can('containers', 'stop', envIdNum)) {
 		return json({ error: 'Permission denied' }, { status: 403 });
+	}
+
+	// The request runs inside that container, so stopping or recreating it would end halfway.
+	if (await isOwnContainer(params.id, envIdNum)) {
+		return json({ error: OWN_CONTAINER_REFUSED }, { status: 409 });
 	}
 
 	try {

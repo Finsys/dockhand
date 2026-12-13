@@ -19,6 +19,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -39,6 +41,14 @@ type InMessage struct {
 	IntervalMs     int        `json:"intervalMs,omitempty"`
 	Mode           string     `json:"mode,omitempty"`
 	PollIntervalMs int        `json:"pollIntervalMs,omitempty"`
+	// configure: which loops run for the environment; absent means on.
+	Metrics *bool `json:"metrics,omitempty"`
+	Events  *bool `json:"events,omitempty"`
+}
+
+// enabled reads an optional on/off flag, absent meaning on.
+func enabled(flag *bool) bool {
+	return flag == nil || *flag
 }
 
 type EnvConfig struct {
@@ -70,6 +80,9 @@ type OutMessage struct {
 	MemUsed  *int64   `json:"memUsed,omitempty"`
 	MemTotal *int64   `json:"memTotal,omitempty"`
 	CPUCount *int     `json:"cpuCount,omitempty"`
+	// Busiest containers of the environment, by CPU.
+	// Always sent with metrics (empty when nothing runs) so a stale list is replaced.
+	TopContainers []topContainer `json:"topContainers"`
 }
 
 // ---------------------------------------------------------------------------
@@ -77,9 +90,23 @@ type OutMessage struct {
 // ---------------------------------------------------------------------------
 
 type containerInfo struct {
-	ID    string `json:"Id"`
-	State string `json:"State"`
+	ID     string            `json:"Id"`
+	State  string            `json:"State"`
+	Names  []string          `json:"Names"`
+	Labels map[string]string `json:"Labels"`
 }
+
+// topContainer is one entry of an environment's busiest containers, sent with its metrics.
+type topContainer struct {
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	DisplayName   string  `json:"displayName"`
+	CPUPercent    float64 `json:"cpuPercent"`
+	MemoryPercent float64 `json:"memoryPercent"`
+}
+
+// topContainerCount is how many of the busiest containers are reported per environment.
+const topContainerCount = 8
 
 type containerStats struct {
 	// Read/Preread timestamps and NumProcs are used for the Windows CPU formula,
@@ -102,6 +129,7 @@ type containerStats struct {
 	} `json:"precpu_stats"`
 	MemoryStats struct {
 		Usage uint64 `json:"usage"`
+		Limit uint64 `json:"limit"`
 		// Windows reports memory as privateworkingset (already cache-free) instead
 		// of usage; a nil pointer means the payload is a Unix one (#1574).
 		PrivateWorkingSet *uint64 `json:"privateworkingset"`
@@ -172,6 +200,74 @@ func calcMemUsage(s *containerStats) uint64 {
 	return memUsage
 }
 
+// hasOwnPresample reports whether the daemon filled precpu_stats itself (a daemon
+// that ignores one-shot): a non-zero system counter or a real preread time.
+func hasOwnPresample(s *containerStats) bool {
+	return s.PrecpuStats.SystemCPUUsage > 0 || (s.Preread != "" && !strings.HasPrefix(s.Preread, "0001-"))
+}
+
+// cpuAgainst is one container's CPU%: from the daemon's own pre-sample when it took
+// one, else against prev, this collector's earlier sample. Linux uses the wall-clock
+// gap between the two reads (Podman's system_cpu_usage is not comparable to
+// Docker's); Windows keeps its num_procs formula. ok is false without a usable prev.
+func cpuAgainst(cur, prev *containerStats) (float64, bool) {
+	if hasOwnPresample(cur) {
+		return calcCPUPercent(cur), true
+	}
+	if prev == nil {
+		return 0, false
+	}
+	if cur.MemoryStats.PrivateWorkingSet != nil {
+		merged := *cur
+		merged.Preread = prev.Read
+		merged.PrecpuStats.CPUUsage.TotalUsage = prev.CPUStats.CPUUsage.TotalUsage
+		return calcCPUPercent(&merged), true
+	}
+	if cur.CPUStats.CPUUsage.TotalUsage <= prev.CPUStats.CPUUsage.TotalUsage {
+		return 0, true
+	}
+	r1, e1 := time.Parse(time.RFC3339Nano, prev.Read)
+	r2, e2 := time.Parse(time.RFC3339Nano, cur.Read)
+	if e1 != nil || e2 != nil || !r2.After(r1) {
+		return 0, true
+	}
+	delta := float64(cur.CPUStats.CPUUsage.TotalUsage - prev.CPUStats.CPUUsage.TotalUsage)
+	return delta / float64(r2.Sub(r1).Nanoseconds()) * 100, true
+}
+
+// newTopContainer builds a top-containers entry the way the TS stats core does:
+// the display name is the dockhand.name label, memory is a share of the limit.
+func newTopContainer(c containerInfo, s *containerStats, cpu float64, mem uint64) topContainer {
+	name := c.ID
+	if len(c.Names) > 0 {
+		name = strings.TrimPrefix(c.Names[0], "/")
+	}
+	display := strings.TrimSpace(c.Labels["dockhand.name"])
+	if display == "" {
+		display = name
+	}
+	limit := s.MemoryStats.Limit
+	if s.MemoryStats.PrivateWorkingSet != nil && limit <= 1 {
+		limit = 0
+	}
+	var memPct float64
+	if limit > 0 {
+		memPct = float64(mem) / float64(limit) * 100
+	}
+	return topContainer{ID: c.ID, Name: name, DisplayName: display, CPUPercent: round2(cpu), MemoryPercent: round2(memPct)}
+}
+
+// busiest returns the n entries with the highest CPU, highest first.
+func busiest(all []topContainer, n int) []topContainer {
+	sort.SliceStable(all, func(i, j int) bool { return all[i].CPUPercent > all[j].CPUPercent })
+	if len(all) > n {
+		all = all[:n]
+	}
+	return all
+}
+
+func round2(v float64) float64 { return math.Round(v*100) / 100 }
+
 type dockerInfo struct {
 	MemTotal int64 `json:"MemTotal"`
 	NCPU     int   `json:"NCPU"`
@@ -181,7 +277,10 @@ type dockerInfo struct {
 // Constants
 // ---------------------------------------------------------------------------
 
-const statsConcurrency = 8 // Max parallel stats calls per environment
+const statsConcurrency = 16 // Max parallel stats calls per environment (the transport allows 16 connections per host)
+
+// freshGap is the wait before re-sampling containers that have no earlier sample.
+const freshGap = time.Second
 
 // ---------------------------------------------------------------------------
 // Environment manager
@@ -202,9 +301,46 @@ type environment struct {
 	statusMu       sync.Mutex // guards online + statusReported (written from metrics + events goroutines)
 	online         bool
 	statusReported bool // true after first env_status message sent
-	// End of the last poll's window that was read in full (poll mode); only the
-	// events goroutine touches it. Zero until the first successful poll.
-	lastPollUntil time.Time
+	// prevStats holds each running container's last one-shot sample; only the
+	// metrics goroutine touches it.
+	prevStats map[string]*containerStats
+}
+
+// sampleAll takes one one-shot stats sample per container, statsConcurrency at a
+// time. A container whose call fails is absent from the result.
+func (e *environment) sampleAll(containers []containerInfo) map[string]*containerStats {
+	out := make(map[string]*containerStats, len(containers))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, statsConcurrency)
+	for _, c := range containers {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+			defer cancel()
+			resp, err := e.doRequest(ctx, "GET", fmt.Sprintf("/containers/%s/stats?stream=false&one-shot=true", id))
+			if err != nil {
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode/100 != 2 {
+				io.Copy(io.Discard, resp.Body)
+				return
+			}
+			var st containerStats
+			if json.NewDecoder(resp.Body).Decode(&st) != nil {
+				return
+			}
+			mu.Lock()
+			out[id] = &st
+			mu.Unlock()
+		}(c.ID)
+	}
+	wg.Wait()
+	return out
 }
 
 // markOnline records the env as online and reports whether this is a transition
@@ -258,8 +394,12 @@ type manager struct {
 	eventMode       string // "stream" or "poll"
 	pollInterval    time.Duration
 	diskInterval    time.Duration
-	output          *json.Encoder
-	outputMu        sync.Mutex
+	// End of the last poll window read per environment (poll mode). Kept here, not on
+	// the environment, so a reconfigure, which rebuilds every environment, does not
+	// make the next poll read again what was already sent. Guarded by mu.
+	pollUntil map[int]time.Time
+	output    *json.Encoder
+	outputMu  sync.Mutex
 }
 
 func newManager(output *json.Encoder) *manager {
@@ -269,6 +409,7 @@ func newManager(output *json.Encoder) *manager {
 		eventMode:       "stream",
 		pollInterval:    60 * time.Second,
 		diskInterval:    5 * time.Minute,
+		pollUntil:       make(map[int]time.Time),
 		output:          output,
 	}
 }
@@ -532,55 +673,62 @@ func (m *manager) collectMetrics(env *environment) {
 		}
 	}
 
-	// Collect stats per container (parallel, bounded concurrency)
-	type statsResult struct {
-		cpu float64
-		mem uint64
+	// One-shot samples (no 1s daemon-side CPU wait); CPU comes from the delta against
+	// this environment's previous sample. Containers with none yet are sampled again
+	// after a short gap so the first reading already has a delta.
+	samples := env.sampleAll(running)
+	prev := env.prevStats
+	if prev == nil {
+		prev = map[string]*containerStats{}
 	}
-	results := make([]statsResult, len(running))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, statsConcurrency)
-
-	for i, c := range running {
-		wg.Add(1)
-		go func(idx int, id string) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			sCtx, sCancel := context.WithTimeout(env.ctx, 10*time.Second)
-			defer sCancel()
-
-			sResp, sErr := env.doRequest(sCtx, "GET", fmt.Sprintf("/containers/%s/stats?stream=false", id))
-			if sErr != nil {
-				return
+	var fresh []containerInfo
+	for _, c := range running {
+		if cur := samples[c.ID]; cur != nil {
+			if _, ok := cpuAgainst(cur, prev[c.ID]); !ok {
+				fresh = append(fresh, c)
 			}
-			defer sResp.Body.Close()
-
-			if sResp.StatusCode/100 != 2 {
-				io.Copy(io.Discard, sResp.Body)
-				return
-			}
-
-			var stats containerStats
-			if json.NewDecoder(sResp.Body).Decode(&stats) != nil {
-				return
-			}
-
-			cpuPct := calcCPUPercent(&stats)
-			actualMem := calcMemUsage(&stats)
-
-			results[idx] = statsResult{cpu: cpuPct, mem: actualMem}
-		}(i, c.ID)
+		}
 	}
-	wg.Wait()
+	if len(fresh) > 0 {
+		next := map[string]*containerStats{}
+		for k, v := range prev {
+			next[k] = v
+		}
+		for _, c := range fresh {
+			next[c.ID] = samples[c.ID]
+		}
+		prev = next
+		select {
+		case <-env.ctx.Done():
+			return
+		case <-time.After(freshGap):
+		}
+		for id, st := range env.sampleAll(fresh) {
+			samples[id] = st
+		}
+	}
 
 	var totalCPU float64
 	var totalMem uint64
-	for _, r := range results {
-		totalCPU += r.cpu
-		totalMem += r.mem
+	tops := []topContainer{}
+	kept := make(map[string]*containerStats, len(samples))
+	for _, c := range running {
+		cur := samples[c.ID]
+		if cur == nil {
+			// A failed call keeps the earlier sample for the next round.
+			if p := env.prevStats[c.ID]; p != nil {
+				kept[c.ID] = p
+			}
+			continue
+		}
+		cpu, _ := cpuAgainst(cur, prev[c.ID])
+		mem := calcMemUsage(cur)
+		totalCPU += cpu
+		totalMem += mem
+		kept[c.ID] = cur
+		tops = append(tops, newTopContainer(c, cur, cpu, mem))
 	}
+	env.prevStats = kept
 
 	// Get docker info for MemTotal and NCPU
 	iCtx, iCancel := context.WithTimeout(env.ctx, 10*time.Second)
@@ -626,6 +774,7 @@ func (m *manager) collectMetrics(env *environment) {
 			MemUsed:  int64Ptr(int64(totalMem)),
 			MemTotal: int64Ptr(memTotal),
 			CPUCount: intPtr(cpuCount),
+			TopContainers: busiest(tops, topContainerCount),
 		})
 	}
 }
@@ -666,6 +815,10 @@ func (m *manager) runEvents(env *environment) {
 		m.mu.Lock()
 		mode := m.eventMode
 		pollInterval := m.pollInterval
+		if mode != "poll" {
+			// The stream sees these events; a later switch back to poll starts afresh.
+			delete(m.pollUntil, env.id)
+		}
 		m.mu.Unlock()
 
 		if mode == "poll" {
@@ -801,9 +954,10 @@ func (m *manager) pollEvents(env *environment) {
 
 	m.mu.Lock()
 	interval := m.pollInterval
+	lastUntil := m.pollUntil[env.id]
 	m.mu.Unlock()
 	now := time.Now()
-	since := pollWindowStart(env.lastPollUntil, now, interval)
+	since := pollWindowStart(lastUntil, now, interval)
 
 	ctx, cancel := context.WithTimeout(env.ctx, 15*time.Second)
 	defer cancel()
@@ -821,6 +975,7 @@ func (m *manager) pollEvents(env *environment) {
 
 	pollScanner := bufio.NewScanner(resp.Body)
 	pollScanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	var lastSent time.Time
 	for pollScanner.Scan() {
 		line := pollScanner.Bytes()
 		if len(line) == 0 {
@@ -832,11 +987,39 @@ func (m *manager) pollEvents(env *environment) {
 				EnvID: env.id,
 				Event: json.RawMessage(append([]byte(nil), line...)),
 			})
+			var ev struct {
+				TimeNano int64 `json:"timeNano"`
+			}
+			if json.Unmarshal(line, &ev) == nil && ev.TimeNano > 0 {
+				lastSent = time.Unix(0, ev.TimeNano)
+			}
 		}
 	}
-	// Only a window read to the end moves on; otherwise the next poll reads it again.
-	if pollScanner.Err() == nil {
-		env.lastPollUntil = now
+	// A window read to the end moves on to now. A broken read resumes AT the last event
+	// sent (pollWindowStart adds 1ns): another event at that same instant is not lost,
+	// at the cost of that one event possibly arriving twice.
+	done := now
+	if pollScanner.Err() != nil {
+		done = time.Time{}
+		if !lastSent.IsZero() {
+			done = lastSent.Add(-time.Nanosecond)
+		}
+	}
+	m.recordPollEnd(env.id, done)
+}
+
+// recordPollEnd stores where an environment's next poll window starts. Only forward,
+// and only while the environment is registered: a goroutine cancelled by configure or
+// remove may finish its read late, and must neither move the end back nor bring back
+// the entry of a removed environment.
+func (m *manager) recordPollEnd(envID int, done time.Time) {
+	if done.IsZero() {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.envs[envID]; ok && done.After(m.pollUntil[envID]) {
+		m.pollUntil[envID] = done
 	}
 }
 
@@ -845,13 +1028,19 @@ func (m *manager) pollEvents(env *environment) {
 // happened. Twice the longest poll interval Dockhand allows (5 minutes).
 const maxPollCatchUp = 10 * time.Minute
 
+// firstPollLookBack is how far back a poll with no previous window reads (a fresh
+// collector, or after a long outage): at most 30 seconds, so a restart does not
+// send again what was recorded just before it.
+const firstPollLookBack = 30 * time.Second
+
 // pollWindowStart returns where a poll's window of Docker events starts: just
 // after the end of the last window read in full, so no event between two polls
 // is lost or read twice, whatever the poll interval (#1886). The first poll, and
-// one after a gap longer than maxPollCatchUp, read one interval back.
+// one after a gap longer than maxPollCatchUp, read one interval back, at most
+// firstPollLookBack.
 func pollWindowStart(lastUntil, now time.Time, interval time.Duration) time.Time {
 	if lastUntil.IsZero() || now.Sub(lastUntil) > maxPollCatchUp {
-		return now.Add(-interval)
+		return now.Add(-minDuration(interval, firstPollLookBack))
 	}
 	// Docker's since and until both include their own instant.
 	return lastUntil.Add(time.Nanosecond)
@@ -987,11 +1176,15 @@ func (m *manager) configure(msg InMessage) {
 
 	m.envs[msg.EnvID] = env
 
-	go m.runMetrics(env)
-	go m.runEvents(env)
+	if enabled(msg.Metrics) {
+		go m.runMetrics(env)
+	}
+	if enabled(msg.Events) {
+		go m.runEvents(env)
+	}
 	go m.runDiskChecks(env)
 
-	fmt.Fprintf(os.Stderr, "[collector] configured env %d (%s) type=%s base=%s\n", env.id, env.name, msg.ConnectionType, baseURL)
+	fmt.Fprintf(os.Stderr, "[collector] configured env %d (%s) type=%s base=%s metrics=%t events=%t\n", env.id, env.name, msg.ConnectionType, baseURL, enabled(msg.Metrics), enabled(msg.Events))
 }
 
 func (m *manager) remove(envID int) {
@@ -1002,6 +1195,7 @@ func (m *manager) remove(envID int) {
 		env.cancel()
 		env.closeTransports()
 		delete(m.envs, envID)
+		delete(m.pollUntil, envID)
 		fmt.Fprintf(os.Stderr, "[collector] removed env %d\n", envID)
 	}
 }

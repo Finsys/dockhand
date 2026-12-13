@@ -1,4 +1,6 @@
 <script lang="ts">
+	import HeaderEnvPicker from '$lib/components/HeaderEnvPicker.svelte';
+	import { initialEnvPick } from '$lib/utils/env-pick-core';
 	import { onMount, onDestroy } from 'svelte';
 	import { Button } from '$lib/components/ui/button';
 	import { Badge } from '$lib/components/ui/badge';
@@ -25,7 +27,9 @@
 	import ComposeOutputModal from './ComposeOutputModal.svelte';
 	import StackIcon from '$lib/components/StackIcon.svelte';
 	import StackTagsSection from '$lib/components/StackTagsSection.svelte';
-	import { appendEnvParam } from '$lib/stores/environment';
+	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
+	import { appendEnvParam, environments } from '$lib/stores/environment';
+	import { fallbackEnv } from '$lib/stores/environment-scope';
 	import { persistStackIcon } from '$lib/utils/stack-icon';
 	import { type EnvVar, type ValidationResult } from '$lib/components/StackEnvVarsEditor.svelte';
 	import { mergeGitStackEnvVars, isGitStackOverride } from '$lib/env-merge';
@@ -86,6 +90,8 @@
 		convertStackName?: string | null;
 		untrackedStackName?: string | null;
 		environmentId?: number | null;
+		/** Environments to pick from when creating a new stack with several on screen. */
+		envChoices?: { id: number; name: string }[];
 		icon?: string | null;
 		repositories: GitRepository[];
 		credentials: GitCredential[];
@@ -100,6 +106,7 @@
 		convertStackName = null,
 		untrackedStackName = null,
 		environmentId = null,
+		envChoices = [],
 		icon = null,
 		repositories,
 		credentials,
@@ -162,6 +169,10 @@
 	let backupTally = $state<{ ok: number; failed: number }>({ ok: 0, failed: 0 });
 	let backupTallyLoaded = $state(false);
 	const effectiveEnvId = $derived(gitStack?.environmentId ?? environmentId ?? null);
+	const effectiveEnvRow = $derived(
+		$environments.find((e) => e.id === (effectiveEnvId ?? $fallbackEnv?.id)) ?? null
+	);
+	const effectiveEnvName = $derived(effectiveEnvRow?.name ?? $fallbackEnv?.name);
 
 	async function loadBackupTally() {
 		if (backupTallyLoaded || !gitStack) return;
@@ -291,6 +302,16 @@
 	let lastInitializedStackKey = $state<string | undefined>(undefined);
 	let isInitializing = $state(false);
 	const isConvertMode = $derived(!!convertStackName && !gitStack);
+	// A brand-new stack with several environments on screen: the user picks where it goes.
+	// Converting or taking over a stack keeps the environment of the row it came from.
+	const pickCreateEnv = $derived(!gitStack && !convertStackName && !untrackedStackName && envChoices.length > 1);
+	let pickedCreateEnvId = $state<number | null>(null);
+	let envPickOpened = false;
+	$effect(() => {
+		if (open && !envPickOpened && pickCreateEnv) pickedCreateEnvId = initialEnvPick(envChoices, environmentId, $fallbackEnv?.id);
+		envPickOpened = open;
+	});
+	const createEnvId = $derived(pickCreateEnv ? (pickedCreateEnvId ?? environmentId) : environmentId);
 	const isUntrackedCreateMode = $derived(!!untrackedStackName && !gitStack);
 	const usesExistingStackName = $derived(isConvertMode || isUntrackedCreateMode);
 	const conversionDataReady = $derived(
@@ -799,7 +820,7 @@
 		// Internal conversions and explicit untracked takeovers reuse an existing name.
 		if (!gitStack && !usesExistingStackName) {
 			try {
-				const stacksResponse = await fetch(`/api/stacks?env=${environmentId}`);
+				const stacksResponse = await fetch(`/api/stacks?env=${createEnvId}`);
 				if (stacksResponse.ok) {
 					const stacks = await stacksResponse.json();
 					const existingStack = stacks.find((s: { name: string }) =>
@@ -829,7 +850,7 @@
 				...(isUntrackedCreateMode ? { takeOverExternalStack: true } : {}),
 				composePath: formComposePath || 'compose.yaml',
 				envFilePath: formEnvFilePath,
-				environmentId: environmentId,
+				environmentId: createEnvId,
 				autoUpdate: formAutoUpdate,
 				autoUpdateCron: formAutoUpdateCron,
 				webhookEnabled: formWebhookEnabled,
@@ -1030,8 +1051,22 @@
 						</div>
 					{/if}
 					<div>
-						<Dialog.Title class="text-sm font-semibold text-zinc-800 dark:text-zinc-100">
-							{gitStack ? m.stacks_git_title_edit() : isConvertMode ? m.stacks_git_convert_to_git() : m.stacks_git_title_create()}
+						<Dialog.Title class="text-sm font-semibold text-zinc-800 dark:text-zinc-100 flex items-center gap-1.5 min-w-0">
+							{#if gitStack}
+								<span class="truncate">{gitStack.stackName}</span>
+								{#if effectiveEnvName}
+									<span class="shrink-0 inline-flex items-center gap-1">
+										{m.modalheader_on_env()}
+										{#if effectiveEnvRow}<EnvironmentIcon icon={effectiveEnvRow.icon || 'globe'} envId={effectiveEnvRow.id} class="w-4 h-4 text-amber-600 dark:text-amber-400" />{/if}
+										<span class="text-amber-600 dark:text-amber-400">{effectiveEnvName}</span>
+									</span>
+								{/if}
+							{:else}
+								{isConvertMode ? m.stacks_git_convert_to_git() : m.stacks_git_title_create()}
+								{#if pickCreateEnv}
+									<HeaderEnvPicker bind:value={pickedCreateEnvId} choices={envChoices} />
+								{/if}
+							{/if}
 						</Dialog.Title>
 						<Dialog.Description class="text-xs text-zinc-500 dark:text-zinc-400">
 							{gitStack ? m.stacks_git_description_edit() : isConvertMode ? m.stacks_git_description_convert({ name: convertStackName ?? '' }) : m.stacks_git_description_create()}
@@ -1793,5 +1828,5 @@
 	exitCode={outputExitCode}
 	stackName={formStackName}
 	stackIcon={formIcon}
-	envId={effectiveEnvId}
+	envId={gitStack ? effectiveEnvId : createEnvId}
 />

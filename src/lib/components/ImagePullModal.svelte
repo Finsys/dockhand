@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { initialEnvPick } from '$lib/utils/env-pick-core';
+	import { parseRegistryUrl } from '$lib/utils/registry-url';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -7,12 +9,12 @@
 	import * as Select from '$lib/components/ui/select';
 	import { CheckCircle2, XCircle, Download, ShieldCheck, ShieldAlert, ShieldX, ArrowBigRight, Settings2, Server, Trash2, Loader2, Icon } from 'lucide-svelte';
 	import { whale } from '@lucide/lab';
-	import { currentEnvironment } from '$lib/stores/environment';
+	import { environmentsInScope, fallbackEnv, multiScope } from '$lib/stores/environment-scope';
+	import HeaderEnvPicker from '$lib/components/HeaderEnvPicker.svelte';
 	import PullTab from '$lib/components/PullTab.svelte';
 	import ScanTab from '$lib/components/ScanTab.svelte';
 	import type { ScanResult } from '$lib/components/ScanTab.svelte';
 	import { m } from '$lib/paraglide/messages.js';
-	import { splitAtName } from '$lib/i18n/split';
 
 	interface Registry {
 		id: number;
@@ -96,8 +98,7 @@
 		const registry = registries.find(r => r.id === selectedRegistryId);
 		if (!registry) return name;
 
-		const url = new URL(registry.url);
-		const hostWithPath = url.host + (url.pathname !== '/' ? url.pathname.replace(/\/$/, '') : '');
+		const hostWithPath = parseRegistryUrl(registry.url).fullRegistry;
 		const imageWithTag = name.includes(':') ? name : `${name}:latest`;
 		return `${hostWithPath}/${imageWithTag}`;
 	});
@@ -137,7 +138,7 @@
 
 	function handlePullComplete() {
 		pullStatus = 'complete';
-		if (envHasScanning && !autoSwitchedToScan) {
+		if (hasScanning && !autoSwitchedToScan) {
 			autoSwitchedToScan = true;
 			scanStarted = true;
 			activeTab = 'scan';
@@ -219,11 +220,35 @@
 
 	const isProcessing = $derived(pullStatus === 'pulling' || scanStatus === 'scanning' || isDeleting);
 
-	const effectiveEnvId = $derived(envId ?? $currentEnvironment?.id ?? null);
-	const effectiveEnvName = $derived($currentEnvironment?.id === effectiveEnvId ? $currentEnvironment?.name : null);
+	// In the multi-environment view the pull has to land in a chosen environment;
+	// the header picker renders only when several are in scope, so pickedEnvId
+	// stays null (and this falls back to the given envId / current) everywhere else.
+	// Offered only on a page showing several environments (not on /registry with a saved scope).
+	const scopeChoices = $derived($multiScope ? $environmentsInScope : []);
+	let pickedEnvId = $state<number | null>(null);
+	$effect(() => {
+		if (open && pickedEnvId == null) pickedEnvId = initialEnvPick(scopeChoices, envId, $fallbackEnv?.id) ?? envId ?? $fallbackEnv?.id ?? null;
+		if (!open) pickedEnvId = null;
+	});
 
-	const title = $derived(envHasScanning ? m.imagepull_title_pull_scan() : m.imagepull_title_pull());
-	const titleToEnv = $derived(splitAtName(envHasScanning ? m.imagepull_title_pull_scan_to_env : m.imagepull_title_pull_to_env));
+	const effectiveEnvId = $derived(pickedEnvId ?? envId ?? $fallbackEnv?.id ?? null);
+
+	// envHasScanning describes the env the page passed; a different picked env has its own scanner.
+	let pickedHasScanning = $state<boolean | null>(null);
+	$effect(() => {
+		const env = effectiveEnvId;
+		pickedHasScanning = null;
+		if (!open || env == null || env === envId) return;
+		let stale = false;
+		fetch(`/api/settings/scanner?env=${env}&settingsOnly=true`)
+			.then((r) => (r.ok ? r.json() : null))
+			.then((d) => { if (!stale && d) pickedHasScanning = (d.settings?.scanner ?? 'none') !== 'none'; })
+			.catch(() => {});
+		return () => { stale = true; };
+	});
+	// Another env's flag never stands in: until its own answer arrives (or if it fails), no scan.
+	const hasScanning = $derived(effectiveEnvId === envId ? envHasScanning : (pickedHasScanning ?? false));
+	const title = $derived(hasScanning ? m.imagepull_title_pull_scan() : m.imagepull_title_pull());
 </script>
 
 <Dialog.Root bind:open onOpenChange={handleClose}>
@@ -238,14 +263,16 @@
 					{:else}
 						<ShieldCheck class="w-5 h-5 text-green-500" />
 					{/if}
-				{:else if pullStatus === 'complete' && !envHasScanning}
+				{:else if pullStatus === 'complete' && !hasScanning}
 					<CheckCircle2 class="w-5 h-5 text-green-500" />
 				{:else if pullStatus === 'error' || scanStatus === 'error'}
 					<XCircle class="w-5 h-5 text-red-500" />
 				{:else}
 					<Download class="w-5 h-5" />
 				{/if}
-				<span>{#if effectiveEnvName}{titleToEnv[0]}<span class="text-amber-500">{effectiveEnvName}</span>{titleToEnv[1]}{:else}{title}{/if}</span>
+				<span>{title}</span>
+				<!-- Fixed once a pull starts: its scan and remove must hit the same environment -->
+				<HeaderEnvPicker bind:value={pickedEnvId} choices={pullStatus === 'idle' ? scopeChoices : []} />
 				{#if effectiveImageName}
 					<code class="text-sm font-normal bg-muted px-1.5 py-0.5 rounded ml-1">{effectiveImageName}</code>
 				{/if}
@@ -280,7 +307,7 @@
 					<CheckCircle2 class="w-3.5 h-3.5 inline ml-1 invisible" />
 				{/if}
 			</button>
-			{#if envHasScanning}
+			{#if hasScanning}
 				<ArrowBigRight class="w-3.5 h-3.5 text-muted-foreground/50 shrink-0" />
 				<button
 					class="px-4 py-2 text-sm font-medium border-b-2 transition-colors cursor-pointer {activeTab === 'scan' ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -393,7 +420,7 @@
 			</div>
 
 			<!-- Scan Tab -->
-			{#if envHasScanning}
+			{#if hasScanning}
 				<div class="flex flex-col flex-1 min-h-0" class:hidden={activeTab !== 'scan'}>
 					<ScanTab
 						bind:this={scanTabRef}
@@ -444,7 +471,7 @@
 						<CheckCircle2 class="w-4 h-4" />
 						{m.imagepull_keep_image()}
 					</Button>
-				{:else if showDeleteButton && pullStatus === 'complete' && !envHasScanning}
+				{:else if showDeleteButton && pullStatus === 'complete' && !hasScanning}
 					<!-- Show Keep/Remove buttons after pull completes when no scanning (Images page) -->
 					<Button
 						variant="destructive"
@@ -473,7 +500,7 @@
 						onclick={handleClose}
 						disabled={isProcessing}
 					>
-						{pullStatus === 'complete' && !envHasScanning ? m.images_push_done() : m.images_push_cancel()}
+						{pullStatus === 'complete' && !hasScanning ? m.images_push_done() : m.images_push_cancel()}
 					</Button>
 					{#if activeTab === 'configure'}
 						<Button

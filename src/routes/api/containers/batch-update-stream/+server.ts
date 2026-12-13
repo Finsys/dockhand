@@ -1,6 +1,8 @@
 import { trackedImageReference } from '$lib/utils/tracked-image';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { isOwnContainer } from '$lib/server/own-container-guard';
+import { OWN_CONTAINER_REFUSED } from '$lib/server/own-container-core';
 import { authorize } from '$lib/server/authorize';
 import {
 	listContainers,
@@ -21,6 +23,7 @@ import { parseImageNameAndTag, shouldBlockUpdate, combineScanSummaries, isSystem
 import { isUpdateDisabledByLabel } from '$lib/server/container-labels';
 import { recreateContainer } from '$lib/server/scheduler/tasks/container-update';
 import { createJob, appendLine, completeJob, failJob } from '$lib/server/jobs';
+import { oldImageConfigFromInspect } from '$lib/server/container-env-merge';
 
 export interface ScanResult {
 	critical: number;
@@ -207,16 +210,17 @@ export const POST: RequestHandler = async (event) => {
 				// Capture the OLD image's Env/Labels BEFORE pulling — once the tag is
 				// repointed the old digest may be untagged/GC'd and un-inspectable.
 				// Used by the env/label rebase in recreateContainer (#1226, #1256).
-				let oldImageConfig: { Env?: string[]; Labels?: Record<string, string>; Cmd?: string[] | null; Entrypoint?: string[] | null } | null = null;
+				let oldImageConfig: { Env?: string[]; Labels?: Record<string, string>; Cmd?: string[] | null; Entrypoint?: string[] | null; Healthcheck?: Record<string, unknown> | null } | null = null;
 				try {
 					const oldImg = await inspectImage(currentImageId, envIdNum) as any;
-					oldImageConfig = { Env: oldImg?.Config?.Env, Labels: oldImg?.Config?.Labels, Cmd: oldImg?.Config?.Cmd ?? null, Entrypoint: oldImg?.Config?.Entrypoint ?? null };
+					oldImageConfig = oldImageConfigFromInspect(oldImg);
 				} catch {
 					// Best-effort; rebase will fall back if unavailable.
 				}
 
-				// Skip system containers (Dockhand, Hawser)
-				const systemType = isSystemContainer(imageName);
+				// Skip system containers (Dockhand, Hawser), and Dockhand's own container by id
+				// whatever its image is called.
+				const systemType = isSystemContainer(imageName) ?? (await isOwnContainer(containerId, envIdNum) ? 'dockhand' : null);
 				if (systemType) {
 					sendData({
 						type: 'progress',

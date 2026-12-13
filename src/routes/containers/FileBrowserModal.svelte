@@ -4,6 +4,8 @@
 	import FileBrowserPanel from './FileBrowserPanel.svelte';
 	import ModalHeader from '$lib/components/ModalHeader.svelte';
 	import { canAccess } from '$lib/stores/auth';
+	import { environments } from '$lib/stores/environment';
+	import { fallbackEnv } from '$lib/stores/environment-scope';
 	import { fileBrowserStartPath } from '$lib/utils/file-browser-start';
 	import { m } from '$lib/paraglide/messages.js';
 
@@ -17,6 +19,10 @@
 	}
 
 	let { open = $bindable(), containerId, containerName, containerImage = '', envId, onclose }: Props = $props();
+
+	const envName = $derived(
+		envId != null ? ($environments.find((e) => e.id === envId)?.name ?? $fallbackEnv?.name) : $fallbackEnv?.name
+	);
 
 	// The list API has no WorkingDir, so inspect before mounting the panel; otherwise it
 	// would load '/' first and then jump (#1285). Any failure or a slow env just opens root.
@@ -52,7 +58,7 @@
 <Dialog.Root bind:open onOpenChange={handleOpenChange}>
 	<Dialog.Content class="max-w-4xl h-[90vh] sm:h-[80vh] flex flex-col" onOpenAutoFocus={(e) => e.preventDefault()}>
 		<Dialog.Header>
-			<ModalHeader icon={FolderOpen} title={m.containers_files_browse_title()} name={containerName} iconImage={containerImage} iconName={containerName} />
+			<ModalHeader icon={FolderOpen} title={m.containers_files_browse_title()} name={containerName} iconImage={containerImage} iconName={containerName} {envName} {envId} />
 			<Dialog.Description>
 				{m.containers_files_modal_description()}
 			</Dialog.Description>

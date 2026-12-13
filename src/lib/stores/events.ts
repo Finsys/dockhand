@@ -15,8 +15,9 @@ export interface DockerEvent {
 
 export type EventCallback = (event: DockerEvent) => void;
 
-// Connection state
+// Connection state. The stream is open only while a page listens (onDockerEvent).
 export const sseConnected = writable<boolean>(false);
+export const dockerEventsActive = writable<boolean>(false);
 export const sseError = writable<string | null>(null);
 export const lastEvent = writable<DockerEvent | null>(null);
 
@@ -39,10 +40,19 @@ function isEdgeEnvironment(envId: number | null | undefined): boolean {
 	return env?.connectionType === 'hawser-edge';
 }
 
-// Subscribe to events
+/** Follow docker events of the current environment; the first listener opens the stream, the last one closes it. */
 export function onDockerEvent(callback: EventCallback): () => void {
 	listeners.add(callback);
-	return () => listeners.delete(callback);
+	if (listeners.size === 1) {
+		dockerEventsActive.set(true);
+		connectSSE(get(currentEnvironment)?.id);
+	}
+	return () => {
+		if (!listeners.delete(callback) || listeners.size > 0) return;
+		dockerEventsActive.set(false);
+		wantsConnection = false;
+		disconnectSSE();
+	};
 }
 
 // Notify all listeners
@@ -57,8 +67,7 @@ function notifyListeners(event: DockerEvent) {
 	});
 }
 
-// Connect to SSE endpoint
-export function connectSSE(envId?: number | null) {
+function connectSSE(envId?: number | null) {
 	// Close existing connection
 	disconnectSSE();
 
@@ -144,6 +153,7 @@ export function connectSSE(envId?: number | null) {
 				reconnectAttempts++;
 				sseError.set(`Connection lost. Reconnecting (${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})...`);
 				reconnectTimeout = setTimeout(() => {
+					if (listeners.size === 0) return;
 					const env = get(currentEnvironment);
 					connectSSE(env?.id);
 				}, RECONNECT_DELAY);
@@ -163,8 +173,7 @@ export function connectSSE(envId?: number | null) {
 	}
 }
 
-// Disconnect from SSE
-export function disconnectSSE() {
+function disconnectSSE() {
 	if (reconnectTimeout) {
 		clearTimeout(reconnectTimeout);
 		reconnectTimeout = null;
@@ -187,8 +196,7 @@ currentEnvironment.subscribe((env) => {
 		// If no environment, disconnect
 		if (!newEnvId) {
 			disconnectSSE();
-			wantsConnection = false;
-		} else if (wantsConnection) {
+		} else if (wantsConnection && listeners.size > 0) {
 			// Reconnect with new environment if we want to be connected
 			// (using wantsConnection because eventSource is null for edge envs)
 			connectSSE(newEnvId);
@@ -196,10 +204,65 @@ currentEnvironment.subscribe((env) => {
 	}
 });
 
-// Helper to check if action affects container list
-export function isContainerListChange(event: DockerEvent): boolean {
-	if (event.type !== 'container') return false;
-	return ['create', 'destroy', 'start', 'stop', 'pause', 'unpause', 'die', 'kill', 'rename'].includes(event.action);
+// --- Multi-environment view: ONE stream for every ticked environment ---
+// A stream per environment would hold one of the six HTTP/1.1 connections a browser
+// allows per origin each, starving the rest of the app; the server fans out instead.
+
+export const scopedEventsActive = writable<boolean>(false);
+export const scopedEventsConnected = writable<boolean>(false);
+
+let scopedSubs = 0;
+
+/** Follow docker events of the given environments until the returned stop is called. */
+export function onScopedDockerEvents(
+	envIds: readonly number[],
+	callback: (envId: number, event: DockerEvent) => void
+): () => void {
+	const ids = envIds.filter((id) => !isEdgeEnvironment(id)); // edge agents push their own
+	let closed = false;
+	let es: EventSource | null = null;
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	let attempts = 0;
+	scopedSubs++;
+	scopedEventsActive.set(true);
+	scopedEventsConnected.set(ids.length === 0);
+
+	const open = () => {
+		if (closed || ids.length === 0) return;
+		// Always the list form (a trailing comma for one id), so every event carries its envId.
+		es = new EventSource(`/api/events?env=${ids.join(',')}${ids.length === 1 ? ',' : ''}`);
+		es.addEventListener('connected', () => {
+			attempts = 0;
+			scopedEventsConnected.set(true);
+		});
+		es.addEventListener('docker', (e) => {
+			try {
+				const data = JSON.parse((e as MessageEvent).data) as DockerEvent & { envId: number };
+				callback(data.envId, data);
+			} catch {
+				// a malformed event is skipped
+			}
+		});
+		// The connection itself failed; one environment's daemon being down arrives as
+		// 'env-error' and is retried by the server.
+		es.onerror = () => {
+			es?.close();
+			es = null;
+			scopedEventsConnected.set(false);
+			if (!closed && attempts++ < MAX_RECONNECT_ATTEMPTS) timer = setTimeout(open, RECONNECT_DELAY);
+		};
+	};
+	open();
+
+	return () => {
+		closed = true;
+		if (timer) clearTimeout(timer);
+		es?.close();
+		if (--scopedSubs === 0) {
+			scopedEventsActive.set(false);
+			scopedEventsConnected.set(false);
+		}
+	};
 }
 
 // Helper to check if action affects image list

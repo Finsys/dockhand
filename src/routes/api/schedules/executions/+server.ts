@@ -20,10 +20,13 @@ import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
 import {
 	resourceForScheduleType,
-	viewableScheduleTypes
+	viewableScheduleTypes,
+	viewableTypesByEnv,
+	executionVisible
 } from '$lib/server/schedule-execution-access-core';
 import {
 	getScheduleExecutions,
+	getEnvironments,
 	ALL_SCHEDULE_TYPES,
 	type ScheduleType,
 	type ScheduleTrigger,
@@ -121,14 +124,20 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		// only their accessible environments' runs (plus unattributed/null-env
 		// rows -- see getScheduleExecutions' environmentIds filter). This matters
 		// because a run's errorMessage can carry (redacted) compose stderr.
-		if (auth.authEnabled && auth.isEnterprise) {
-			const accessible = await auth.getAccessibleEnvironmentIds();
-			if (accessible !== null) {
-				filters.environmentIds = accessible;
-			}
+		// The type's resource must be viewable IN the row's environment, so environments
+		// where no type is viewable are left out of the query and the rest is checked per row.
+		let byEnv: Map<number, string[] | null> | null = null;
+		if (auth.authEnabled && auth.isEnterprise && !auth.isAdmin) {
+			const accessible = (await auth.getAccessibleEnvironmentIds()) ?? (await getEnvironments()).map((e) => e.id);
+			byEnv = await viewableTypesByEnv(accessible, (resource, id) => auth.can(resource, 'view', id), scheduleType ? [scheduleType] : ALL_SCHEDULE_TYPES);
+			filters.environmentIds = [...byEnv].filter(([, types]) => types === null || types.length > 0).map(([id]) => id);
 		}
 
 		const result = await getScheduleExecutions(filters);
+		if (byEnv) {
+			const kept = result.executions.filter((row) => executionVisible(row, byEnv!));
+			return json({ ...result, executions: kept, total: result.total - (result.executions.length - kept.length) });
+		}
 
 		return json(result);
 	} catch (error: any) {

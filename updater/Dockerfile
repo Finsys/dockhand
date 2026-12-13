@@ -4,7 +4,7 @@
 # stop/rm/rename/network-connect/start via Docker CLI.
 
 # Stage 1: Build minimal Wolfi rootfs with apko
-FROM alpine:3.24 AS os-builder
+FROM alpine:3.25 AS os-builder
 
 ARG TARGETARCH
 

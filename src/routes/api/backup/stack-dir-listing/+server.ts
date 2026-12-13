@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
-import { requireBackups } from '$lib/server/backups/route-guards';
+import { requireBackups, backupsAllowedIn } from '$lib/server/backups/route-guards';
 import { probeStackDir } from '$lib/server/backups';
 
 // GET /api/backup/stack-dir-listing?target=<stack>&env=<id>
@@ -28,7 +28,7 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	const envParam = url.searchParams.get('env');
 	const environmentId = envParam ? parseInt(envParam) : null;
 
-	if (environmentId != null && auth.isEnterprise && !await auth.canAccessEnvironment(environmentId)) {
+	if (environmentId != null && auth.isEnterprise && !await backupsAllowedIn(auth, 'view', environmentId)) {
 		return json({ error: 'Environment access denied' }, { status: 403 });
 	}
 

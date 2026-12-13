@@ -25,7 +25,7 @@
 </script>
 
 {#if show}
-	<div transition:scale={{ duration: 220, start: 0.85, opacity: 0, easing: backOut }} class="flex">
+	<div transition:scale|global={{ duration: 220, start: 0.85, opacity: 0, easing: backOut }} class="flex">
 	<Button
 		size="sm"
 		variant="outline"

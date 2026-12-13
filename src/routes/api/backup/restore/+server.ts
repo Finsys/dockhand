@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
-import { requireBackups } from '$lib/server/backups/route-guards';
+import { requireBackups, backupsAllowedIn } from '$lib/server/backups/route-guards';
 import { runRestore } from '$lib/server/backups';
 import { validateRestoreRequest, type RestoreMode } from '$lib/server/backups/validate';
 import { createJobResponse } from '$lib/server/sse';
@@ -44,11 +44,11 @@ export const POST: RequestHandler = async (event) => {
 	// Authorization gates run BEFORE request validation, so an unauthorized caller
 	// never learns anything about the request shape.
 	// Target environment access (enterprise RBAC).
-	if (body.environmentId && auth.isEnterprise && !await auth.canAccessEnvironment(body.environmentId)) {
+	if (body.environmentId && auth.isEnterprise && !await backupsAllowedIn(auth, 'manage', body.environmentId)) {
 		return json({ error: 'Access denied to target environment' }, { status: 403 });
 	}
 	// Gate on the SNAPSHOT's owning environment too (server-resolved, fail-closed).
-	const denied = await guardSnapshotEnvAccess(auth, body.destinationId, body.snapshotId);
+	const denied = await guardSnapshotEnvAccess(auth, body.destinationId, body.snapshotId, 'manage');
 	if (denied) return denied;
 
 	// Validate the request shape (all errors at once). Enforces the destructive-
@@ -65,6 +65,7 @@ export const POST: RequestHandler = async (event) => {
 		postRestore,
 		targetName: body.targetName,
 		volumeDestinations,
+		targetType: body.targetType === 'stack' ? 'stack' : 'container',
 	});
 	if (!check.ok) {
 		return json({ error: 'Invalid restore request', issues: check.issues }, { status: 400 });
@@ -74,7 +75,7 @@ export const POST: RequestHandler = async (event) => {
 
 	// The service also enforces snapshot ownership; thread the caller's access
 	// context so the enterprise environment gate is applied there too.
-	const access = { isEnterprise: auth.isEnterprise, canAccessEnvironment: (id: number) => auth.canAccessEnvironment(id) };
+	const access = { isEnterprise: auth.isEnterprise, canAccessEnvironment: (id: number) => backupsAllowedIn(auth, 'manage', id) };
 
 	return createJobResponse(async (send) => {
 		const result = await runRestore(

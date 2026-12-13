@@ -21,7 +21,7 @@ export const POST: RequestHandler = async (event) => {
 	const denied = await requireBackups(auth, 'manage');
 	if (denied) return denied;
 
-	const gated = await loadConfigGateEnv(params.id, auth);
+	const gated = await loadConfigGateEnv(params.id, auth, 'manage');
 	if ('response' in gated) return gated.response;
 	const config = gated.config;
 

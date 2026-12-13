@@ -276,3 +276,20 @@ describe('#583 trailing-slash mount targets (Duplicate mount point)', () => {
 		assert.equal(kept, undefined);
 	});
 });
+
+// A cross-env clone that RENAMES a named volume populates the renamed target with the
+// data, but recreate rebuilds the container from the snapshot's stored Mounts verbatim.
+// The bind string carries the mount's ORIGINAL Name, with no channel for the clone's
+// renamed target - so the recreated container mounts the old name (an empty fresh volume),
+// not the data. These assertions pin that the mapper has no rename channel, which is why
+// the UI constrains recreate to original volume names.
+describe('renamed-volume clone + recreate (known gap pinned)', () => {
+	it('binds the snapshot mount Name, with no renamed-target channel', () => {
+		// The snapshot inspected this container with a volume named "myapp_data".
+		const snapshotMounts = [{ Type: 'volume', Name: 'myapp_data', Destination: '/data' }];
+		// A clone renamed the destination to "cloned_data" - but the mapper never sees it.
+		const binds = getAdditionalVolumeBinds({ Binds: [], Mounts: [] }, snapshotMounts);
+		assert.deepEqual(binds, ['myapp_data:/data']);
+		assert.ok(!binds.some((b) => b.includes('cloned_data')));
+	});
+});

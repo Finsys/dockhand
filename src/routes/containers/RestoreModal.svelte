@@ -4,7 +4,7 @@
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
 	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { countTargetsWithData, overwriteAckReachable } from '$lib/utils/restore-gate-core';
+	import { countTargetsWithData, overwriteAckReachable, renamedVolumeBreaksRecreate } from '$lib/utils/restore-gate-core';
 	import { Label } from '$lib/components/ui/label';
 	import { Badge } from '$lib/components/ui/badge';
 	import { RotateCcw, AlertTriangle, Loader2, HardDrive, Folder, Clock, Play, CheckCircle2, XCircle, Server, PackagePlus, Ban, Rocket, Box, Layers, HelpCircle, Info, KeyRound, FileX } from 'lucide-svelte';
@@ -118,11 +118,22 @@
 	const effectiveEnvId = $derived(mode === 'in-place' ? sourceEnvId : targetEnvId);
 	const targetIsStack = $derived(hasStackFiles);
 
+	// A container recreate rebuilds from the snapshot's stored mounts, so it cannot follow a
+	// destination moved away from the source's volume or host path: drop it as an option then.
+	const recreateBrokenByRename = $derived(
+		mode === 'new-location' && !hasStackFiles
+		&& renamedVolumeBreaksRecreate(
+			// origName is the volume's real source (v.origDest), not its storage key (v.name):
+			// safeKey can mangle a long/colliding name so key !== source with no rename at all.
+			volumes.filter((v) => v.selected).map((v) => ({ destKind: v.destKind, dest: v.dest, origName: v.origDest }))
+		)
+	);
+
 	// After-restore action options. For a clone, 'start' is not offered (there's no
 	// live container to start — the target is created); 'recreate'/'redeploy' build it.
 	const postRestoreOptions = $derived([
 		...(mode === 'in-place' ? [{ value: 'start', label: targetIsStack ? m.containers_restore_post_start_stack() : m.containers_restore_post_start_container(), phrase: targetIsStack ? m.containers_restore_post_start_stack_phrase() : m.containers_restore_post_start_container_phrase(), icon: Play }] : []),
-		{ value: 'recreate', label: targetIsStack ? m.containers_restore_post_recreate_if_missing() : m.containers_restore_post_recreate_container(), phrase: targetIsStack ? m.containers_restore_post_recreate_if_missing_phrase() : m.containers_restore_post_recreate_container_phrase(), icon: PackagePlus },
+		...(recreateBrokenByRename ? [] : [{ value: 'recreate', label: targetIsStack ? m.containers_restore_post_recreate_if_missing() : m.containers_restore_post_recreate_container(), phrase: targetIsStack ? m.containers_restore_post_recreate_if_missing_phrase() : m.containers_restore_post_recreate_container_phrase(), icon: PackagePlus }]),
 		...(targetIsStack ? [{ value: 'redeploy', label: m.containers_restore_post_redeploy_stack(), phrase: m.containers_restore_post_redeploy_stack_phrase(), icon: Rocket }] : []),
 		{ value: 'none', label: m.containers_restore_post_do_nothing(), phrase: m.containers_restore_post_do_nothing_phrase(), icon: Ban }
 	]);
@@ -470,8 +481,10 @@
 
 		try {
 			// For a clone (new-location), every selected volume carries a destination.
+			// origName is the volume's real source (the 1:1 pre-fill), so the server can tell a
+			// genuine rename from a storage-key that safeKey mangled for a long/colliding name.
 			const volumeDestinations = mode === 'new-location'
-				? selectedRows.map((v) => ({ volume: v.name, kind: v.destKind, target: v.dest.trim() }))
+				? selectedRows.map((v) => ({ volume: v.name, kind: v.destKind, target: v.dest.trim(), origName: v.origDest }))
 				: undefined;
 			const res = await fetch('/api/backup/restore', {
 				method: 'POST',
@@ -745,6 +758,12 @@
 									{/if}
 								</div>
 							{/each}
+							{#if recreateBrokenByRename}
+								<p class="flex items-start gap-1.5 pt-1 text-xs text-amber-600 dark:text-amber-400">
+									<Info class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+									<span>{m.containers_restore_recreate_rename_blocked()}</span>
+								</p>
+							{/if}
 							{@render secretRestoreBlock()}
 							{@render stackRestoreOptions()}
 						</div>

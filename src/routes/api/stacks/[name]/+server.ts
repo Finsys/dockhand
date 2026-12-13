@@ -3,6 +3,7 @@ import { removeStack, ComposeFileNotFoundError } from '$lib/server/stacks';
 import { authorize } from '$lib/server/authorize';
 import { auditStack } from '$lib/server/audit';
 import type { RequestHandler } from './$types';
+import { deniesEnvScope } from '$lib/server/env-scope';
 
 /**
  * @openapi
@@ -12,10 +13,10 @@ import type { RequestHandler } from './$types';
  * query: force:boolean Force removal even if the compose down step fails
  * query: volumes:boolean Also remove named volumes (docker compose down --volumes)
  * query: files:boolean Delete the stack's on-disk files/directory too (default true; pass files=false to keep them on disk)
- * resp-200: {success:boolean!}
+ * resp-200: {success:boolean!,warning:string}
  * resp-200-example: {"success":true}
- * resp-400: Compose down failed and force was not set
- * resp-403: Permission denied, or access denied to this environment
+ * resp-400: Compose down failed and force was not set, or the stack holds Dockhand's own container
+ * resp-403: Permission denied, or access denied to this environment, or the environment is missing or out of scope (Enterprise non-admin)
  * resp-404: Compose file not found for this stack
  * resp-500: Unexpected error while removing the stack
  */
@@ -37,7 +38,7 @@ export const DELETE: RequestHandler = async (event) => {
 	}
 
 	// Environment access check (enterprise only)
-	if (envIdNum && auth.isEnterprise && !(await auth.canAccessEnvironment(envIdNum))) {
+	if (await deniesEnvScope(auth, envIdNum)) {
 		return json({ error: 'Access denied to this environment' }, { status: 403 });
 	}
 
@@ -52,7 +53,7 @@ export const DELETE: RequestHandler = async (event) => {
 		if (!result.success) {
 			return json({ success: false, error: result.error }, { status: 400 });
 		}
-		return json({ success: true });
+		return json({ success: true, warning: result.warning });
 	} catch (error) {
 		if (error instanceof ComposeFileNotFoundError) {
 			return json({ error: error.message }, { status: 404 });

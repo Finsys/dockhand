@@ -1,5 +1,12 @@
+import { clearViewCaches } from '$lib/utils/view-cache';
+import { createViewOwner } from '$lib/utils/view-owner-core';
+import { licenseStore } from './license';
 import { writable, derived } from 'svelte/store';
 import { environments } from './environment';
+import { environmentScope } from './environment-scope';
+import { containerScope } from './container-scope';
+import { containerStore } from './containers';
+import { dashboardData } from './dashboard';
 import { m } from '$lib/paraglide/messages.js';
 
 export interface Permissions {
@@ -42,6 +49,30 @@ export interface AuthState {
 	authenticated: boolean;
 }
 
+
+/**
+ * Drop everything the signed-in user was shown, so the next user signed in to this tab
+ * neither sees those lists nor starts in the previous user's multi-environment scope.
+ */
+export function resetUserViewState(): void {
+	viewOwner.release();
+	environments.clear();
+	clearViewCaches();
+	environmentScope.clear();
+	containerScope.setScope([]);
+	containerStore.clear();
+	dashboardData.reset();
+	try {
+		localStorage.removeItem('dockhand_activity_filters');
+		localStorage.removeItem('dockhand_audit_filters');
+		localStorage.removeItem('dockhand-dashboard-label-filter');
+	} catch {
+		// storage blocked: nothing was saved either
+	}
+}
+
+const viewOwner = createViewOwner(resetUserViewState);
+
 function createAuthStore() {
 	const { subscribe, set, update } = writable<AuthState>({
 		user: null,
@@ -73,6 +104,7 @@ function createAuthStore() {
 					return;
 				}
 
+				viewOwner.claim(data.user?.id);
 				set({
 					user: data.user || null,
 					loading: false,
@@ -145,8 +177,7 @@ function createAuthStore() {
 					authEnabled: true, // Keep authEnabled as we know it was on
 					authenticated: false
 				});
-				// Clear environment data to prevent showing stale info on login screen
-				environments.clear();
+				resetUserViewState();
 			}
 
 			// After the local state is clear, so a provider that never redirects back
@@ -223,6 +254,14 @@ export const hasAnyAccess = derived(authStore, ($auth) => {
 export const requiresAuth = derived(authStore, ($auth) => {
 	return $auth.authEnabled && !$auth.authenticated;
 });
+
+/** Instance-level actions (system jobs, the host Dockhand runs on) are admin-only under Enterprise RBAC. */
+export const canManageInstance = derived([authStore, licenseStore], ([$auth, $license]) =>
+	!$auth.authEnabled || !$license.isEnterprise || ($auth.user?.isAdmin ?? false)
+);
+
+/** Browsing the host Dockhand runs on (stack locations, adopting from disk). */
+export const canBrowseDockhandHost = canManageInstance;
 
 // Derived store for admin check - true if auth disabled OR user is admin
 export const isAdmin = derived(authStore, ($auth) => {

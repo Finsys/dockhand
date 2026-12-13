@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { DataGrid } from '$lib/components/data-grid';
 	import { Badge } from '$lib/components/ui/badge';
-	import { appendEnvParam } from '$lib/stores/environment';
+	import { appendEnvParam, environments } from '$lib/stores/environment';
+	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
 	import { getSeverityColor } from '$lib/utils/vulnerability';
 	import type { Finding, FindingContainer, VulnerabilitySummary as Summary, SortField } from '$lib/utils/vulnerability';
 	import { formatDateTime } from '$lib/stores/settings';
@@ -17,6 +18,8 @@
 
 	interface Props {
 		envId: number | null;
+		/** True when findings are merged across several environments (shows the env column). */
+		multi?: boolean;
 		scannerEnabled: boolean;
 		// Server-windowed data + sort state are owned by the page (toolbar is in the header).
 		findings: Finding[];
@@ -37,6 +40,7 @@
 
 	let {
 		envId,
+		multi = false,
 		scannerEnabled,
 		findings,
 		summary,
@@ -50,19 +54,25 @@
 		onRangeChange
 	}: Props = $props();
 
-	// Container inspect modal
+	// The env icon for a finding's source environment, resolved live from the list.
+	const envIconFor = (id: number) => $environments.find((e) => e.id === id)?.icon || 'globe';
+
+	// Container inspect modal. In the multi view a finding's container lives on its own
+	// environment, so the inspect/open-stack actions route to the finding's env, not the page's.
 	let showInspectModal = $state(false);
 	let inspectContainerId = $state('');
 	let inspectContainerName = $state('');
+	let inspectEnvId = $state<number | null>(null);
 
-	function inspectContainer(c: FindingContainer) {
+	function inspectContainer(c: FindingContainer, findingEnvId?: number) {
 		inspectContainerId = c.id;
 		inspectContainerName = c.name;
+		inspectEnvId = findingEnvId ?? envId;
 		showInspectModal = true;
 	}
 
-	function openStack(stack: string) {
-		goto(appendEnvParam(`/stacks?search=${encodeURIComponent(stack)}`, envId));
+	function openStack(stack: string, findingEnvId?: number) {
+		goto(appendEnvParam(`/stacks?search=${encodeURIComponent(stack)}`, findingEnvId ?? envId));
 	}
 
 	function toggleSort(field: SortField) {
@@ -100,6 +110,8 @@
 					data={findings}
 					keyField="key"
 					gridId="vulnerabilities"
+					showColumns={multi ? ['environment'] : []}
+					hideColumns={multi ? [] : ['environment']}
 					virtualScroll
 					windowed
 					loading={loading}
@@ -134,7 +146,12 @@
 						{/if}
 					{/snippet}
 					{#snippet cell(column, finding)}
-						{#if column.id === 'cve'}
+						{#if column.id === 'environment'}
+							<span class="flex items-center gap-1.5 text-xs truncate">
+								{#if finding.envId != null}<EnvironmentIcon icon={envIconFor(finding.envId)} envId={finding.envId} class="w-3.5 h-3.5 shrink-0 text-muted-foreground" />{/if}
+								<span class="truncate">{finding.envName ?? ''}</span>
+							</span>
+						{:else if column.id === 'cve'}
 							{#snippet cveLink(extra: Record<string, unknown> = {})}
 								<a
 									href={finding.link || `https://nvd.nist.gov/vuln/detail/${finding.cve}`}
@@ -185,7 +202,7 @@
 								<div class="flex items-center gap-1 min-w-0">
 									<button
 										type="button"
-										onclick={() => inspectContainer(finding.containers![0])}
+										onclick={() => inspectContainer(finding.containers![0], finding.envId)}
 										class="inline-flex items-center gap-1 text-xs text-blue-500 hover:underline truncate"
 										title={m.images_scan_tab_inspect_container({ name: finding.containers[0].name })}
 									>
@@ -205,7 +222,7 @@
 							{#if finding.stacks && finding.stacks.length}
 								<button
 									type="button"
-									onclick={() => openStack(finding.stacks![0])}
+									onclick={() => openStack(finding.stacks![0], finding.envId)}
 									class="inline-flex items-center gap-1 text-xs text-blue-500 hover:underline truncate"
 									title={m.images_scan_tab_view_stack({ name: finding.stacks[0] })}
 								>
@@ -233,4 +250,5 @@
 	bind:open={showInspectModal}
 	containerId={inspectContainerId}
 	containerName={inspectContainerName}
+	envId={inspectEnvId}
 />

@@ -1,15 +1,21 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { Cpu, MemoryStick, Box, Globe, ChevronDown, Check, HardDrive, Clock, Wifi, WifiOff, Route, UndoDot, Icon, AlertCircle, Loader2, Search, Server, X, GripVertical, RotateCcw, ArrowUpDown } from 'lucide-svelte';
+	import { onMount, untrack } from 'svelte';
+	import { Cpu, MemoryStick, Box, Globe, ChevronDown, Check, Square, SquareCheck, HardDrive, Clock, Wifi, WifiOff, Route, UndoDot, Icon, AlertCircle, Loader2, Search, Server, X, GripVertical, RotateCcw, ArrowUpDown } from 'lucide-svelte';
 	import { whale } from '@lucide/lab';
 	import { Button } from '$lib/components/ui/button';
 	import { currentEnvironment, environments, type Environment } from '$lib/stores/environment';
 	import { environmentOrder } from '$lib/stores/environment-order';
+	import { environmentScope } from '$lib/stores/environment-scope';
+	import { page } from '$app/stores';
 	import { dndzone, type DndEvent } from 'svelte-dnd-action';
 	import { flip } from 'svelte/animate';
 	import { cubicOut } from 'svelte/easing';
-	import { sseConnected } from '$lib/stores/events';
+	import { liveStatus } from '$lib/stores/live-status';
 	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
+	import EnvScopePills from '$lib/components/EnvScopePills.svelte';
+	import { isScopeRoute, showsEnvPicker, showsHostStrip } from '$lib/utils/header-routes';
+	import { headerCount } from '$lib/utils/header-count';
+	import { pageTitle } from '$lib/stores/page-title';
 	import { toast } from 'svelte-sonner';
 	import { themeStore, type FontSize } from '$lib/stores/theme';
 	import { formatBytes } from '$lib/utils/format';
@@ -90,7 +96,6 @@
 	// Live wall clock: ticks every second so the menubar time stays current between
 	// data refreshes (lastUpdated only moves when data is fetched) (#1182).
 	let now = $state<Date>(new Date());
-	let isConnected = $state(false);
 	let initializedFromStore = false;
 	let switchingEnvId = $state<number | null>(null); // Track which env is being switched to
 	let offlineEnvIds = $state<Set<number>>(new Set()); // Track offline environments
@@ -127,6 +132,43 @@
 			? envList.filter((e: Environment) => e.name.toLowerCase().includes(searchTerm.toLowerCase()))
 			: envList
 	);
+
+	// The scope routes (containers, stacks, images, volumes, networks, terminal) can show
+	// several environments at once; elsewhere the selector picks one.
+	const scopeRoute = $derived(isScopeRoute($page.url.pathname));
+	const showScopePicker = $derived(scopeRoute && envList.length > 1 && !reorderMode);
+	const scopeActive = $derived(scopeRoute && $environmentScope.length > 0);
+	const allInScope = $derived($environmentScope.length === envList.length);
+
+	// Which top-bar chrome this route shows (shared with PageHeader so they agree): the env
+	// picker and the host strip on scope and env-single routes. Env-independent views
+	// (templates, activity, backups, schedules, audit, settings, profile) show neither.
+	const showEnvPicker = $derived(showsEnvPicker($page.url.pathname));
+	const showHostStrip = $derived(showsHostStrip($page.url.pathname));
+
+	// The ticked environments, in the env list's own order, for the pill strip (EnvScopePills)
+	// shown in place of the single-host detail strip when a scope is active.
+	const scopedEnvs = $derived(
+		scopeActive ? envList.filter((e: Environment) => $environmentScope.includes(e.id)) : []
+	);
+
+	// The forwarded page title's count badge, formatted like PageHeader's own: a localized
+	// number, and the shared "shown / total" message when a total is present and differs
+	// (count may be a range string like "1-50", which always differs).
+	const pageTitleCount = $derived.by(() => {
+		const pt = $pageTitle;
+		const countStr = pt?.count === undefined ? undefined : typeof pt.count === 'number' ? pt.count.toLocaleString() : pt.count;
+		const hc = headerCount(countStr, pt?.total?.toLocaleString());
+		if (hc === null) return null;
+		return hc.kind === 'ratio' ? m.pageheader_count_of({ count: hc.count, total: hc.total }) : hc.text;
+	});
+
+	function selectSingle(envId: number) {
+		// Leaving the multi view only on a page that shows it; /logs, /registry etc. keep the
+		// ticked set for when the user returns.
+		if (scopeRoute) environmentScope.clear();
+		switchEnvironment(envId);
+	}
 
 	// --- Reorder ---
 	// dndzone owns the gesture (pointer + touch + keyboard); we own the order.
@@ -173,7 +215,6 @@
 		}
 	});
 
-	sseConnected.subscribe(v => isConnected = v);
 
 	// Subscribe to the store and react to changes (including from command palette)
 	currentEnvironment.subscribe(env => {
@@ -193,6 +234,14 @@
 			// Set current env to first if not restored from store
 			currentEnvId = envList[0].id;
 		}
+	});
+
+	// The strip comes back when the multi view ends: load what it shows.
+	let wasScopeActive = false;
+	$effect(() => {
+		const active = scopeActive;
+		if (wasScopeActive && !active) untrack(() => { fetchHostInfo(); fetchDiskUsage(); });
+		wasScopeActive = active;
 	});
 
 	// Watch for when current environment is deleted, all environments removed, or no env selected
@@ -219,12 +268,15 @@
 	});
 
 	async function fetchHostInfo() {
-		// Skip if no environment selected or no abort controller
-		if (!currentEnvId || !envAbortController) return;
+		// Skip if no environment selected or no abort controller; the strip is hidden in multi.
+		if (!currentEnvId || !envAbortController || scopeActive) return;
+		const requested = currentEnvId;
 
 		try {
-			const url = `/api/host?env=${currentEnvId}`;
+			const url = `/api/host?env=${requested}`;
 			const response = await fetch(url, { signal: envAbortController.signal });
+			// The environment changed meanwhile: this answer must not switch it back.
+			if (requested !== currentEnvId) return;
 			if (response.ok) {
 				hostInfo = await response.json();
 				lastUpdated = new Date();
@@ -247,15 +299,17 @@
 	}
 
 	async function fetchDiskUsage() {
-		// Skip if no environment selected or no abort controller
-		if (!currentEnvId || !envAbortController) return;
+		// Skip if no environment selected or no abort controller; the strip is hidden in multi.
+		if (!currentEnvId || !envAbortController || scopeActive) return;
 
+		const requested = currentEnvId;
 		diskUsage = null;
 		diskUsageLoading = true;
 
 		try {
-			const url = `/api/system/disk?env=${currentEnvId}`;
+			const url = `/api/system/disk?env=${requested}`;
 			const response = await fetch(url, { signal: envAbortController.signal });
+			if (requested !== currentEnvId) return;
 			if (response.ok) {
 				const data = await response.json();
 				diskUsage = data.diskUsage;
@@ -267,7 +321,7 @@
 			}
 			diskUsage = null;
 		} finally {
-			diskUsageLoading = false;
+			if (requested === currentEnvId) diskUsageLoading = false;
 		}
 	}
 
@@ -380,7 +434,7 @@
 	// the global default (EnvironmentModal: "save if not default"), so a plain env has no
 	// stored timezone and must inherit the user's chosen default here, not show UTC (#1340).
 	let currentTimezone = $derived(
-		$environments.find((e: Environment) => Number(e.id) === Number(currentEnvId))?.timezone
+		(scopeActive ? undefined : $environments.find((e: Environment) => Number(e.id) === Number(currentEnvId))?.timezone)
 		|| getDefaultTimezone()
 	);
 
@@ -422,14 +476,53 @@
 
 </script>
 
-<div class="flex items-center gap-3 min-w-0 {textSizeClass()} text-muted-foreground">
-	<!-- Environment Selector - always show -->
+<div class="flex items-center gap-3 min-w-0 flex-1 {textSizeClass()} text-muted-foreground">
+	{#if !showEnvPicker && $pageTitle}
+		<!-- Env-independent view: no picker here, so the page's title fills the bar
+		     instead of leaving it empty. The page drops its own title row to match. -->
+		<div class="flex items-center gap-2.5 min-w-0 flex-1 text-foreground">
+			{#if $pageTitle.icon}
+				{@const TitleIcon = $pageTitle.icon}
+				<TitleIcon class="w-5 h-5 shrink-0 {$pageTitle.iconClass ?? ''}" />
+			{/if}
+			<h1 class="text-xl font-bold shrink-0">{$pageTitle.title}</h1>
+			{#if pageTitleCount}
+				<span class="shrink-0 inline-flex items-center justify-center rounded-md bg-muted px-2 h-5 text-xs tabular-nums text-muted-foreground">
+					{pageTitleCount}
+				</span>
+			{/if}
+			{#if $pageTitle.actions}
+				<!-- Page filters/actions ride here. The inner ml-auto hugs them to the right
+				     of the bar (like the global controls) when they fit; when they are wider
+				     than the header they instead scroll sideways from the LEFT, so the first
+				     filter (usually search) stays reachable rather than scrolling off. -->
+				<div class="flex items-center min-w-0 flex-1 overflow-x-auto text-muted-foreground">
+					<div class="flex items-center gap-2 ml-auto">
+						{@render $pageTitle.actions()}
+					</div>
+				</div>
+			{/if}
+		</div>
+	{/if}
+	<!-- Environment selector. Hidden on env-independent views (templates, activity,
+	     backups, schedules, audit, settings, profile), which depend on no selected env. -->
+	{#if showEnvPicker}
 	<div class="relative env-dropdown">
 		<button
 			onclick={() => (showDropdown = !showDropdown)}
 			class="flex items-center gap-1.5 -ml-1 px-1 py-1 rounded-md hover:bg-muted transition-colors cursor-pointer"
 		>
-			{#if hostInfo?.environment && Number(hostInfo.environment.id) === Number(currentEnvId)}
+			{#if scopeActive}
+				<Server class="{iconSizeLargeClass()} text-primary" />
+				<span class="font-medium text-foreground whitespace-nowrap inline-flex items-center gap-1.5">
+					{m.hostinfo_environments_label()}
+					<!-- Always a pill with the count; "all" prefix when every environment is selected. -->
+					<span class="inline-flex items-center gap-1 rounded-full bg-primary/15 text-primary px-1.5 h-4 text-2xs font-semibold uppercase tracking-wide">
+						{#if allInScope}{m.hostinfo_scope_all()}{/if}
+						<span class="tabular-nums">{$environmentScope.length}</span>
+					</span>
+				</span>
+			{:else if hostInfo?.environment && Number(hostInfo.environment.id) === Number(currentEnvId)}
 				<EnvironmentIcon icon={hostInfo.environment.icon || 'globe'} envId={hostInfo.environment.id} class="{iconSizeLargeClass()} text-primary" />
 				<span class="font-medium text-foreground">{hostInfo.environment.name}</span>
 			{:else if currentEnvId && envList.length > 0}
@@ -482,6 +575,20 @@
 						</div>
 					</div>
 				{/if}
+				{#if showScopePicker && !searchTerm.trim()}
+					<button
+						type="button"
+						class="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-muted transition-colors text-left cursor-pointer border-b"
+						onclick={(e) => { e.stopPropagation(); if (allInScope) { environmentScope.clear(); } else { environmentScope.selectAll(); showDropdown = false; } }}
+					>
+						{#if allInScope}
+							<SquareCheck class="{iconSizeLargeClass()} text-primary shrink-0" />
+						{:else}
+							<Square class="{iconSizeLargeClass()} text-muted-foreground shrink-0" />
+						{/if}
+						<span class="flex-1 whitespace-nowrap">{m.hostinfo_all_environments()}</span>
+					</button>
+				{/if}
 				<div
 					class="py-1 max-h-[calc(100vh-8rem)] overflow-y-auto"
 					use:dndzone={{
@@ -496,32 +603,53 @@
 					{#each canReorder ? reorderList : filteredEnvList as env (env.id)}
 						{@const isOffline = offlineEnvIds.has(env.id)}
 						{@const isSwitching = switchingEnvId === env.id}
-						<button
+						<div
 							animate:flip={{ duration: 180, easing: cubicOut }}
-							onclick={() => { if (!canReorder) switchEnvironment(env.id); }}
-							disabled={isSwitching}
-							class="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-muted transition-colors text-left cursor-pointer disabled:cursor-wait disabled:opacity-70 {canReorder
+							class="w-full flex items-center gap-2 px-3 text-sm hover:bg-muted transition-colors {canReorder
 								? 'cursor-grab active:cursor-grabbing'
 								: ''}"
 							class:opacity-60={isOffline && !isSwitching}
 						>
 							{#if canReorder}
-								<GripVertical class="{iconSizeLargeClass()} text-muted-foreground shrink-0" />
+								<GripVertical class="{iconSizeLargeClass()} text-muted-foreground shrink-0 py-2" />
+							{:else if showScopePicker}
+								{@const inScope = $environmentScope.includes(env.id) || ($environmentScope.length === 0 && Number(env.id) === Number(currentEnvId))}
+								<button
+									type="button"
+									role="checkbox"
+									aria-checked={inScope}
+									title={m.hostinfo_show_together_title()}
+									class="shrink-0 py-2 cursor-pointer"
+									onclick={(e) => { e.stopPropagation(); environmentScope.toggle(env.id); }}
+								>
+									{#if inScope}
+										<SquareCheck class="{iconSizeLargeClass()} text-primary" />
+									{:else}
+										<Square class="{iconSizeLargeClass()} text-muted-foreground" />
+									{/if}
+								</button>
 							{/if}
-							{#if isSwitching}
-								<Loader2 class="{iconSizeLargeClass()} text-muted-foreground shrink-0 animate-spin" />
-							{:else if isOffline}
-								<WifiOff class="{iconSizeLargeClass()} text-destructive shrink-0" />
-							{:else}
-								<EnvironmentIcon icon={env.icon || 'globe'} envId={env.id} class="{iconSizeLargeClass()} text-muted-foreground shrink-0" />
-							{/if}
-							<span class="flex-1 whitespace-nowrap" class:text-muted-foreground={isOffline}>{env.name}</span>
-							{#if isOffline && !isSwitching}
-								<span class="text-xs text-destructive">{m.hostinfo_offline()}</span>
-							{:else if Number(env.id) === Number(currentEnvId)}
-								<Check class="{iconSizeLargeClass()} text-primary shrink-0" />
-							{/if}
-						</button>
+							<button
+								type="button"
+								onclick={() => { if (!canReorder) selectSingle(env.id); }}
+								disabled={isSwitching}
+								class="flex-1 min-w-0 flex items-center gap-2 py-2 text-left cursor-pointer disabled:cursor-wait disabled:opacity-70"
+							>
+								{#if isSwitching}
+									<Loader2 class="{iconSizeLargeClass()} text-muted-foreground shrink-0 animate-spin" />
+								{:else if isOffline}
+									<WifiOff class="{iconSizeLargeClass()} text-destructive shrink-0" />
+								{:else}
+									<EnvironmentIcon icon={env.icon || 'globe'} envId={env.id} class="{iconSizeLargeClass()} text-muted-foreground shrink-0" />
+								{/if}
+								<span class="flex-1 whitespace-nowrap" class:text-muted-foreground={isOffline}>{env.name}</span>
+								{#if isOffline && !isSwitching}
+									<span class="text-xs text-destructive">{m.hostinfo_offline()}</span>
+								{:else if Number(env.id) === Number(currentEnvId) && !scopeActive}
+									<Check class="{iconSizeLargeClass()} text-primary shrink-0" />
+								{/if}
+							</button>
+						</div>
 					{:else}
 						<div class="px-3 py-2 text-sm text-muted-foreground">
 							{m.hostinfo_no_matching_environments()}
@@ -574,8 +702,15 @@
 			</div>
 		{/if}
 	</div>
+	{/if}
 
-	{#if hostInfo}
+	{#if showHostStrip}
+	{#if scopeActive}
+		<!-- Multi-env scope: the single host's details do not apply, so show which
+		     environments are selected as pills instead. -->
+		<span class="text-border">|</span>
+		<EnvScopePills envs={scopedEnvs} onopen={() => (showDropdown = true)} />
+	{:else if hostInfo}
 		<span class="text-border">|</span>
 
 		<!-- Hostname / IP (#962) — first info segment after the env dropdown.
@@ -643,22 +778,27 @@
 			</div>
 			<span class="hidden xl:inline text-border">|</span>
 		{/if}
+	{/if}
 
-		<!-- Live indicator with timestamp -->
+	<!-- Clock, plus the Live indicator while the page relies on a live stream: green when
+	     every stream it uses is connected, hidden on pages that use none. -->
+	{#if hostInfo || scopeActive}
+		<span class="text-border">|</span>
 		<div
-			class="flex items-center gap-2 {isConnected ? 'text-emerald-500' : 'text-muted-foreground'}"
-			title={isConnected ? m.hostinfo_live_connected() : m.hostinfo_live_disconnected()}
+			class="flex items-center gap-2 shrink-0 {$liveStatus === 'live' ? 'text-emerald-500' : 'text-muted-foreground'}"
+			title={$liveStatus === 'idle' ? undefined : $liveStatus === 'live' ? m.hostinfo_live_connected() : m.hostinfo_live_disconnected()}
 		>
 			<span
 				class="text-muted-foreground tabular-nums"
 				title={m.hostinfo_clock_title({ timezone: currentTimezone, time: formatClock(lastUpdated, currentTimezone) })}
 			>{formatClock(now, currentTimezone)}</span>
-			{#if isConnected}
+			{#if $liveStatus === 'live'}
 				<Wifi class="{iconSizeLargeClass()}" />
 				<span class="font-medium">{m.hostinfo_live()}</span>
-			{:else}
+			{:else if $liveStatus === 'connecting'}
 				<WifiOff class="{iconSizeLargeClass()}" />
 			{/if}
 		</div>
+	{/if}
 	{/if}
 </div>

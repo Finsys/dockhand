@@ -3,7 +3,7 @@
 </svelte:head>
 
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, untrack } from 'svelte';
 	import { page } from '$app/stores';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -12,8 +12,11 @@
 	import { Search, ChevronDown, Terminal as TerminalIcon, Unplug, RefreshCw, Trash2, Copy, Shell, Loader2, AlertCircle } from 'lucide-svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
 	import ContainerIcon from '$lib/components/ContainerIcon.svelte';
+	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
 	import type { ContainerInfo, TerminalMode } from '$lib/types';
-	import { currentEnvironment, environments, appendEnvParam } from '$lib/stores/environment';
+	import { currentEnvironment, environments, appendEnvParam, type Environment } from '$lib/stores/environment';
+	import { environmentScope } from '$lib/stores/environment-scope';
+	import { containerScope } from '$lib/stores/container-scope';
 	import Terminal from './Terminal.svelte';
 	import { NoEnvironment } from '$lib/components/ui/empty-state';
 	import ShellUserPicker from './ShellUserPicker.svelte';
@@ -22,9 +25,63 @@
 	// Track if we've handled the initial container from URL
 	let initialContainerHandled = $state(false);
 
-	let containers = $state<ContainerInfo[]>([]);
-	let selectedContainer = $state<ContainerInfo | null>(null);
+	// A container row, carrying its environment in the multi view (envId/envName) so the
+	// list can show which env it belongs to and the session can open on that env.
+	type TermContainer = ContainerInfo & { envId?: number; envName?: string };
+
+	let containers = $state<TermContainer[]>([]); // single-env list, fetched below
+	let selectedContainer = $state<TermContainer | null>(null);
 	let envId = $state<number | null>(null);
+
+	// Several environments ticked: the container list merges across them, each row tagged
+	// with its env, while a session still opens on the one container's own env.
+	const multi = $derived($environmentScope.length >= 2);
+	// The running containers to offer: scope-merged in multi, the single-env list otherwise.
+	const containerList = $derived<TermContainer[]>(
+		multi
+			? ($containerScope.data as TermContainer[]).filter((c) => c.state === 'running')
+			: containers
+	);
+	const envList = $derived($environments);
+	function envOf(c: TermContainer | null): number | null {
+		return c?.envId ?? envId;
+	}
+	function envForRow(c: TermContainer): Environment | undefined {
+		return c.envId !== undefined ? envList.find((e) => e.id === c.envId) : undefined;
+	}
+	// The env a session opens on: the selected container's own env (multi), else the page env.
+	const sessionEnvId = $derived(envOf(selectedContainer));
+
+	// In multi, drop the selection if its container stops or its env leaves the scope. Only
+	// decide once the selected container's OWN env has reported - it has rows in the merged
+	// data, or it failed, or it is no longer in scope - so a not-yet-delivered or momentarily
+	// flaky OTHER env never tears down a live, still-valid session.
+	$effect(() => {
+		const sel = selectedContainer;
+		if (!multi || !sel) return;
+		const scoped = $containerScope;
+		const selEnv = sel.envId;
+		if (selEnv === undefined) return;
+		const envInScope = $environmentScope.includes(selEnv);
+		if (!envInScope) { clearSelection(); return; } // its env was unticked
+		const envReported = scoped.data.some((c) => c.envId === selEnv) || scoped.failed.some((f) => f.envId === selEnv);
+		if (!envReported) return; // wait for this env's data before judging
+		const stillThere = (scoped.data as TermContainer[]).some(
+			(c) => c.id === sel.id && c.envId === selEnv && c.state === 'running'
+		);
+		if (!stillThere) clearSelection();
+	});
+
+	// Follow the ticked environments in multi (same pattern as the containers page).
+	$effect(() => {
+		const ids = $environmentScope;
+		if (ids.length < 2) {
+			containerScope.setScope([]);
+			return;
+		}
+		containerScope.setScope(ids);
+		containerScope.refresh();
+	});
 
 	// Terminal component reference
 	let terminalComponent: ReturnType<typeof Terminal> | undefined;
@@ -52,9 +109,19 @@
 	// Subscribe to environment changes
 	const unsubscribeEnv = currentEnvironment.subscribe((env) => {
 		envId = env?.id ?? null;
-		if (env) {
+		// In multi the scoped store feeds the list; only the single-env path fetches here.
+		if (env && !multi) {
 			fetchContainers();
 		}
+	});
+
+	// Back from multi to one environment: its list is loaded again, even when that
+	// environment was already the current one (no environment change fires then).
+	let wasMulti = false;
+	$effect(() => {
+		const m = multi;
+		if (wasMulti && !m) untrack(() => fetchContainers());
+		wasMulti = m;
 	});
 
 	// React to the ?container= URL param CHANGING while already mounted (e.g. a
@@ -64,7 +131,9 @@
 	let lastHandledUrlContainer: string | null = null;
 	$effect(() => {
 		const urlContainerId = $page.url.searchParams.get('container');
-		const list = containers;
+		// Resolve against the list actually on offer (the scoped list in multi carries envId,
+		// so the session opens on the container's real env, not the page env).
+		const list = containerList;
 		if (!urlContainerId || urlContainerId === lastHandledUrlContainer) return;
 		const container = list.find(c => c.id === urlContainerId || c.id.startsWith(urlContainerId));
 		if (!container) return;
@@ -75,9 +144,9 @@
 
 	// Filtered containers based on search
 	let filteredContainers = $derived(() => {
-		if (!searchQuery.trim()) return containers;
+		if (!searchQuery.trim()) return containerList;
 		const query = searchQuery.toLowerCase();
-		return containers.filter(c =>
+		return containerList.filter(c =>
 			c.name.toLowerCase().includes(query) ||
 			c.image.toLowerCase().includes(query)
 		);
@@ -90,8 +159,10 @@
 			// Only show running containers
 			containers = allContainers.filter((c: ContainerInfo) => c.state === 'running');
 
-			// If selected container is no longer running, clear selection
-			if (selectedContainer && !containers.find((c) => c.id === selectedContainer?.id)) {
+			// If the selected container is no longer running, clear selection. In multi the
+			// list comes from containerScope (any env), so this single-env list is not the
+			// source of truth for validity - the multi effect below handles that.
+			if (!multi && selectedContainer && !containers.find((c) => c.id === selectedContainer?.id)) {
 				clearSelection();
 			}
 		} catch (error) {
@@ -99,12 +170,15 @@
 		}
 	}
 
-	async function selectContainer(container: ContainerInfo) {
+	async function selectContainer(container: TermContainer) {
 		// Disconnect from previous container
 		if (selectedContainer && terminalComponent) {
 			terminalComponent.dispose();
 		}
-		selectedContainer = container;
+		// Always stamp the env so the selection carries it in both modes: the session opens
+		// on it and the multi validity check matches on it. A scoped row already has one; a
+		// single-env row gets the page env.
+		selectedContainer = { ...container, envId: container.envId ?? (envId ?? undefined) };
 		searchQuery = '';
 		dropdownOpen = false;
 		// Shell detection and saved-user restore happen in ShellUserPicker, keyed on
@@ -153,11 +227,15 @@
 		terminalComponent?.fit();
 	}
 
+	let destroyed = false;
 	onMount(async () => {
 		if ($page.url.searchParams.get('mode') === 'attach') {
 			terminalMode = 'attach';
 		}
-		await fetchContainers();
+		// In multi the list comes from the ticked environments; the single list is not shown.
+		if (!multi) await fetchContainers();
+		// Left before the list loaded: onDestroy has run, start nothing.
+		if (destroyed) return;
 
 		// Check for container ID in URL query parameter
 		const urlContainerId = $page.url.searchParams.get('container');
@@ -169,7 +247,12 @@
 			}
 		}
 
-		containerInterval = setInterval(fetchContainers, 10000);
+		// Refresh the offered list every 10s: the single-env fetch, or the scoped stores in
+		// multi so a container started/stopped on any scoped env shows up without re-ticking.
+		containerInterval = setInterval(() => {
+			if (multi) containerScope.refreshContainers();
+			else fetchContainers();
+		}, 10000);
 
 		// Poll connected state from terminal component
 		connectedPollInterval = setInterval(() => {
@@ -183,6 +266,7 @@
 	});
 
 	onDestroy(() => {
+		destroyed = true;
 		unsubscribeEnv();
 		if (containerInterval) {
 			clearInterval(containerInterval);
@@ -228,19 +312,26 @@
 				<div class="absolute top-full left-0 right-0 mt-1 border rounded-md bg-popover shadow-lg z-50 max-h-64 overflow-auto">
 					{#if filteredContainers().length === 0}
 						<div class="px-3 py-2 text-sm text-muted-foreground">
-							{containers.length === 0 ? m.terminal_no_running_containers() : m.terminal_no_matches()}
+							{containerList.length === 0 ? m.terminal_no_running_containers() : m.terminal_no_matches()}
 						</div>
 					{:else}
-						{#each filteredContainers() as container}
+						{#each filteredContainers() as container (multi ? `${container.envId}-${container.id}` : container.id)}
+							{@const rowEnv = multi ? envForRow(container) : undefined}
 							<button
 								type="button"
 								onclick={() => selectContainer(container)}
-								class="w-full px-3 py-2 text-left text-sm hover:bg-muted transition-colors flex items-center gap-2 {selectedContainer?.id === container.id ? 'bg-muted' : ''}"
+								class="w-full px-3 py-2 text-left text-sm hover:bg-muted transition-colors flex items-center gap-2 {selectedContainer?.id === container.id && envOf(selectedContainer) === envOf(container) ? 'bg-muted' : ''}"
 							>
 								<ContainerIcon image={container.image} name={container.name} class="w-3.5 h-3.5" fallbackClass="text-green-500" showFallbackWhenOff />
 								<span class="font-medium truncate">{container.name}</span>
 								<span class="text-muted-foreground text-xs truncate">({container.image})</span>
-								{#if selectedContainer?.id === container.id}
+								{#if rowEnv}
+									<span class="inline-flex items-center gap-1 text-xs text-muted-foreground shrink-0">
+										<EnvironmentIcon icon={rowEnv.icon || 'globe'} envId={rowEnv.id} class="w-3 h-3" />
+										<span class="truncate max-w-[8rem]">{rowEnv.name}</span>
+									</span>
+								{/if}
+								{#if selectedContainer?.id === container.id && envOf(selectedContainer) === envOf(container)}
 									<span class="ml-auto text-xs text-primary">{m.terminal_container_connected()}</span>
 								{/if}
 							</button>
@@ -285,7 +376,7 @@
 		{#if terminalMode === 'exec' && selectedContainer}
 			<ShellUserPicker
 				containerId={selectedContainer.id}
-				{envId}
+				envId={sessionEnvId}
 				bind:shell={selectedShell}
 				bind:user={committedUser}
 				mode={terminalMode}
@@ -371,7 +462,7 @@
 				</div>
 			</div>
 			<div class="flex-1 min-h-0 w-full">
-				{#key `${selectedContainer.id}-${terminalMode}-${terminalMode === 'exec' ? selectedShell : ''}-${terminalMode === 'exec' ? committedUser : ''}`}
+				{#key `${sessionEnvId}-${selectedContainer.id}-${terminalMode}-${terminalMode === 'exec' ? selectedShell : ''}-${terminalMode === 'exec' ? committedUser : ''}`}
 					<Terminal
 						bind:this={terminalComponent}
 						containerId={selectedContainer.id}
@@ -379,7 +470,7 @@
 						shell={selectedShell}
 						user={committedUser}
 						mode={terminalMode}
-						{envId}
+						envId={sessionEnvId}
 						fontSize={terminalFontSize}
 					/>
 				{/key}

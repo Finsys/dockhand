@@ -3,7 +3,7 @@
 	import type { IconComponent } from '$lib/types';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import * as Tooltip from '$lib/components/ui/tooltip';
-	import { currentEnvironment } from '$lib/stores/environment';
+	import { fallbackEnv } from '$lib/stores/environment-scope';
 
 	// Unified modal header: [icon] Title [truncated resource name] on <amber env>.
 	// The resource name truncates with an ellipsis and shows the full value in a
@@ -14,6 +14,8 @@
 	// else — a rename pencil, a status badge — goes in the `extra` snippet,
 	// rendered inline after the env suffix.
 	import ContainerIcon from '$lib/components/ContainerIcon.svelte';
+	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
+	import { environments } from '$lib/stores/environment';
 	import { m } from '$lib/paraglide/messages.js';
 
 	let {
@@ -21,6 +23,7 @@
 		title,
 		name = undefined,
 		envName = undefined,
+		envId = undefined,
 		extra = undefined,
 		iconImage = undefined,
 		iconName = undefined
@@ -29,6 +32,8 @@
 		title: string;
 		name?: string;
 		envName?: string;
+		// The row's environment id; when given, its icon renders before the amber env name.
+		envId?: number | null;
 		extra?: Snippet;
 		// When this header describes a container, pass its image (+ name) to show the
 		// matched app logo in place of the lucide icon; falls back to `icon` with no match.
@@ -37,7 +42,11 @@
 	} = $props();
 
 	const Icon = $derived(icon);
-	const env = $derived(envName ?? $currentEnvironment?.name);
+	const env = $derived(envName ?? $fallbackEnv?.name);
+	// Resolve the env for its icon: the given id, else the current environment.
+	const envRow = $derived(
+		$environments.find((e) => e.id === (envId ?? $fallbackEnv?.id)) ?? null
+	);
 </script>
 
 <Dialog.Title class="flex items-center gap-2 min-w-0">
@@ -54,7 +63,11 @@
 		</Tooltip.Root>
 	{/if}
 	{#if env}
-		<span class="shrink-0">{m.modalheader_on_env()} <span class="text-amber-600 dark:text-amber-400">{env}</span></span>
+		<span class="shrink-0 inline-flex items-center gap-1">
+			{m.modalheader_on_env()}
+			{#if envRow}<EnvironmentIcon icon={envRow.icon || 'globe'} envId={envRow.id} class="w-4 h-4 text-amber-600 dark:text-amber-400" />{/if}
+			<span class="text-amber-600 dark:text-amber-400">{env}</span>
+		</span>
 	{/if}
 	{#if extra}
 		<span class="shrink-0 flex items-center gap-2">{@render extra()}</span>

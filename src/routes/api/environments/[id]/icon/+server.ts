@@ -20,6 +20,9 @@ export const GET: RequestHandler = async ({ params, cookies }) => {
 	const id = parseInt(params.id);
 	const envAccessDenied = await auth.requireEnvAccess(id);
 	if (envAccessDenied) return envAccessDenied;
+	// The permission must hold IN this environment: a role scoped to another one does not count.
+	const envPermissionDenied = await auth.requirePermission('environments', 'view', id);
+	if (envPermissionDenied) return envPermissionDenied;
 	const buffer = getEnvironmentIconBuffer(id);
 
 	if (!buffer) {
@@ -54,6 +57,9 @@ export const POST: RequestHandler = async ({ params, request, cookies }) => {
 	const id = parseInt(params.id);
 	const envAccessDenied = await auth.requireEnvAccess(id);
 	if (envAccessDenied) return envAccessDenied;
+	// The permission must hold IN this environment: a role scoped to another one does not count.
+	const envPermissionDenied = await auth.requirePermission('environments', 'edit', id ?? undefined);
+	if (envPermissionDenied) return envPermissionDenied;
 	const env = await getEnvironment(id);
 	if (!env) {
 		return json({ error: 'Environment not found' }, { status: 404 });
@@ -94,6 +100,9 @@ export const DELETE: RequestHandler = async ({ params, cookies }) => {
 	const id = parseInt(params.id);
 	const envAccessDenied = await auth.requireEnvAccess(id);
 	if (envAccessDenied) return envAccessDenied;
+	// The permission must hold IN this environment: a role scoped to another one does not count.
+	const envPermissionDenied = await auth.requirePermission('environments', 'edit', id ?? undefined);
+	if (envPermissionDenied) return envPermissionDenied;
 	const env = await getEnvironment(id);
 	if (!env) {
 		return json({ error: 'Environment not found' }, { status: 404 });

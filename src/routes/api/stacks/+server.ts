@@ -10,10 +10,12 @@ import { createRunRecorder } from '$lib/server/deploy-run-record';
 import { hashComposeContent, hashEnvFingerprint } from '$lib/server/deploy-run-record-core';
 import { parseEnvFileContent } from '$lib/server/git';
 import type { RequestHandler } from './$types';
+import { deniesEnvScope } from '$lib/server/env-scope';
 
 /**
  * @openapi
  * summary: List compose stacks for one environment (internal, external, and git)
+ * description: When the environment's Docker daemon cannot be reached the list is empty and the response carries the header X-Dockhand-Env-Error: unreachable, so a client can tell an unreachable host from one with no stacks.
  * query: env:integer Environment id
  * resp-403: Permission denied (needs stacks:view)
  * resp-404: Environment not found
@@ -76,9 +78,10 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		if (error instanceof EnvironmentNotFoundError) {
 			return json({ error: 'Environment not found' }, { status: 404 });
 		}
-		// Silently return empty for connection errors (offline environments)
+		// Unreachable daemon: empty list plus a header so the multi-environment view can
+		// tell an unreachable host from one that genuinely has no stacks.
 		if (error instanceof DockerConnectionError) {
-			return json([]);
+			return json([], { headers: { 'X-Dockhand-Env-Error': 'unreachable' } });
 		}
 		console.error('Error listing compose stacks:', error);
 		return json([]);
@@ -92,7 +95,7 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
  * query: env:integer Target environment id (takes precedence over envId/environmentId in the body)
  * body: {name:string!, compose:string!, composePath:string, envPath:string, envVars:array<object>, rawEnvContent:string, secretProviderId:integer, start:boolean, envId:integer, environmentId:integer, pull:boolean, respectPullPolicy:boolean, build:boolean, pullBase:boolean, forceRecreate:boolean}
  * resp-400: Invalid request (e.g. missing name/compose, or secretProviderId wrong type)
- * resp-403: Permission denied (needs stacks:create; binding a secret provider also needs secrets:view)
+ * resp-403: Permission denied (needs stacks:create; binding a secret provider also needs secrets:view), or the environment is missing or out of scope (Enterprise non-admin)
  * resp-500: Failed to create or deploy the stack
  */
 export const POST: RequestHandler = async (event) => {
@@ -119,7 +122,7 @@ export const POST: RequestHandler = async (event) => {
 	}
 
 	// Environment access check (enterprise only)
-	if (envIdNum && auth.isEnterprise && !(await auth.canAccessEnvironment(envIdNum))) {
+	if (await deniesEnvScope(auth, envIdNum)) {
 		return json({ error: 'Access denied to this environment' }, { status: 403 });
 	}
 

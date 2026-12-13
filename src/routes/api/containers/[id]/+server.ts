@@ -10,6 +10,9 @@ import { authorize } from '$lib/server/authorize';
 import { auditContainer } from '$lib/server/audit';
 import { unregisterSchedule, forgetScheduledContainerAction } from '$lib/server/scheduler';
 import { validateDockerIdParam } from '$lib/server/docker-validation';
+import { getOwnContainerId } from '$lib/server/host-path';
+import { maskOwnContainerEnv, OWN_CONTAINER_REFUSED } from '$lib/server/own-container-core';
+import { isOwnContainer } from '$lib/server/own-container-guard';
 import type { RequestHandler } from './$types';
 
 /**
@@ -19,7 +22,7 @@ import type { RequestHandler } from './$types';
  * summary: Return the full Docker inspect payload for a single container
  * path: id:string! Container ID or name (from GET /api/containers)
  * query: env:integer! The target environment ID the container lives in (from GET /api/environments)
- * resp-200: The raw Docker inspect object for the container
+ * resp-200: The raw Docker inspect object for the container. For a non-admin, the env values of Dockhand's own container are masked
  * resp-403: Permission denied, or (enterprise) no access to the requested environment
  * resp-404: Container not found
  * resp-500: Failed to inspect the container (e.g. it no longer exists or the daemon is unreachable)
@@ -66,6 +69,8 @@ export const GET: RequestHandler = async ({ params, url, cookies }) => {
 			}
 		}
 
+		maskOwnContainerEnv(details, getOwnContainerId(), !auth.authEnabled || auth.isAdmin);
+
 		return json(details);
 	} catch (error: any) {
 		if (error?.statusCode === 404) {
@@ -88,6 +93,7 @@ export const GET: RequestHandler = async ({ params, url, cookies }) => {
  * resp-200-example: {"success":true}
  * resp-403: Permission denied, or (enterprise) no access to the requested environment
  * resp-404: Container not found
+ * resp-409: The container is the Dockhand container itself
  * resp-500: Failed to remove the container
  */
 export const DELETE: RequestHandler = async (event) => {
@@ -109,6 +115,11 @@ export const DELETE: RequestHandler = async (event) => {
 	// Environment access check (enterprise only)
 	if (envIdNum && auth.isEnterprise && !await auth.canAccessEnvironment(envIdNum)) {
 		return json({ error: 'Access denied to this environment' }, { status: 403 });
+	}
+
+	// The request runs inside that container, so stopping or recreating it would end halfway.
+	if (await isOwnContainer(params.id, envIdNum)) {
+		return json({ error: OWN_CONTAINER_REFUSED }, { status: 409 });
 	}
 
 	try {

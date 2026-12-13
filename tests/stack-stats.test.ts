@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'bun:test';
-import { readFileSync } from 'node:fs';
 import { sumStackStats, groupStackStats } from '../src/lib/utils/stack-stats';
+import { toContainerStats } from '../src/lib/server/stats-cache-core';
 
 const GB = 1024 * 1024 * 1024;
 
@@ -93,36 +93,21 @@ describe('groupStackStats', () => {
 });
 
 describe('a stats sample names its stack', () => {
-	// A caller can total a stack from /api/containers/stats
-	// alone, without fetching the container list and joining on id. The sampler
-	// cannot be imported here (it reaches the Docker client through its imports),
-	// so this pins the source - the fallback this repo uses for that situation.
-	const sampler = readFileSync(
-		new URL('../src/lib/server/container-stats.ts', import.meta.url),
-		'utf8'
-	);
+	// A caller can total a stack from /api/containers/stats alone, without fetching the
+	// container list and joining on id. Every stats endpoint builds its entries with
+	// toContainerStats through the shared cache, so this pins all of them.
+	const payload = { memory_stats: { usage: 10, limit: 100 } };
 
 	test('the sample carries the compose project label', () => {
-		expect(sampler).toMatch(/stack:\s*container\.labels\?\.\['com\.docker\.compose\.project'\]/);
+		const s = toContainerStats({ id: 'a', name: 'web-1', labels: project('web') }, payload, 0);
+		expect(s.stack).toBe('web');
 	});
 
 	test('a standalone container reports null rather than being omitted', () => {
 		// Undefined would drop the key from the JSON and leave a consumer guessing
 		// whether the field exists at all.
-		expect(sampler).toMatch(/\['com\.docker\.compose\.project'\]\s*\?\?\s*null/);
-	});
-
-	test('the sampler accepts labels, so the field cannot be silently absent', () => {
-		expect(sampler).toMatch(/container:\s*\{[^}]*labels\?:/s);
-	});
-
-	test('the streaming endpoint reports it too', () => {
-		// The UI reads only the stream, so a consumer following it must be able to
-		// group by stack as well; two endpoints for the same thing must not differ.
-		const stream = readFileSync(
-			new URL('../src/routes/api/containers/stats/stream/+server.ts', import.meta.url),
-			'utf8'
-		);
-		expect(stream).toMatch(/stack:\s*container\.labels\?\.\['com\.docker\.compose\.project'\]\s*\?\?\s*null/);
+		const s = toContainerStats({ id: 'a', name: 'solo' }, payload, 0);
+		expect(s.stack).toBeNull();
+		expect(JSON.parse(JSON.stringify(s))).toHaveProperty('stack', null);
 	});
 });

@@ -13,7 +13,7 @@
 	import { parseMemory, parseNanoCpus, parsePositiveInt } from '$lib/utils/container-resources';
 	import { parseHostPort, validatePort, validateIp, formatHostPort, expandPortBindings } from '$lib/utils/port-parse';
 	import * as Tooltip from '$lib/components/ui/tooltip';
-	import { currentEnvironment } from '$lib/stores/environment';
+	import { fallbackEnv } from '$lib/stores/environment-scope';
 	import { Badge } from '$lib/components/ui/badge';
 	import AutoUpdateSettings from './AutoUpdateSettings.svelte';
 	import ScheduledActionsSettings from './ScheduledActionsSettings.svelte';
@@ -88,6 +88,8 @@
 		mode: 'create' | 'edit';
 		/** Shows an "update available" note by the image field (edit mode only). */
 		hasImageUpdate?: boolean;
+		/** Re-pull the current image and recreate the container (edit mode only). */
+		onRepullImage?: () => void;
 		// Basic settings
 		name: string;
 		image: string;
@@ -179,6 +181,7 @@
 	let {
 		mode,
 		hasImageUpdate = false,
+		onRepullImage,
 		name = $bindable(),
 		image = $bindable(),
 		command = $bindable(),
@@ -235,6 +238,8 @@
 		containerId,
 		envId
 	}: Props = $props();
+	// The environment this container lives in: the caller's, else the current one.
+	const targetEnvId = $derived(envId ?? $fallbackEnv?.id ?? null);
 
 	// Fetch networks and containers from current environment
 	let availableNetworks = $state<DockerNetwork[]>([]);
@@ -258,10 +263,13 @@
 		tick().then(() => networkPickerTriggerRef?.focus());
 	}
 
+	// A list that answers after the picker moved on belongs to the previous environment.
 	async function fetchNetworks() {
+		const forEnv = targetEnvId;
 		try {
-			const envParam = $currentEnvironment ? `?env=${$currentEnvironment.id}` : '';
+			const envParam = forEnv ? `?env=${forEnv}` : '';
 			const response = await fetch(`/api/networks${envParam}`);
+			if (forEnv !== targetEnvId) return;
 			if (response.ok) {
 				availableNetworks = await response.json();
 			}
@@ -271,9 +279,11 @@
 	}
 
 	async function fetchContainers() {
+		const forEnv = targetEnvId;
 		try {
-			const envParam = $currentEnvironment ? `?env=${$currentEnvironment.id}` : '';
+			const envParam = forEnv ? `?env=${forEnv}` : '';
 			const response = await fetch(`/api/containers${envParam}`);
+			if (forEnv !== targetEnvId) return;
 			if (response.ok) {
 				const containers: any[] = await response.json();
 				availableContainers = containers
@@ -290,9 +300,12 @@
 		}
 	}
 
-	// Fetch both on mount so the dropdowns are ready when the user opens them
-	fetchNetworks();
-	fetchContainers();
+	// Fetch both up front, and again when the target environment changes (create picker)
+	$effect(() => {
+		if (targetEnvId === undefined) return;
+		fetchNetworks();
+		fetchContainers();
+	});
 
 	// Container network mode helpers
 	// `networkModeType` reduces the raw NetworkMode to a logical group for branching:
@@ -440,7 +453,7 @@
 	async function findFreePort(index: number) {
 		findingFreePort = true;
 		try {
-			const envParam = $currentEnvironment ? `?env=${$currentEnvironment.id}` : '';
+			const envParam = targetEnvId ? `?env=${targetEnvId}` : '';
 			const res = await fetch(`/api/containers${envParam}`);
 			if (!res.ok) return;
 
@@ -900,6 +913,17 @@
 								<CircleArrowUp class="w-3.5 h-3.5" />
 								{m.containers_settings_update_available()}
 							</span>
+						{/if}
+						{#if onRepullImage}
+							<button
+								type="button"
+								class="ml-auto inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+								title={m.containers_settings_repull_image_hint()}
+								onclick={() => onRepullImage?.()}
+							>
+								<RotateCw class="w-3.5 h-3.5" />
+								{m.containers_settings_repull_image()}
+							</button>
 						{/if}
 					</div>
 					<Input
@@ -2133,6 +2157,7 @@
 			<h3 class="text-sm font-semibold text-foreground">{m.containers_settings_auto_update()}</h3>
 		</div>
 		<AutoUpdateSettings
+			envId={targetEnvId}
 			bind:enabled={autoUpdateEnabled}
 			bind:cronExpression={autoUpdateCronExpression}
 			bind:vulnerabilityCriteria={vulnerabilityCriteria}

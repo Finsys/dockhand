@@ -73,3 +73,37 @@ export function visibleGeneralSettings<T extends object>(
 	}
 	return visible;
 }
+
+/**
+ * Images, arguments and network settings of the scanner and backup helper containers (the
+ * scanner runs with the Docker socket, the backup helper with the backed-up volumes and the
+ * repository password, in every environment), and the system jobs that clean up for the
+ * whole instance. Writing any of them needs an administrator.
+ */
+export const ADMIN_ONLY_WRITE_SETTINGS = [
+	'defaultBackupImage',
+	'defaultGrypeArgs',
+	'defaultGrypeImage',
+	'defaultScannerDns',
+	'defaultScannerNetworkMode',
+	'defaultTrivyArgs',
+	'defaultTrivyImage',
+	'scheduleCleanupEnabled',
+	'scheduleCleanupCron',
+	'scheduleRetentionDays',
+	'eventCleanupEnabled',
+	'eventCleanupCron',
+	'eventRetentionDays',
+	'scanRetentionEnabled',
+	'scanRetentionCron',
+	'scanRetentionKeep',
+	'scanRetentionGraceDays',
+	'scannerCleanupEnabled',
+	'scannerCleanupCron',
+	'deployLogReconcileEnabled',
+	'deployLogReconcileCron'
+] as const;
+
+export function writesAdminOnlySetting(body: Record<string, unknown>): boolean {
+	return ADMIN_ONLY_WRITE_SETTINGS.some((key) => body[key] !== undefined);
+}

@@ -26,7 +26,7 @@ export const POST: RequestHandler = async (event) => {
 	// user with global backups:manage but no role on the config's env could
 	// cancel an in-flight backup there. loadConfigGateEnv can't be called without
 	// the env gate, so the omission is now unrepresentable.
-	const gated = await loadConfigGateEnv(params.id, auth);
+	const gated = await loadConfigGateEnv(params.id, auth, 'manage');
 	if ('response' in gated) return gated.response;
 	const cfg = gated.config;
 

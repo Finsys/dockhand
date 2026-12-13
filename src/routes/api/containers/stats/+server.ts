@@ -3,8 +3,8 @@ import type { RequestHandler } from './$types';
 import { listContainers, getContainerStats, EnvironmentNotFoundError } from '$lib/server/docker';
 import { authorize } from '$lib/server/authorize';
 import { hasEnvironments } from '$lib/server/db';
-import type { ContainerStats } from '$lib/types';
-import { withTimeout, sampleContainerStats } from '$lib/server/container-stats';
+import { withTimeout } from '$lib/server/container-stats';
+import { containerStatsCache } from '$lib/server/container-stats-cache';
 
 /**
  * GET /api/containers/stats - Get resource stats for all running containers
@@ -41,17 +41,10 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	}
 
 	try {
-		// Get all running containers with timeout
-		const containers = await withTimeout(
-			listContainers(true, envIdNum),
-			10000, // 10 second timeout
-			[]
-		);
-		const runningContainers = containers.filter(c => c.state === 'running');
-
 		// Debug mode: return raw stats for specific container
 		if (debugContainer) {
-			const container = runningContainers.find(c => c.name === debugContainer);
+			const containers = await withTimeout(listContainers(true, envIdNum), 10000, []);
+			const container = containers.find(c => c.state === 'running' && c.name === debugContainer);
 			if (container) {
 				const rawStats = await getContainerStats(container.id, envIdNum);
 				return json({
@@ -62,17 +55,8 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 			return json({ error: 'Container not found' }, { status: 404 });
 		}
 
-		// All at once, deliberately. The daemon samples CPU twice per call, so each
-		// one costs about two seconds no matter what; anything narrower than "every
-		// container" multiplies that into the caller's wait. The collection worker
-		// paces its own fan-out because it runs in the background, where waiting
-		// is free.
-		const statsPromises = runningContainers.map((container) => sampleContainerStats(container, envIdNum));
-
-		const allStats = await Promise.all(statsPromises);
-		const validStats = allStats.filter((s): s is ContainerStats => s !== null);
-
-		return json(validStats);
+		const { stats } = await containerStatsCache.get(envIdNum);
+		return json(stats);
 	} catch (error: any) {
 		// Return 404 for deleted environments so client can clear stale cache
 		if (error instanceof EnvironmentNotFoundError) {

@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { Badge } from '$lib/components/ui/badge';
 	import { Loader2, Layers, ChevronDown, ChevronRight } from 'lucide-svelte';
-	import { currentEnvironment, appendEnvParam } from '$lib/stores/environment';
+	import { appendEnvParam } from '$lib/stores/environment';
+	import { fallbackEnv } from '$lib/stores/environment-scope';
 	import { formatDateTime } from '$lib/stores/settings';
 	import { highlightCommand } from '$lib/utils/highlight-command';
 	import { m } from '$lib/paraglide/messages.js';
@@ -10,9 +11,11 @@
 		imageId: string;
 		imageName?: string;
 		visible?: boolean;
+		/** The environment the image lives in; falls back to the current one. */
+		envId?: number | null;
 	}
 
-	let { imageId, imageName, visible = true }: Props = $props();
+	let { imageId, imageName, visible = true, envId = null }: Props = $props();
 
 	interface HistoryLayer {
 		Id: string;
@@ -50,10 +53,10 @@
 		error = '';
 		expandedLayers = new Set();
 		try {
-			const envId = $currentEnvironment?.id ?? null;
+			const forEnv = envId ?? $fallbackEnv?.id ?? null;
 			// URL-encode the imageId to handle sha256:... format and image names with special characters
 			const encodedId = encodeURIComponent(imageId);
-			const response = await fetch(appendEnvParam(`/api/images/${encodedId}/history`, envId));
+			const response = await fetch(appendEnvParam(`/api/images/${encodedId}/history`, forEnv));
 			if (!response.ok) {
 				throw new Error(m.images_layers_error_fetch());
 			}

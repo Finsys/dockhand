@@ -10,9 +10,11 @@
 
 import { describe, test, expect } from 'bun:test';
 import {
+	oldImageConfigFromInspect,
 	rebaseEnvOntoImage,
 	rebaseLabelsOntoImage,
 	rebaseCommand,
+	rebaseHealthcheck,
 	describeEnvRebase,
 	describeLabelRebase,
 	composeImageLabelForRecreate,
@@ -292,6 +294,47 @@ describe('rebaseCommand — Cmd/Entrypoint rebase (#1371)', () => {
 	});
 });
 
+describe('rebaseHealthcheck — Healthcheck rebase', () => {
+	// The shapes are exactly what Docker inspect reports for image and container alike
+	// (ns-encoded durations, measured): image and container match byte for byte when the
+	// container has no compose healthcheck: override.
+	const OLD_HC = { Test: ['CMD-SHELL', 'wget -q --spider http://localhost || exit 1'], Interval: 30000000000, Timeout: 3000000000, Retries: 3 };
+	const NEW_HC = { Test: ['CMD-SHELL', 'curl -f http://localhost:8080/health || exit 1'], Interval: 30000000000, Timeout: 3000000000, Retries: 3 };
+
+	test('image-baked healthcheck the user never overrode -> ADOPTS the new image', () => {
+		const r = rebaseHealthcheck(OLD_HC, OLD_HC, NEW_HC);
+		expect(r.value).toEqual(NEW_HC);
+		expect(r.adopted).toBe(true);
+	});
+
+	test('a genuine compose healthcheck override (differs from old image) is KEPT', () => {
+		const userHC = { Test: ['CMD', 'mycheck'], Interval: 10000000000 };
+		const r = rebaseHealthcheck(userHC, OLD_HC, NEW_HC);
+		expect(r.value).toEqual(userHC);
+		expect(r.adopted).toBe(false);
+	});
+
+	test('old image value unknown (null) -> keep container verbatim (fallback)', () => {
+		const r = rebaseHealthcheck(OLD_HC, null, NEW_HC);
+		expect(r.value).toEqual(OLD_HC);
+		expect(r.adopted).toBe(false);
+	});
+
+	test('image did not change the healthcheck -> no-op (keep, not adopted)', () => {
+		const r = rebaseHealthcheck(OLD_HC, OLD_HC, OLD_HC);
+		expect(r.value).toEqual(OLD_HC);
+		expect(r.adopted).toBe(false);
+	});
+
+	test('a disabling healthcheck ({Test:[NONE]}) the new image drops -> adopted', () => {
+		// The old image baked a NONE (disable); the new image defines a real one. Untouched -> adopt.
+		const none = { Test: ['NONE'] };
+		const r = rebaseHealthcheck(none, none, NEW_HC);
+		expect(r.value).toEqual(NEW_HC);
+		expect(r.adopted).toBe(true);
+	});
+});
+
 describe('composeImageLabelForRecreate - what the compose image label should say after a recreate', () => {
 	const OLD_ID = 'sha256:aa049e689e141a4358ad1d4562dc49c88a89fbab711fd8fcc33f684c80b26301';
 	const NEW_ID = 'sha256:8a1efc5f479551822b47424ccae982026b633f28818eab0387348120a61e10e2';
@@ -363,3 +406,17 @@ describe('composeImageLabelForm - telling the two forms apart', () => {
 		expect(composeImageLabelForm(OLD_ID.replace('sha256:', ''), OLD_ID)).toBe('unknown');
 	});
 });
+
+describe('oldImageConfigFromInspect', () => {
+	test('captures every value the rebase compares against', () => {
+		const hc = { Test: ['CMD', 'true'] };
+		expect(oldImageConfigFromInspect({ Config: { Env: ['A=1'], Labels: { v: '1' }, Cmd: ['run'], Entrypoint: ['/e'], Healthcheck: hc } }))
+			.toEqual({ Env: ['A=1'], Labels: { v: '1' }, Cmd: ['run'], Entrypoint: ['/e'], Healthcheck: hc });
+	});
+
+	test('a missing value is null, so recreate does not re-inspect an image that may be gone', () => {
+		expect(oldImageConfigFromInspect({ Config: {} })).toEqual({ Env: undefined, Labels: undefined, Cmd: null, Entrypoint: null, Healthcheck: null });
+		expect(oldImageConfigFromInspect(null)).toEqual({ Env: undefined, Labels: undefined, Cmd: null, Entrypoint: null, Healthcheck: null });
+	});
+});
+

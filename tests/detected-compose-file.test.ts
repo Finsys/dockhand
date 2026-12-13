@@ -24,10 +24,12 @@ test('selection uses the shared browser callback and explains that Save keeps th
 	expect(en.stacks_fs_detect_use_file_hint).toContain('Click Save to keep the assignment.');
 });
 
-test('detection uses the captured environment and guards selection during environment changes', () => {
-	expect(parent).toContain('pathHintEnvId = $currentEnvironment?.id ?? null');
-	expect(parent).toMatch(/\{#if mode === 'edit' && pathHintEnvId && \$canAccess\('stacks', 'edit'\)\}\s*<DetectedComposeFile/);
-	expect(parent).toMatch(/<DetectedComposeFile\b[^>]*envId=\{pathHintEnvId\}[^>]*disabled=\{loading \|\| saving \|\| pathHintEnvId !== \$currentEnvironment\?\.id\}/);
+test('detection uses the active environment and guards selection during environment changes', () => {
+		// activeEnvId is the environment the modal operates in: current in the single
+		// view, the row's own environment in the multi-environment view.
+	expect(parent).toContain('pathHintEnvId = activeEnvId');
+	expect(parent).toMatch(/\{#if mode === 'edit' && pathHintEnvId && \$canAccess\('stacks', 'edit'\) && \$canBrowseDockhandHost\}\s*<DetectedComposeFile/);
+	expect(parent).toMatch(/<DetectedComposeFile\b[^>]*envId=\{pathHintEnvId\}[^>]*disabled=\{loading \|\| saving \|\| pathHintEnvId !== activeEnvId\}/);
 });
 
 test('null hints skip path validation and display a neutral manual-browse fallback', () => {

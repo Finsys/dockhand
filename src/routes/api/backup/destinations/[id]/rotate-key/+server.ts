@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
-import { requireBackups } from '$lib/server/backups/route-guards';
+import { requireBackups, denyDestinationOutsideScope } from '$lib/server/backups/route-guards';
 import { auditBackupDestination } from '$lib/server/audit';
 import { getBackupDestination } from '$lib/server/db';
 import { rotateDestinationPassword } from '$lib/server/backups';
@@ -11,7 +11,7 @@ import { rotateDestinationPassword } from '$lib/server/backups';
  *
  * @openapi
  * summary: Rotate the restic repository password for a destination and persist the new password
- * description: Permission denial (403, "backups:manage") is produced by the shared requireBackups route guard.
+ * description: Permission denial (403) is produced by the shared route guards - backups:manage, needed in every environment whose configs use this destination (enterprise).
  * path: id:integer! Backup destination id (from GET /api/backup/destinations)
  * body: {currentPassword:string!, newPassword:string!}
  * body-example: {"currentPassword":"***","newPassword":"***"}
@@ -30,6 +30,8 @@ export const POST: RequestHandler = async (event) => {
 
 	const id = parseInt(params.id);
 	if (isNaN(id)) return json({ error: 'Invalid ID' }, { status: 400 });
+	const outOfScope = await denyDestinationOutsideScope(auth, id);
+	if (outOfScope) return outOfScope;
 
 	const body = await request.json().catch(() => ({}));
 	const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';

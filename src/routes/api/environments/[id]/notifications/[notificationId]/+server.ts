@@ -34,6 +34,9 @@ export const GET: RequestHandler = async ({ params, cookies }) => {
 	}
 	const envAccessDenied = await auth.requireEnvAccess(envId);
 	if (envAccessDenied) return envAccessDenied;
+	// The permission must hold IN this environment: a role scoped to another one does not count.
+	const envPermissionDenied = await auth.requirePermission('notifications', 'view', envId ?? undefined);
+	if (envPermissionDenied) return envPermissionDenied;
 
 	const env = await getEnvironment(envId);
 	if (!env) {
@@ -79,6 +82,9 @@ export const PUT: RequestHandler = async ({ params, request, cookies }) => {
 	}
 	const envAccessDenied = await auth.requireEnvAccess(envId);
 	if (envAccessDenied) return envAccessDenied;
+	// The permission must hold IN this environment: a role scoped to another one does not count.
+	const envPermissionDenied = await auth.requirePermission('notifications', 'edit', envId ?? undefined);
+	if (envPermissionDenied) return envPermissionDenied;
 
 	const env = await getEnvironment(envId);
 	if (!env) {
@@ -130,6 +136,9 @@ export const DELETE: RequestHandler = async ({ params, cookies }) => {
 	}
 	const envAccessDenied = await auth.requireEnvAccess(envId);
 	if (envAccessDenied) return envAccessDenied;
+	// The permission must hold IN this environment: a role scoped to another one does not count.
+	const envPermissionDenied = await auth.requirePermission('notifications', 'delete', envId ?? undefined);
+	if (envPermissionDenied) return envPermissionDenied;
 
 	try {
 		const deleted = await deleteEnvironmentNotification(envId, notifId);

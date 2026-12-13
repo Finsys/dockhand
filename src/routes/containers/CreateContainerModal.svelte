@@ -1,10 +1,14 @@
 <script lang="ts">
+	import { initialEnvPick } from '$lib/utils/env-pick-core';
 	import { tick } from 'svelte';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
 	import { ArrowBigRight, Settings2, Shield, Loader2, Download, CheckCircle2, XCircle, ShieldCheck, ShieldAlert, ShieldX, AlertTriangle, X, Play } from 'lucide-svelte';
 	import { toast } from 'svelte-sonner';
-	import { currentEnvironment } from '$lib/stores/environment';
+	import { environments } from '$lib/stores/environment';
+	import { fallbackEnv } from '$lib/stores/environment-scope';
+	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
+	import HeaderEnvPicker from '$lib/components/HeaderEnvPicker.svelte';
 	import { focusFirstInput } from '$lib/utils';
 	import PullTab from '$lib/components/PullTab.svelte';
 	import ScanTab from '$lib/components/ScanTab.svelte';
@@ -36,9 +40,30 @@
 		prefilledImage?: string;
 		skipPullTab?: boolean;
 		autoPull?: boolean;
+		/** Environments to pick from when several are on screen; the picked one is the target. */
+		envChoices?: { id: number; name: string }[];
+		/** The environment to start on (e.g. the image row it was opened from); else the current one. */
+		initialEnvId?: number | null;
 	}
 
-	let { open = $bindable(), onClose, onSuccess, prefilledImage, skipPullTab = false, autoPull = false }: Props = $props();
+	let { open = $bindable(), onClose, onSuccess, prefilledImage, skipPullTab = false, autoPull = false, envChoices = [], initialEnvId = null }: Props = $props();
+
+	// With several environments on screen the user picks where to create; otherwise the
+	// container goes to the current environment, as always.
+	const pickEnv = $derived(envChoices.length >= 2);
+	let pickedEnvId = $state<number | null>(null);
+	// Each time it opens: start on the requested environment, else the current one.
+	let envPickOpened = false;
+	$effect(() => {
+		if (open && !envPickOpened && pickEnv) pickedEnvId = initialEnvPick(envChoices, initialEnvId, $fallbackEnv?.id);
+		envPickOpened = open;
+	});
+	$effect(() => {
+		if (open && pickEnv && !envChoices.some((e) => e.id === pickedEnvId)) {
+			pickedEnvId = initialEnvPick(envChoices, null, $fallbackEnv?.id);
+		}
+	});
+	const targetEnv = $derived(pickEnv ? (envChoices.find((e) => e.id === pickedEnvId) ?? null) : $fallbackEnv);
 
 	// Track if we've already auto-pulled for this modal session
 	let hasAutoPulled = $state(false);
@@ -157,8 +182,10 @@
 	$effect(() => {
 		if (open) {
 			fetchConfigSets();
-			fetchScannerSettings();
 		}
+	});
+	$effect(() => {
+		if (open && targetEnv?.id !== undefined) fetchScannerSettings();
 	});
 
 	// Track previous open state to detect when modal opens
@@ -258,7 +285,7 @@
 
 	async function fetchScannerSettings() {
 		try {
-			const envId = $currentEnvironment?.id;
+			const envId = targetEnv?.id;
 			const url = envId ? `/api/settings/scanner?env=${envId}&settingsOnly=true` : '/api/settings/scanner?settingsOnly=true';
 			const response = await fetch(url);
 			if (response.ok) {
@@ -440,7 +467,7 @@
 				ulimits: ulimitsArray.length > 0 ? ulimitsArray : undefined
 			};
 
-			const envParam = $currentEnvironment ? `?env=${$currentEnvironment.id}` : '';
+			const envParam = targetEnv ? `?env=${targetEnv.id}` : '';
 			const response = await fetch(`/api/containers${envParam}`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -463,7 +490,7 @@
 
 			if (autoUpdateEnabled) {
 				try {
-					const envParam = $currentEnvironment ? `?env=${$currentEnvironment.id}` : '';
+					const envParam = targetEnv ? `?env=${targetEnv.id}` : '';
 					await fetch(`/api/auto-update/${encodeURIComponent(name.trim())}${envParam}`, {
 						method: 'POST',
 						headers: { 'Content-Type': 'application/json' },
@@ -584,8 +611,15 @@
 		<Dialog.Header class="px-5 py-4 border-b bg-muted/30 shrink-0 sticky top-0 z-10">
 			<Dialog.Title class="text-base font-semibold">
 				{m.containers_create_title()}
-				{#if $currentEnvironment}
-					<span class="font-semibold">{m.modalheader_on_env()} <span class="text-amber-600 dark:text-amber-400">{$currentEnvironment.name}</span></span>
+				{#if pickEnv}
+					<HeaderEnvPicker bind:value={pickedEnvId} choices={envChoices} />
+				{:else if $fallbackEnv}
+					{@const curEnvRow = $environments.find((e) => e.id === $fallbackEnv?.id)}
+					<span class="font-semibold inline-flex items-center gap-1">
+						{m.modalheader_on_env()}
+						{#if curEnvRow}<EnvironmentIcon icon={curEnvRow.icon || 'globe'} envId={curEnvRow.id} class="w-4 h-4 text-amber-600 dark:text-amber-400" />{/if}
+						<span class="text-amber-600 dark:text-amber-400">{$fallbackEnv.name}</span>
+					</span>
 				{/if}
 			</Dialog.Title>
 			<button
@@ -658,7 +692,7 @@
 			<PullTab
 				bind:this={pullTabRef}
 				imageName={image}
-				envId={$currentEnvironment?.id}
+				envId={targetEnv?.id}
 				showImageInput={!autoPull}
 				autoStart={pullStarted && pullStatus === 'idle' && !!prefilledImage}
 				onComplete={handlePullComplete}
@@ -674,7 +708,7 @@
 				<ScanTab
 					bind:this={scanTabRef}
 					imageName={image}
-					envId={$currentEnvironment?.id}
+					envId={targetEnv?.id}
 					autoStart={scanStarted && scanStatus === 'idle'}
 					onComplete={handleScanComplete}
 					onError={handleScanError}
@@ -696,6 +730,7 @@
 		<div class="px-5 py-4 flex-1 overflow-y-auto" class:hidden={activeTab !== 'container'}>
 			<ContainerSettingsTab
 				mode="create"
+				envId={targetEnv?.id}
 				bind:name
 				bind:image
 				bind:command

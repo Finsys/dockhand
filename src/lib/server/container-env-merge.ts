@@ -36,6 +36,33 @@ export interface ImageEnvLabels {
 	/** The image's baked CMD / ENTRYPOINT, for the same value-aware rebase (#1371). */
 	Cmd?: string[] | null;
 	Entrypoint?: string[] | null;
+	/** The image's baked HEALTHCHECK, for the same value-aware rebase. */
+	Healthcheck?: Record<string, unknown> | null;
+}
+
+/** What to capture from the OLD image's inspect before the pull: every value the rebase compares against. */
+export function oldImageConfigFromInspect(img: { Config?: ImageEnvLabels } | null | undefined): ImageEnvLabels {
+	const c = img?.Config;
+	return { Env: c?.Env, Labels: c?.Labels, Cmd: c?.Cmd ?? null, Entrypoint: c?.Entrypoint ?? null, Healthcheck: c?.Healthcheck ?? null };
+}
+
+/**
+ * The shared decision behind every "did the user override this, or is it the old image's
+ * baked default?" rebase: compare the container's value to the OLD image's by serialized
+ * value. Unknown old value (caller couldn't inspect it) -> keep the container's verbatim.
+ * Differs from the old image -> a real user override, kept. Equal and the new image differs
+ * -> an untouched image default, adopt the new image's.
+ */
+function rebaseImageDefault<T>(
+	containerValue: T,
+	oldImageValue: T | null | undefined,
+	newImageValue: T | null | undefined
+): { value: T; adopted: boolean } {
+	if (oldImageValue == null) return { value: containerValue, adopted: false };
+	const eq = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+	if (!eq(containerValue, oldImageValue)) return { value: containerValue, adopted: false };
+	if (eq(newImageValue, oldImageValue)) return { value: containerValue, adopted: false };
+	return { value: newImageValue as T, adopted: true };
 }
 
 /**
@@ -57,15 +84,24 @@ export function rebaseCommand(
 	oldImageValue: string[] | null | undefined,
 	newImageValue: string[] | null | undefined
 ): { value: string[] | null | undefined; adopted: boolean } {
-	// Old image not inspectable -> can't tell image-default from user override -> keep verbatim.
-	if (oldImageValue == null) return { value: containerValue, adopted: false };
-	const eq = (a: string[] | null | undefined, b: string[] | null | undefined) =>
-		JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-	// User overrode it (differs from the old image's baked value) -> keep the override.
-	if (!eq(containerValue, oldImageValue)) return { value: containerValue, adopted: false };
-	// Image-baked and untouched -> follow the new image. (Same value -> no-op, adopted:false.)
-	if (eq(newImageValue, oldImageValue)) return { value: containerValue, adopted: false };
-	return { value: newImageValue, adopted: true };
+	return rebaseImageDefault(containerValue, oldImageValue, newImageValue);
+}
+
+/**
+ * Rebase a container's Config.Healthcheck onto the new image, by the same value comparison.
+ * A container without a compose `healthcheck:` carries the OLD image's baked HEALTHCHECK in
+ * its flattened Config, so a verbatim recreate keeps checking the old image's command against
+ * the new image's filesystem - a moved or renamed probe target then reports a working container
+ * as unhealthy. The image and container inspect report Healthcheck in the identical shape
+ * (verified), so the serialized-value compare distinguishes an untouched image default from a
+ * real user override without normalization. Unknown old value -> keep verbatim.
+ */
+export function rebaseHealthcheck(
+	containerValue: Record<string, unknown> | null | undefined,
+	oldImageValue: Record<string, unknown> | null | undefined,
+	newImageValue: Record<string, unknown> | null | undefined
+): { value: Record<string, unknown> | null | undefined; adopted: boolean } {
+	return rebaseImageDefault(containerValue, oldImageValue, newImageValue);
 }
 
 /**

@@ -31,6 +31,7 @@
 	import { licenseStore } from '$lib/stores/license';
 	import { authStore, canAccess } from '$lib/stores/auth';
 	import { currentEnvironment } from '$lib/stores/environment';
+	import { enterEnvironment, multiScope } from '$lib/stores/environment-scope';
 	import { themeStore, onDarkModeChange } from '$lib/stores/theme';
 	import { lightThemes, darkThemes, fonts } from '$lib/themes';
 	import { EDITOR_THEMES } from '$lib/utils/editor-themes';
@@ -184,7 +185,7 @@
 		}
 		for (const env of environments) {
 			add(
-				{ id: `env:${env.id}`, group: G_ENV, label: env.name, keywords: 'environment', active: $currentEnvironment?.id === env.id },
+				{ id: `env:${env.id}`, group: G_ENV, label: env.name, keywords: 'environment', active: !$multiScope && $currentEnvironment?.id === env.id },
 				{ icon: Server, run: () => selectEnv(env), env }
 			);
 		}
@@ -372,13 +373,13 @@
 	}
 	function selectEnv(env: Environment) {
 		open = false;
-		currentEnvironment.set({ id: env.id, name: env.name });
+		enterEnvironment(env.id);
 	}
 	function selectStack(s: Stack) {
 		open = false;
 		// Switch to the stack's environment (the stacks page reads currentEnvironment, not
 		// the URL), then filter to the stack and expand it - same as clicking its name.
-		currentEnvironment.set({ id: s.envId, name: s.envName });
+		enterEnvironment(s.envId, true);
 		goto(`/stacks?env=${s.envId}&expand=${encodeURIComponent(s.name)}`);
 	}
 	function applyLightTheme(themeId: string) {
@@ -414,7 +415,7 @@
 			// target container (on another host) is never found. start/stop/restart just hit
 			// the API with ?env= and must NOT move the user off their current host.
 			if (container.envId) {
-				currentEnvironment.set({ id: container.envId, name: container.envName });
+				enterEnvironment(container.envId, true);
 			}
 			goto(`/${action === 'logs' ? 'logs' : 'terminal'}?container=${containerId}${envQuery}`);
 		} else {

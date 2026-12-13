@@ -1,18 +1,20 @@
 /**
- * Feature flags (opt-in, env-var gated).
+ * Feature flags (env-var gated).
  *
- * BETA GATE — REMOVE WHEN BACKUPS GOES GA.
- * The containers & stacks backup feature ships dark by default. Enable per
- * instance with FEAT_BACKUPS_ENABLED=true. Read once at boot.
+ * The containers & stacks backup feature is ON by default. Set
+ * FEAT_BACKUPS_ENABLED=false to disable it on an instance (hides the backup page,
+ * every /api/backup/* route, the scheduler recovery, and the backup permission,
+ * notification and settings surfaces). Read once at boot.
  *
- * To remove the gate when backups is GA:
- *   1. Delete this file.
+ * The gate machinery is kept so it can still be switched off. To retire it fully
+ * (always on, no opt-out):
+ *   1. Delete this flag.
  *   2. Delete the backups gate block in src/hooks.server.ts.
  *   3. Drop `backupsEnabled` from src/routes/+layout.server.ts.
  *   4. Drop the `feature` field / filter on the backups item in app-sidebar.svelte.
  *   5. Drop the BACKUPS_ENABLED guards in src/lib/server/scheduler/index.ts.
  */
-export const BACKUPS_ENABLED = process.env.FEAT_BACKUPS_ENABLED === 'true';
+export const BACKUPS_ENABLED = process.env.FEAT_BACKUPS_ENABLED !== 'false';
 
 /**
  * API docs (OpenAPI spec + Scalar viewer at /api/docs and /api/docs/ui).

@@ -10,6 +10,7 @@ import {
 	getAllAutoUpdateGitStacks,
 	getAllEnvUpdateCheckSettings,
 	getAllImagePruneSettings,
+	getAllBuildCachePruneSettings,
 	getBackupConfigs,
 	getBackupDestination,
 	getBackupDestinations,
@@ -23,7 +24,7 @@ import { getNextRun, getSystemSchedules } from '$lib/server/scheduler';
 import { getGlobalScannerDefaults, getScannerSettingsWithDefaults } from '$lib/server/scanner';
 import { authorize } from '$lib/server/authorize';
 import type { ScheduleInfo } from '../+server';
-import { filterByAccessibleEnv } from '$lib/server/env-scope-filter';
+import { visibleSchedules } from '$lib/server/schedule-visibility';
 import { containerActionScheduleRows } from '$lib/server/scheduled-actions-list';
 
 async function getSchedulesData(): Promise<ScheduleInfo[]> {
@@ -185,6 +186,44 @@ async function getSchedulesData(): Promise<ScheduleInfo[]> {
 		})
 	);
 	schedules.push(...imagePruneSchedules);
+
+	// Get build cache prune schedules
+	const buildCachePruneConfigs = await getAllBuildCachePruneSettings();
+	const buildCachePruneSchedules = await Promise.all(
+		buildCachePruneConfigs.map(async ({ envId, settings }) => {
+			const [env, lastExecution, recentExecutions, timezone] = await Promise.all([
+				getEnvironment(envId),
+				getLastExecutionForSchedule('build_cache_prune', envId),
+				getRecentExecutionsForSchedule('build_cache_prune', envId, 5),
+				getEnvironmentTimezone(envId)
+			]);
+			const isEnabled = settings.enabled ?? false;
+			const nextRun = isEnabled && settings.cronExpression ? getNextRun(settings.cronExpression, timezone) : null;
+
+			const description = settings.pruneMode === 'all'
+				? 'Prune all unused build cache'
+				: 'Prune dangling build cache only';
+
+			return {
+				id: envId,
+				type: 'build_cache_prune' as const,
+				name: `Prune build cache: ${env?.name || 'Unknown'}`,
+				entityName: env?.name || 'Unknown',
+				description,
+				environmentId: envId,
+				environmentName: env?.name ?? null,
+				enabled: isEnabled,
+				scheduleType: 'custom',
+				cronExpression: settings.cronExpression ?? null,
+				nextRun: nextRun?.toISOString() ?? null,
+				lastExecution: lastExecution ?? null,
+				recentExecutions,
+				isSystem: false,
+				pruneMode: settings.pruneMode
+			};
+		})
+	);
+	schedules.push(...buildCachePruneSchedules);
 
 	// Get backup schedules
 	const allBackupConfigs = await getBackupConfigs();
@@ -395,7 +434,7 @@ export const GET: RequestHandler = async ({ cookies }) => {
 			while (!initialDataSent && retryCount <= maxRetries && !controllerClosed) {
 				try {
 					// The same per-environment scoping as GET /api/schedules, re-read on every poll.
-					const schedules = filterByAccessibleEnv(await getSchedulesData(), await auth.getAccessibleEnvironmentIds());
+					const schedules = await visibleSchedules(auth, await getSchedulesData());
 
 					// Check if still connected before sending
 					if (controllerClosed) {
@@ -445,7 +484,7 @@ export const GET: RequestHandler = async ({ cookies }) => {
 				isPolling = true;
 				try {
 					// The same per-environment scoping as GET /api/schedules, re-read on every poll.
-					const schedules = filterByAccessibleEnv(await getSchedulesData(), await auth.getAccessibleEnvironmentIds());
+					const schedules = await visibleSchedules(auth, await getSchedulesData());
 					safeEnqueue(`event: schedules\ndata: ${JSON.stringify({ schedules })}\n\n`);
 				} catch (error) {
 					console.error('[Schedules Stream] Failed to get schedules during poll:', error);

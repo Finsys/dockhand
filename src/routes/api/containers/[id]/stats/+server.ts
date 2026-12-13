@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { getContainerStats, EnvironmentNotFoundError } from '$lib/server/docker';
+import { EnvironmentNotFoundError } from '$lib/server/docker';
+import { getContainerStatsWithCpu } from '$lib/server/container-stats-cache';
 import { authorize } from '$lib/server/authorize';
 import { hasEnvironments } from '$lib/server/db';
 import { validateDockerIdParam } from '$lib/server/docker-validation';
@@ -38,7 +39,7 @@ export const GET: RequestHandler = async ({ params, url, cookies }) => {
 	}
 
 	try {
-		const stats = await getContainerStats(params.id, envIdNum) as any;
+		const stats = await getContainerStatsWithCpu(params.id, envIdNum) as any;
 
 		const cpuPercent = calculateCpuPercent(stats);
 		const memory = calculateMemoryUsage(stats.memory_stats);

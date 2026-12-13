@@ -17,6 +17,7 @@ import {
 	buildSftpCredentialEntries,
 	buildSftpResticOptionArgs,
 	classifySftpKeygenExecutionError,
+	extractKeygenReason,
 	normalizeSftpPrivateKey,
 	SFTP_HELPER_KNOWN_HOSTS_FILE,
 	SFTP_HELPER_PRIVATE_KEY_FILE,
@@ -192,21 +193,70 @@ describe('SFTP credential validation and edit semantics', () => {
 		assert.equal(written[0], PRIVATE_KEY);
 		assert.equal(normalizeSftpPrivateKey(crlfWithoutFinalNewline), PRIVATE_KEY);
 
+		const logs: string[] = [];
 		assert.match(
-			validateSftpPrivateKey('-----BEGIN OPENSSH PRIVATE KEY-----\ninvalid\n-----END OPENSSH PRIVATE KEY-----', record, rejects) ?? '',
+			validateSftpPrivateKey('-----BEGIN OPENSSH PRIVATE KEY-----\ninvalid\n-----END OPENSSH PRIVATE KEY-----', record, rejects, (m) => logs.push(m)) ?? '',
 			/invalid or unsupported/
 		);
+		// The raw ssh-keygen output is logged server-side so the real reason is visible even
+		// though the client message is sanitized (closes the "nothing in the logs" gap).
+		assert.ok(logs.some((l) => l.includes('ssh-keygen rejected') && l.includes('invalid format')));
+	});
+
+	// ssh-keygen writes `Load key "<path>": <reason>`. The user sees <reason> so they can
+	// act on it, but never the server-side temp path embedded in the line.
+	it('surfaces the ssh-keygen reason without the temp-file path', () => {
+		assert.equal(
+			extractKeygenReason('Load key "/tmp/dockhand-sftp-key-abc/id": invalid format'),
+			'invalid format'
+		);
+		// Last meaningful line wins; warnings above it are ignored.
+		assert.equal(
+			extractKeygenReason('some warning\nLoad key "/tmp/x/id": error in libcrypto\n'),
+			'error in libcrypto'
+		);
+		// A line that is not the ssh-keygen shape is dropped, so no path can leak through.
+		assert.equal(extractKeygenReason('Permissions 0644 for /tmp/x/id are too open.'), null);
+		assert.equal(extractKeygenReason(''), null);
+
+		// Fallback: ssh-keygen sometimes prints the reason WITHOUT the `Load key` prefix
+		// (e.g. a bare libcrypto line). A known, path-free reason is still surfaced.
+		assert.equal(extractKeygenReason('error in libcrypto'), 'error in libcrypto');
+		// But a standalone line carrying a path is never surfaced.
+		assert.equal(extractKeygenReason('error in libcrypto reading /tmp/x/id'), null);
+
+		const noop = () => {};
+		const rejectsWithPath = () => ({
+			status: 255,
+			stderr: 'Load key "/tmp/dockhand-sftp-key-abc/id": invalid format',
+		});
+		const message = validateSftpPrivateKey(
+			'-----BEGIN OPENSSH PRIVATE KEY-----\ninvalid\n-----END OPENSSH PRIVATE KEY-----',
+			writeFileSync,
+			rejectsWithPath,
+			noop
+		) ?? '';
+		assert.match(message, /invalid or unsupported by OpenSSH: invalid format/);
+		assert.doesNotMatch(message, /tmp|dockhand-sftp-key/);
 	});
 
 	it('reports a passphrase-protected key distinctly', () => {
+		const noop = () => {};
 		const passphrase = () => ({ status: 255, stderr: 'Load key: incorrect passphrase supplied' });
-		assert.match(validateSftpPrivateKey(PRIVATE_KEY, writeFileSync, passphrase) ?? '', /must not be passphrase-protected/);
+		assert.match(validateSftpPrivateKey(PRIVATE_KEY, writeFileSync, passphrase, noop) ?? '', /must not be passphrase-protected/);
 	});
 
 	it('distinguishes ssh-keygen timeout, missing binary, and other execution failures', () => {
 		assert.match(classifySftpKeygenExecutionError(Object.assign(new Error(), { code: 'ETIMEDOUT' })), /timed out/);
 		assert.match(classifySftpKeygenExecutionError(Object.assign(new Error(), { code: 'ENOENT' })), /unavailable/);
 		assert.match(classifySftpKeygenExecutionError(Object.assign(new Error(), { code: 'EACCES' })), /could not be validated/);
+	});
+
+	it('logs the raw error when ssh-keygen cannot run at all', () => {
+		const logs: string[] = [];
+		const cannotRun = () => ({ error: Object.assign(new Error('spawnSync ssh-keygen ENOENT'), { code: 'ENOENT' }) });
+		assert.match(validateSftpPrivateKey(PRIVATE_KEY, writeFileSync, cannotRun, (m) => logs.push(m)) ?? '', /unavailable/);
+		assert.ok(logs.some((l) => l.includes('could not run ssh-keygen') && l.includes('ENOENT')));
 	});
 
 	it('removes the validation directory when writing the key fails', () => {
@@ -420,8 +470,9 @@ describe('the empty-private-key contract', () => {
 	it('validation rejects an empty key, so callers must not pass one', () => {
 		// ssh-keygen refuses an empty file; injected, since the test image has no OpenSSH.
 		const rejects = () => ({ status: 255, stderr: 'invalid format' });
-		assert.match(validateSftpPrivateKey('', writeFileSync, rejects) ?? '', /invalid or unsupported/);
-		assert.match(validateSftpPrivateKey('   ', writeFileSync, rejects) ?? '', /invalid or unsupported/);
+		const noop = () => {};
+		assert.match(validateSftpPrivateKey('', writeFileSync, rejects, noop) ?? '', /invalid or unsupported/);
+		assert.match(validateSftpPrivateKey('   ', writeFileSync, rejects, noop) ?? '', /invalid or unsupported/);
 	});
 
 	// All three routes that accept the field gate on `.trim()` before validating. The

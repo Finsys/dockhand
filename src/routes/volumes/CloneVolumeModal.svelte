@@ -1,4 +1,5 @@
 <script lang="ts">
+	import HeaderEnvPicker from '$lib/components/HeaderEnvPicker.svelte';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -76,6 +77,7 @@
 			<Dialog.Title class="flex items-center gap-2">
 				<Copy class="w-5 h-5" />
 				{m.volumes_clone_title()}
+				<HeaderEnvPicker value={envId ?? null} />
 			</Dialog.Title>
 			<Dialog.Description>
 				{m.volumes_clone_description({ name: volumeName })}

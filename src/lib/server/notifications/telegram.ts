@@ -1,5 +1,5 @@
 /** Telegram bot. tgram://bot_token/chat_id[:topic_id]. */
-import { escapeTelegramMarkdown, parseTelegramUrl } from '$lib/utils/notification-parsers';
+import { buildTelegramText, parseTelegramUrl } from '$lib/utils/notification-parsers';
 import { notificationFetch, drainResponse, type NotificationPayload, type NotificationResult } from './shared';
 
 export async function sendTelegram(appriseUrl: string, payload: NotificationPayload): Promise<NotificationResult> {
@@ -11,17 +11,13 @@ export async function sendTelegram(appriseUrl: string, payload: NotificationPayl
 	const { botToken, chatId, topicId } = parsed;
 	const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
 
-	const escapedTitle = escapeTelegramMarkdown(payload.title);
-	const escapedMessage = escapeTelegramMarkdown(payload.message);
-	const envTag = payload.environmentName ? ` [${escapeTelegramMarkdown(payload.environmentName)}]` : '';
-
 	try {
 		const response = await notificationFetch(url, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({
 				chat_id: chatId,
-				text: `*${escapedTitle}*${envTag}\n${escapedMessage}`,
+				text: buildTelegramText(payload.title, payload.message, payload.environmentName),
 				...(topicId ? { message_thread_id: topicId } : {}),
 				parse_mode: 'Markdown',
 				link_preview_options: {

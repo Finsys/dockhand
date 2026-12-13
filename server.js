@@ -25,11 +25,14 @@ const _log = console.log;
 const _error = console.error;
 const _warn = console.warn;
 const _info = console.info;
+const _debug = console.debug;
 const ts = () => new Date().toISOString();
 console.log = (...args) => _log(ts(), 'INFO ', ...args);
 console.info = (...args) => _info(ts(), 'INFO ', ...args);
 console.warn = (...args) => _warn(ts(), 'WARN ', ...args);
 console.error = (...args) => _error(ts(), 'ERROR', ...args);
+const debugLogging = (process.env.LOG_LEVEL || '').trim().toLowerCase() === 'debug';
+console.debug = debugLogging ? (...args) => _debug(ts(), 'DEBUG', ...args) : () => {};
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -474,7 +477,12 @@ async function handleTerminalConnection(ws, url, connId) {
 	const shell = url.searchParams.get('shell') || '/bin/sh';
 	const user = url.searchParams.get('user') || 'root';
 	const envIdParam = url.searchParams.get('envId');
-	const envId = envIdParam ? parseInt(envIdParam, 10) : undefined;
+	// Mirror of parseTerminalEnvId in src/lib/server/terminal-envid-core.ts (server.js
+	// runs against ./build and cannot import the TS); keep the two in sync. An
+	// environment id is a positive integer; anything else resolves to undefined, the
+	// one canonical "no environment" value the auth gate and the router both use.
+	const parsedEnvId = envIdParam ? parseInt(envIdParam, 10) : undefined;
+	const envId = Number.isInteger(parsedEnvId) && parsedEnvId > 0 ? parsedEnvId : undefined;
 
 	if (!containerId) {
 		ws.send(JSON.stringify({ type: 'error', message: 'No container ID' }));
@@ -518,6 +526,21 @@ async function handleTerminalConnection(ws, url, connId) {
 			}
 		} catch (err) {
 			console.error('[WS] exec permission check failed:', err);
+			ws.close(1011, 'internal error');
+			return;
+		}
+	}
+
+	// Dockhand's own container holds its database and keys: administrators only.
+	if (typeof globalThis.__refusesOwnContainerForUser === 'function') {
+		try {
+			if (await globalThis.__refusesOwnContainerForUser(ws.__auth, decodeURIComponent(containerId), envId)) {
+				ws.send(JSON.stringify({ type: 'error', message: 'Only an administrator can open a terminal in the Dockhand container' }));
+				ws.close(1008, 'own container');
+				return;
+			}
+		} catch (err) {
+			console.error('[WS] own-container check failed:', err);
 			ws.close(1011, 'internal error');
 			return;
 		}

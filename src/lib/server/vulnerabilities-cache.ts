@@ -43,6 +43,17 @@ export interface CacheEntry {
 	meta?: VulnerabilitiesMeta;
 }
 
+/** A merged+sorted multi-env finding set with its severity counts, memoized per scope+query. */
+export interface MergedView {
+	at: number;
+	view: Finding[];
+	counts: { critical: number; high: number; medium: number; low: number };
+}
+// Keyed by the scope's sorted env ids + the query view key. Bounded by MAX_VIEWS and the
+// cache TTL, and cleared wholesale on any invalidation (a scan in one env can change any
+// merged set that includes it; the map is small and short-lived, so clearing all is cheap).
+export const mergedViewCache = new Map<string, MergedView>();
+
 // Keyed by envId. The null-environment ("local"/default) is keyed as 0 since the
 // dashboard aggregation only ever runs for a concrete numeric env id.
 export const aggregateCache = new Map<number, CacheEntry>();
@@ -103,6 +114,9 @@ export function invalidateVulnerabilitiesCache(envIdNum?: number | null): void {
 	// findings one below, and the epoch bumped so a build already past that point
 	// discards its now-stale answer instead of installing it with a fresh window.
 	bumpMetaEpoch(envIdNum);
+	// A scan in any one env can change any merged multi-env set that includes it, and the
+	// key does not cheaply reveal which; the cache is small and TTL-short, so drop it all.
+	mergedViewCache.clear();
 	if (envIdNum === undefined || envIdNum === null) {
 		metaCache.clear();
 		metaInflight.clear();

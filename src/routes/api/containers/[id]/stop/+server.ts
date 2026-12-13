@@ -3,6 +3,8 @@ import { stopContainer, inspectContainer } from '$lib/server/docker';
 import { authorize } from '$lib/server/authorize';
 import { auditContainer } from '$lib/server/audit';
 import { validateDockerIdParam } from '$lib/server/docker-validation';
+import { isOwnContainer } from '$lib/server/own-container-guard';
+import { OWN_CONTAINER_REFUSED } from '$lib/server/own-container-core';
 import type { RequestHandler } from './$types';
 
 /**
@@ -16,6 +18,7 @@ import type { RequestHandler } from './$types';
  * resp-200-example: {"success":true}
  * resp-403: Permission denied, or (enterprise) no access to the requested environment
  * resp-404: Container not found
+ * resp-409: The container is the Dockhand container itself
  * resp-500: Failed to stop the container
  */
 export const POST: RequestHandler = async (event) => {
@@ -36,6 +39,11 @@ export const POST: RequestHandler = async (event) => {
 	// Environment access check (enterprise only)
 	if (envIdNum && auth.isEnterprise && !await auth.canAccessEnvironment(envIdNum)) {
 		return json({ error: 'Access denied to this environment' }, { status: 403 });
+	}
+
+	// The request runs inside that container, so stopping or recreating it would end halfway.
+	if (await isOwnContainer(params.id, envIdNum)) {
+		return json({ error: OWN_CONTAINER_REFUSED }, { status: 409 });
 	}
 
 	try {

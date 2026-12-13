@@ -5,6 +5,7 @@ import { isSafeWebhookUrl } from '$lib/server/url-safety';
 import { getTemplateSources, type TemplateSource } from '$lib/server/templates';
 import { getAs93Slugs, resolveAs93Url } from '$lib/server/as93-slugs';
 import { dedupeTemplateIds } from '$lib/utils/template-dedupe';
+import { resolveProjectUrl, resolveLinuxServerProjectUrl } from '$lib/utils/template-project-url-core';
 
 export interface TemplateItem {
 	id: string;
@@ -32,42 +33,9 @@ export interface TemplateItem {
 	detailsUrl?: string;
 }
 
-/**
- * Best-effort first-URL extraction from a template's description or note.
- * Order matters: markdown link first, then HTML href, then a bare URL.
- */
-function extractFirstUrl(text: string | undefined | null): string | null {
-	if (!text) return null;
-	const md = text.match(/\[[^\]]+\]\((https?:\/\/[^)]+)\)/);
-	if (md) return md[1];
-	const html = text.match(/<a\s+[^>]*href=["']([^"']+)["']/i);
-	if (html) return html[1];
-	const plain = text.match(/(https?:\/\/[^\s<>"')]+)/);
-	if (plain) return plain[1];
-	return null;
-}
-
-/**
- * Resolve the "Project" URL surfaced on the card.
- * Priority:
- *   1. URL embedded in `description` — LSIO-style templates have a markdown
- *      link to the actual project repo here, which is what users want most.
- *   2. URL embedded in `note` — Portainer v3 catalogs often put a homepage
- *      link in the install notes.
- *   3. `maintainer` field — Lissy93's templates carry a per-template
- *      maintainer URL; not always the project itself but usually close.
- *   4. `repository.url` — only for stack-type templates, points to the repo
- *      hosting the compose file (closest thing we have).
- */
-function resolveProjectUrl(entry: any, description: string, note: string): string | undefined {
-	return (
-		extractFirstUrl(description) ||
-		extractFirstUrl(note) ||
-		(typeof entry.maintainer === 'string' ? entry.maintainer.trim() : null) ||
-		(entry.repository && typeof entry.repository.url === 'string' ? entry.repository.url : null) ||
-		undefined
-	);
-}
+// Project-URL resolution (extractFirstUrl/resolveProjectUrl + the LSIO variant)
+// lives in template-project-url-core.ts so it is unit-testable; it also enforces
+// the http(s)/relative scheme policy on the feed-controlled value.
 
 // Server-side cache: url → { data, fetchedAt }
 const cache = new Map<string, { data: TemplateItem[]; fetchedAt: number }>();
@@ -135,11 +103,7 @@ function normalizeLinuxServerTemplate(entry: any): TemplateItem | null {
 	if (!entry.name || entry.deprecated) return null;
 
 	const description = entry.description || '';
-	// LSIO fleet entries sometimes carry a project_url; prefer it over regex sniffing.
-	const projectUrl =
-		(typeof entry.project_url === 'string' && entry.project_url) ||
-		extractFirstUrl(description) ||
-		`https://github.com/linuxserver/docker-${entry.name}`;
+	const projectUrl = resolveLinuxServerProjectUrl(entry, description);
 
 	return {
 		id: hashId('LinuxServer.io', entry.name),

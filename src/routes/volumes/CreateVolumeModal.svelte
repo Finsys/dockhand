@@ -3,6 +3,7 @@
 </script>
 
 <script lang="ts">
+	import { initialEnvPick } from '$lib/utils/env-pick-core';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import * as Select from '$lib/components/ui/select';
 	import { Label } from '$lib/components/ui/label';
@@ -31,7 +32,9 @@
 		{ value: '4.2', label: 'NFSv4.2' }
 	];
 
-	import { currentEnvironment, appendEnvParam } from '$lib/stores/environment';
+	import { appendEnvParam } from '$lib/stores/environment';
+	import { environmentsInScope, fallbackEnv } from '$lib/stores/environment-scope';
+	import HeaderEnvPicker from '$lib/components/HeaderEnvPicker.svelte';
 	import { focusFirstInput } from '$lib/utils';
 	import { m } from '$lib/paraglide/messages.js';
 
@@ -42,6 +45,14 @@
 	}
 
 	let { open = $bindable(), onClose, onSuccess }: Props = $props();
+
+	// In the multi-environment view the volume has to land in a chosen environment;
+	// default to the current one. The header picker renders only when several
+	// environments are in scope, so this stays invisible in the single view.
+	let targetEnvId = $state<number | null>(null);
+	$effect(() => {
+		if (open && targetEnvId == null) targetEnvId = initialEnvPick($environmentsInScope, null, $fallbackEnv?.id) ?? $fallbackEnv?.id ?? null;
+	});
 
 	// Form state
 	let name = $state('');
@@ -108,6 +119,7 @@
 		showAdditionalOpts = false;
 		error = '';
 		errors = {};
+		targetEnvId = null;
 	}
 
 	async function handleCreate() {
@@ -132,7 +144,7 @@
 		error = '';
 
 		try {
-			const envId = $currentEnvironment?.id ?? null;
+			const envId = targetEnvId ?? $fallbackEnv?.id ?? null;
 
 			// Build driverOpts based on driver type
 			const driverOptsObj: Record<string, string> = {};
@@ -217,7 +229,10 @@
 <Dialog.Root bind:open onOpenChange={(isOpen) => { if (isOpen) focusFirstInput(); handleOpenChange(isOpen); }}>
 	<Dialog.Content class="max-w-2xl">
 		<Dialog.Header>
-			<Dialog.Title>{m.volumes_create_volume()}</Dialog.Title>
+			<Dialog.Title class="flex items-center gap-1.5 flex-wrap">
+				{m.volumes_create_volume()}
+				<HeaderEnvPicker bind:value={targetEnvId} choices={$environmentsInScope} />
+			</Dialog.Title>
 		</Dialog.Header>
 
 		<div class="space-y-4">

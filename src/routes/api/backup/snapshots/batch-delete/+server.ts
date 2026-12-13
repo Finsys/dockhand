@@ -51,7 +51,7 @@ export const POST: RequestHandler = async (event) => {
 	const accessible: string[] = [];
 	const skippedByEnv: string[] = [];
 	for (const id of snapshotIds) {
-		const denied = await guardSnapshotEnvAccess(auth, destinationId, id);
+		const denied = await guardSnapshotEnvAccess(auth, destinationId, id, 'manage');
 		if (denied) skippedByEnv.push(id);
 		else accessible.push(id);
 	}

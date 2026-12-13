@@ -7,6 +7,7 @@ import { describe, test, expect, afterEach } from 'bun:test';
 import { splitBasicAuth } from '../src/lib/server/notifications/shared';
 import { sendApprise } from '../src/lib/server/notifications/apprise';
 import { sendGenericWebhook } from '../src/lib/server/notifications/generic-webhook';
+import { sendTelegram } from '../src/lib/server/notifications/telegram';
 
 const basic = (creds: string) => `Basic ${Buffer.from(creds).toString('base64')}`;
 
@@ -135,5 +136,53 @@ describe('an @ inside the password', () => {
 			host: 'host.example.com',
 			authHeader: basic('u:a@b@c')
 		});
+	});
+});
+
+describe('generic webhook payload', () => {
+	const realFetch = globalThis.fetch;
+	afterEach(() => {
+		globalThis.fetch = realFetch;
+	});
+
+	test('the environment is appended to the title, as on every other channel, and kept in its own field', async () => {
+		let body: Record<string, unknown> = {};
+		globalThis.fetch = (async (_input: string | URL, init?: RequestInit) => {
+			body = JSON.parse(String(init?.body));
+			return new Response('ok', { status: 200 });
+		}) as typeof fetch;
+		await sendGenericWebhook('json://hooks.example.com/in', { title: 'Containers updated', message: 'm', environmentName: 'minipc' });
+		expect(body.title).toBe('Containers updated [minipc]');
+		expect(body.environment).toBe('minipc');
+	});
+
+	test('no tag without an environment', async () => {
+		let body: Record<string, unknown> = {};
+		globalThis.fetch = (async (_input: string | URL, init?: RequestInit) => {
+			body = JSON.parse(String(init?.body));
+			return new Response('ok', { status: 200 });
+		}) as typeof fetch;
+		await sendGenericWebhook('json://hooks.example.com/in', { title: 'License expiring', message: 'm' });
+		expect(body.title).toBe('License expiring');
+		expect(body.environment).toBeNull();
+	});
+});
+
+describe('telegram message', () => {
+	const realFetch = globalThis.fetch;
+	afterEach(() => {
+		globalThis.fetch = realFetch;
+	});
+
+	test('sends the environment as an escaped tag after the bold title', async () => {
+		let body: Record<string, unknown> = {};
+		globalThis.fetch = (async (_input: string | URL, init?: RequestInit) => {
+			body = JSON.parse(String(init?.body));
+			return new Response('{}', { status: 200 });
+		}) as typeof fetch;
+		const result = await sendTelegram('tgram://123:abc/456', { title: 'Containers updated', message: 'm', environmentName: 'minipc' });
+		expect(result.success).toBe(true);
+		expect(body.text).toBe('*Containers updated* \\[minipc]\nm');
+		expect(body.parse_mode).toBe('Markdown');
 	});
 });

@@ -8,6 +8,7 @@
  * jsonError), so response shape stays each endpoint's choice.
  */
 import { authorize } from '$lib/server/authorize';
+import { parseEnvList, filterAccessibleEnvs } from '$lib/server/vuln-access-core';
 import type { Cookies } from '@sveltejs/kit';
 
 export interface VulnAccess {
@@ -40,4 +41,32 @@ export async function authorizeVulnAccess(cookies: Cookies, url: URL): Promise<V
 		return { envIdNum, authEnabled: auth.authEnabled, denied: { message: 'Access denied to this environment', status: 403 } };
 	}
 	return { envIdNum, authEnabled: auth.authEnabled };
+}
+
+export interface VulnAccessMulti {
+	/** The subset of the requested environments the caller may read, in request order. */
+	envIds: number[];
+	/** Present when the request itself is malformed; { message, status } for the caller. */
+	denied?: { message: string; status: number };
+}
+
+/**
+ * Access check for the multi-environment vulnerability endpoints. Parses a comma-separated
+ * `env` list and keeps only the environments the caller may read: the same images:view +
+ * (enterprise) canAccessEnvironment guard runs PER env, and an env that fails is DROPPED,
+ * not 403'd - so a mixed list never leaks a denied env and never fails the whole request
+ * because one env is out of scope. Only a malformed token (not an integer) is a 400.
+ */
+export async function authorizeVulnAccessMulti(cookies: Cookies, url: URL): Promise<VulnAccessMulti> {
+	const auth = await authorize(cookies);
+
+	const { ids, invalid } = parseEnvList(url.searchParams.get('env'));
+	if (invalid) return { envIds: [], denied: { message: 'Invalid env', status: 400 } };
+
+	const envIds = await filterAccessibleEnvs(ids, async (id) => {
+		if (auth.authEnabled && !(await auth.can('images', 'view', id))) return false;
+		if (auth.isEnterprise && !(await auth.canAccessEnvironment(id))) return false;
+		return true;
+	});
+	return { envIds };
 }

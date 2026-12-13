@@ -186,6 +186,35 @@ function formatValue(val: any): any {
 }
 
 /**
+ * Mask the values of a container inspect's secret-bearing fields (Config.Env,
+ * Config.Labels) so a recreate config-diff log reports keys added or removed without
+ * printing values (a change to a value alone is not reported) - the flattened Config.Env carries provider-injected and
+ * secret-store values that never pass through .env parsing. Keys, ordering and
+ * structure are preserved; only values become '***'. Returns the input untouched
+ * when it isn't the expected shape (defensive, never throws).
+ */
+export function maskInspectSecretsForDiff(inspect: any): any {
+	if (!inspect || typeof inspect !== 'object' || Array.isArray(inspect)) return inspect;
+	const config = inspect.Config;
+	if (!config || typeof config !== 'object') return inspect;
+
+	const maskedConfig: Record<string, any> = { ...config };
+	if (Array.isArray(config.Env)) {
+		maskedConfig.Env = config.Env.map((entry: any) => {
+			if (typeof entry !== 'string') return entry;
+			const eq = entry.indexOf('=');
+			return eq === -1 ? entry : `${entry.slice(0, eq)}=***`;
+		});
+	}
+	if (config.Labels && typeof config.Labels === 'object' && !Array.isArray(config.Labels)) {
+		const maskedLabels: Record<string, any> = {};
+		for (const key of Object.keys(config.Labels)) maskedLabels[key] = '***';
+		maskedConfig.Labels = maskedLabels;
+	}
+	return { ...inspect, Config: maskedConfig };
+}
+
+/**
  * Deep-diff two objects recursively, returning all paths that differ.
  * Used for comparing container inspect snapshots before and after recreation.
  */

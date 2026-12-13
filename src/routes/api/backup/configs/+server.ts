@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
-import { requireBackups } from '$lib/server/backups/route-guards';
+import { requireBackups, backupsAllowedIn } from '$lib/server/backups/route-guards';
 import { auditBackup } from '$lib/server/audit';
 import {
 	getBackupConfigs,
@@ -38,16 +38,12 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		environmentId
 	});
 
-	// (audit #40) Enterprise env scoping — the LIST read path never filtered by
-	// accessible environments, leaking configs (targetName, destination, schedule,
-	// status) for envs the caller can't access. getAccessibleEnvironmentIds()
-	// returns null when the caller can see everything.
+	// Enterprise: only configs of environments where the caller may view backups, not merely reach.
 	if (auth.isEnterprise) {
-		const allowed = await auth.getAccessibleEnvironmentIds();
-		if (allowed !== null) {
-			const allowedSet = new Set(allowed);
-			configs = configs.filter((c: any) => c.environmentId == null || allowedSet.has(c.environmentId));
-		}
+		const envIds = [...new Set(configs.map((c: any) => c.environmentId).filter((id: unknown): id is number => typeof id === 'number'))];
+		const allowed = new Set<number>();
+		for (const id of envIds) if (await backupsAllowedIn(auth, 'view', id)) allowed.add(id);
+		configs = configs.filter((c: any) => c.environmentId == null || allowed.has(c.environmentId));
 	}
 
 	return json(configs);
@@ -63,7 +59,7 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
  * body-example: {"destinationId":3,"targetName":"nextcloud","type":"container","environmentId":1,"enabled":true,"allVolumes":true,"stopBeforeBackup":false,"schedule":"0 3 * * *","retention":{"keepDaily":7,"keepWeekly":4}}
  * resp-201: The created backup configuration object
  * resp-400: Invalid input — missing destinationId/targetName, invalid targetName, invalid cron expression, invalid retention, or a local repository paired with a remote environment / non-backupable stack
- * resp-403: Access denied to the requested environment (enterprise)
+ * resp-403: Access denied to the requested environment, or no backups:manage in it (enterprise)
  * resp-500: Failed to create the backup configuration (persistence error)
  */
 export const POST: RequestHandler = async (event) => {
@@ -97,7 +93,7 @@ export const POST: RequestHandler = async (event) => {
 	}
 
 	// Environment access check (enterprise RBAC)
-	if (body.environmentId && auth.isEnterprise && !await auth.canAccessEnvironment(body.environmentId)) {
+	if (body.environmentId && auth.isEnterprise && !await backupsAllowedIn(auth, 'manage', body.environmentId)) {
 		return json({ error: 'Access denied to this environment' }, { status: 403 });
 	}
 

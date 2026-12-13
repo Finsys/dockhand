@@ -13,6 +13,14 @@ export function escapeTelegramMarkdown(text: string): string {
 		.replace(/\[/g, '\\[');  // Opening bracket (link)
 }
 
+/** Telegram (legacy Markdown) message text: bold title, the environment tag, then the message.
+ *  The tag's own "[" is escaped so it is not read as a link and dropped; escaping "]"
+ *  would leave a visible backslash. */
+export function buildTelegramText(title: string, message: string, environmentName?: string): string {
+	const envTag = environmentName ? ` \\[${escapeTelegramMarkdown(environmentName)}]` : '';
+	return `*${escapeTelegramMarkdown(title)}*${envTag}\n${escapeTelegramMarkdown(message)}`;
+}
+
 export function parseTelegramUrl(url: string): { botToken: string; chatId: string; topicId?: number } | null {
 	const match = url.match(/^tgram:\/\/([^/]+)\/([^:\/]+)(?::(\d+))?$/);
 	if (!match) return null;

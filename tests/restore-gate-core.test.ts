@@ -5,7 +5,7 @@
  */
 import { describe, test, expect } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { countTargetsWithData, overwriteAckReachable } from '../src/lib/utils/restore-gate-core';
+import { countTargetsWithData, overwriteAckReachable, renamedVolumeBreaksRecreate } from '../src/lib/utils/restore-gate-core';
 
 describe('countTargetsWithData', () => {
 	test('counts only targets that hold data', () => {
@@ -73,5 +73,50 @@ describe('the gate wiring in RestoreModal', () => {
 	test('the acknowledgement resets when the preview is recomputed', () => {
 		const effect = source.slice(source.indexOf('targetPreviewSeq++'));
 		expect(effect.slice(0, 600)).toContain('overwriteAck = false');
+	});
+});
+
+describe('renamedVolumeBreaksRecreate', () => {
+	test('a renamed named volume breaks recreate', () => {
+		expect(renamedVolumeBreaksRecreate([
+			{ destKind: 'volume', dest: 'cloned_data', origName: 'myapp_data' }
+		])).toBe(true);
+	});
+
+	test('a named volume kept at its original name does not', () => {
+		expect(renamedVolumeBreaksRecreate([
+			{ destKind: 'volume', dest: 'myapp_data', origName: 'myapp_data' }
+		])).toBe(false);
+		// Whitespace only is not a rename.
+		expect(renamedVolumeBreaksRecreate([
+			{ destKind: 'volume', dest: '  myapp_data  ', origName: 'myapp_data' }
+		])).toBe(false);
+	});
+
+	test('a re-pointed bind breaks recreate, a bind kept in place does not', () => {
+		expect(renamedVolumeBreaksRecreate([
+			{ destKind: 'path', dest: '/srv/new-location', origName: '/srv/old-location' }
+		])).toBe(true);
+		expect(renamedVolumeBreaksRecreate([
+			{ destKind: 'path', dest: '/srv/old-location', origName: '/srv/old-location' }
+		])).toBe(false);
+	});
+
+	test('a named volume restored to a host path breaks recreate', () => {
+		expect(renamedVolumeBreaksRecreate([
+			{ destKind: 'path', dest: '/srv/data', origName: 'myapp_data' }
+		])).toBe(true);
+	});
+
+	test('one renamed volume among safe rows still trips the gate', () => {
+		expect(renamedVolumeBreaksRecreate([
+			{ destKind: 'volume', dest: 'kept', origName: 'kept' },
+			{ destKind: 'path', dest: '/srv/x', origName: '/srv/x' },
+			{ destKind: 'volume', dest: 'renamed_now', origName: 'was_this' }
+		])).toBe(true);
+	});
+
+	test('no rows -> safe', () => {
+		expect(renamedVolumeBreaksRecreate([])).toBe(false);
 	});
 });

@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
-import { requireBackups } from '$lib/server/backups/route-guards';
+import { requireBackups, backupsAllowedIn } from '$lib/server/backups/route-guards';
 import { auditRestore } from '$lib/server/audit';
 import { cancelRestore } from '$lib/server/backups';
 import { isValidSnapshotId } from '$lib/server/backups/helpers';
@@ -39,7 +39,7 @@ export const POST: RequestHandler = async (event) => {
 		typeof body.environmentId === 'number' ? body.environmentId : undefined;
 
 	// Enforce environment-scoped access when targeting a specific env.
-	if (environmentId && auth.isEnterprise && !await auth.canAccessEnvironment(environmentId)) {
+	if (environmentId && auth.isEnterprise && !await backupsAllowedIn(auth, 'manage', environmentId)) {
 		return json({ error: 'Environment access denied' }, { status: 403 });
 	}
 

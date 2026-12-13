@@ -1,5 +1,70 @@
 [
   {
+    "version": "1.0.61",
+    "date": "2026-12-10",
+    "comingSoon": false,
+    "changes": [
+      { "type": "feature", "text": "view containers, stacks, images, volumes and networks from multiple environments in one view" },
+      { "type": "feature", "text": "container and stack backups are enabled by default; set FEAT_BACKUPS_ENABLED=false to turn them off" },
+      { "type": "fix", "text": "batch and scheduled updates no longer fail for containers on the default bridge network with alias (#1957)" },
+      { "type": "fix", "text": "shows the ssh-keygen reason when an SFTP backup private key is rejected (#1981)" },
+      { "type": "fix", "text": "the SSO role-mapping claim field (groups vs roles) is editable in the provider form, for Azure AD app roles" },
+      { "type": "fix", "text": "scheduled and batch updates follow the new image's command and healthcheck (#1985)" },
+      { "type": "fix", "text": "container CPU on Podman matches podman stats instead of reading 10-15x too high (#1975)" },
+      { "type": "feature", "text": "faster containers and images lists and shared container stats, for hosts with thousands of containers" },
+      { "type": "fix", "text": "accurate dashboard top containers and CPU tile on hosts with thousands of containers and on Podman" },
+      { "type": "fix", "text": "image pull, push and copy work with a registry saved without https:// (#1990)" },
+      { "type": "fix", "text": "secret values no longer appear in the container recreation diff log during auto-update (#1992)" },
+      { "type": "fix", "text": "compose file content is logged only with LOG_LEVEL=debug" },
+      { "type": "fix", "text": "validate an SFTP backup SSH key when the container runs under a UID not in /etc/passwd, such as on TrueNAS (#1993)" },
+      { "type": "fix", "text": "DISABLE_EVENTS and DISABLE_METRICS work on their own again, and the per-environment activity toggle stops event collection" },
+      { "type": "fix", "text": "notifications show the environment name once, and Telegram keeps its brackets (#2000)" },
+      { "type": "fix", "text": "webhook and Zabbix notification titles include the environment, like the other channels" }
+    ],
+    "imageTag": "fnsys/dockhand:v1.0.61"
+  },
+  {
+    "version": "1.0.60",
+    "date": "2026-11-28",
+    "changes": [
+      { "type": "feature", "text": "re-pull a container's image from the edit modal (#1943, PR#1943, @vgezer)" },
+      { "type": "feature", "text": "Bitwarden inline references with bws://<secret-UUID> (PR#1952, @tuvokian)" },
+      { "type": "feature", "text": "EXTRA_STACK_ROOTS authorizes stack directories kept outside DATA_DIR (#1964)" },
+      { "type": "feature", "text": "prune the Docker build cache from the images page and on a per-environment schedule (#1937)" },
+      { "type": "feature", "text": "update a service's image tag in the compose file from the version popup (#1830, PR#1961, @OlliWare)" },
+      { "type": "feature", "text": "Italian interface translation" },
+      { "type": "feature", "text": "Dutch interface translation" },
+      { "type": "fix", "text": "host CPU is no longer underreported for Hawser edge environments (#1969)" },
+      { "type": "fix", "text": "clears a removed git stack env override from the local .env.dockhand (#1888, PR#1949, @Totopo27)" },
+      { "type": "fix", "text": "marking a variable as secret removes the stale plain-value .env from a Hawser host (#1954)" },
+      { "type": "fix", "text": "batch and scheduled updates no longer fail for containers on the default bridge network (#1957, PR#1958, @raetha)" },
+      { "type": "fix", "text": "newer-version count reflects the installed build, not the pinned tag (#1880)" },
+      { "type": "fix", "text": "serializes concurrent scans of the same scanner type so Trivy no longer fails on database lock errors (#1970)" },
+      { "type": "fix", "text": "an offline Hawser environment no longer floods the log with per-cycle connection errors (#1966, #1739)" },
+      { "type": "fix", "text": "a forced stack removal warns when compose down failed and volumes may be left behind (#1968)" },
+      { "type": "fix", "text": "a stack recreate no longer restarts every container afterwards, which killed network_mode: service dependents mid-startup (#1873)" }
+    ],
+    "imageTag": "fnsys/dockhand:v1.0.60"
+  },
+  {
+    "version": "1.0.59",
+    "date": "2026-11-22",
+    "changes": [
+      { "type": "feature", "text": "vulnerability counts per container, image or stack in one API call (#1916, PR#1923, @raetha)" },
+      { "type": "feature", "text": "Bulgarian interface translation (PR#1919, @Bare7a)" },
+      { "type": "feature", "text": "Japanese interface translation (PR#1931, @HUNTER-TA)" },
+      { "type": "feature", "text": "container updates show on the Activity page (#1864, PR#1865, @peremunoz)" },
+      { "type": "fix", "text": "poll mode no longer misses container events between polls (#1886, PR#1922, @raetha)" },
+      { "type": "fix", "text": "Dockhand's own helper containers (scanners, backup helpers) no longer show in container lists (#1911, PR#1921, @raetha)" },
+      { "type": "fix", "text": "the compose editor shows the variable badge for a ${VAR} that follows escaped $$ (#1926)" },
+      { "type": "fix", "text": "scheduled and batch updates restore a missing compose service alias, so service-name DNS in the stack works again (#1928)" },
+      { "type": "fix", "text": "stack deploys retry an image pull the registry rate-limits, as container updates do (#1551)" },
+      { "type": "fix", "text": "additional permission and environment-variable hardening across settings and compose validation" },
+      { "type": "fix", "text": "update Node.js to 24.22.3 and docker-compose to 5.7.1-r1 for security fixes" }
+    ],
+    "imageTag": "fnsys/dockhand:v1.0.59"
+  },
+  {
     "version": "1.0.58",
     "date": "2026-11-16",
     "changes": [

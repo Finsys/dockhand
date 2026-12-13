@@ -443,9 +443,9 @@
 </svelte:head>
 
 <div class="container mx-auto p-6">
-	<div class="flex items-center gap-3 mb-6">
+	<div class="flex items-center gap-3 mb-6 empty:mb-0">
 		<PageHeader icon={User} title={m.profile_title()} showConnection={false}>
-			<p class="text-muted-foreground text-sm">{m.profile_subtitle()}</p>
+			<span class="text-muted-foreground text-sm">{m.profile_subtitle()}</span>
 		</PageHeader>
 	</div>
 

@@ -5,6 +5,9 @@ import { authorize } from '$lib/server/authorize';
 import { auditContainer } from '$lib/server/audit';
 import { removePendingContainerUpdate, renameScheduledContainerAction } from '$lib/server/db';
 import { validateDockerIdParam } from '$lib/server/docker-validation';
+import { recordContainerUpdateActivity } from '$lib/server/scheduler/tasks/container-update';
+import { isOwnContainer } from '$lib/server/own-container-guard';
+import { OWN_CONTAINER_REFUSED } from '$lib/server/own-container-core';
 import type { RequestHandler } from './$types';
 
 /**
@@ -21,6 +24,7 @@ import type { RequestHandler } from './$types';
  * resp-200-example: {"success":true,"id":"3f4a1c2b9d8e"}
  * resp-403: Permission denied
  * resp-404: Container not found
+ * resp-409: The container is the Dockhand container itself
  * resp-500: Failed to update the container (e.g. the image pull or recreation failed)
  */
 export const POST: RequestHandler = async (event) => {
@@ -36,6 +40,11 @@ export const POST: RequestHandler = async (event) => {
 	// Permission check with environment context (update requires create permission)
 	if (auth.authEnabled && !await auth.can('containers', 'create', envIdNum)) {
 		return json({ error: 'Permission denied' }, { status: 403 });
+	}
+
+	// The request runs inside that container, so stopping or recreating it would end halfway.
+	if (await isOwnContainer(params.id, envIdNum)) {
+		return json({ error: OWN_CONTAINER_REFUSED }, { status: 409 });
 	}
 
 	const warnings: PullWarning[] = [];
@@ -96,6 +105,15 @@ export const POST: RequestHandler = async (event) => {
 				// Ignore errors - record may not exist
 			});
 		}
+
+		const activityError = await recordContainerUpdateActivity({
+			envId: envIdNum,
+			containerId: container.id,
+			containerName: options.name || oldName || container.id,
+			image: options.image,
+			labels: options.labels
+		});
+		if (activityError) console.warn(`Failed to log container update activity event (update stands): ${activityError}`);
 
 		// Audit log - include full options to see what was modified
 		await auditContainer(event, 'update', container.id, options.name, envIdNum, { ...options, startAfterUpdate });

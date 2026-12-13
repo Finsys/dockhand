@@ -36,6 +36,8 @@
 		scanning?: boolean;
 		onSelect: (path: string, name: string) => void;
 		onClose: () => void;
+		/** Optional content rendered inline after the title (e.g. an environment picker). */
+		headerExtra?: import('svelte').Snippet;
 	}
 
 	let {
@@ -51,7 +53,8 @@
 		onScanDirectory,
 		scanning = false,
 		onSelect,
-		onClose
+		onClose,
+		headerExtra
 	}: Props = $props();
 
 	let currentPath = $state<string | null>(null);
@@ -294,6 +297,7 @@
 					<svelte:component this={icon} class="w-5 h-5" />
 				{/if}
 				{title}
+				{#if headerExtra}{@render headerExtra()}{/if}
 			</Dialog.Title>
 			{#if description}
 				<Dialog.Description>{description}</Dialog.Description>

@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
-import { requireBackups } from '$lib/server/backups/route-guards';
+import { requireBackups, denyDestinationOutsideScope } from '$lib/server/backups/route-guards';
 import { auditBackupDestination } from '$lib/server/audit';
 import {
 	getBackupDestination,
@@ -73,7 +73,7 @@ export const GET: RequestHandler = async ({ params, cookies }) => {
  *
  * @openapi
  * summary: Update a backup destination, re-validating repository and flags when supplied and re-registering maintenance schedules when policies change
- * description: Permission denial (403, "backups:manage") is produced by the shared requireBackups route guard.
+ * description: Permission denial (403) is produced by the shared route guards - backups:manage, needed in every environment whose configs use this destination (enterprise).
  * path: id:integer! Backup destination id (from GET /api/backup/destinations)
  * body: {name:string, repository:string, password:string, envVars:{}, flags:string, backupFlags:string, restoreFlags:string, hostPath:string, cacert:string, tlsClientCert:string, sshPrivateKey:string, sshKnownHosts:string, policies:string}
  * body-example: {"name":"S3 Offsite (renamed)","policies":"{\"pruneEnabled\":true,\"pruneSchedule\":\"0 0 1 * *\"}"}
@@ -91,6 +91,8 @@ export const PUT: RequestHandler = async (event) => {
 
 	const id = parseInt(params.id);
 	if (isNaN(id)) return json({ error: 'Invalid ID' }, { status: 400 });
+	const outOfScope = await denyDestinationOutsideScope(auth, id);
+	if (outOfScope) return outOfScope;
 
 	const existing = await getBackupDestination(id);
 	if (!existing) return json({ error: 'Destination not found' }, { status: 404 });
@@ -199,7 +201,7 @@ export const PUT: RequestHandler = async (event) => {
  *
  * @openapi
  * summary: Delete a backup destination and unregister all its maintenance and dependent backup-config schedules
- * description: Permission denial (403, "backups:manage") is produced by the shared requireBackups route guard.
+ * description: Permission denial (403) is produced by the shared route guards - backups:manage, needed in every environment whose configs use this destination (enterprise).
  * path: id:integer! Backup destination id (from GET /api/backup/destinations)
  * resp-200: Returns { success: true } once the destination is deleted
  * resp-200-example: {"success":true}
@@ -215,6 +217,8 @@ export const DELETE: RequestHandler = async (event) => {
 
 	const id = parseInt(params.id);
 	if (isNaN(id)) return json({ error: 'Invalid ID' }, { status: 400 });
+	const outOfScope = await denyDestinationOutsideScope(auth, id);
+	if (outOfScope) return outOfScope;
 
 	const existing = await getBackupDestination(id);
 	if (!existing) return json({ error: 'Destination not found' }, { status: 404 });

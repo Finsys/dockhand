@@ -2,7 +2,7 @@ import { json } from '@sveltejs/kit';
 import { validateSnapshotId } from '$lib/server/docker-validation';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
-import { requireBackups } from '$lib/server/backups/route-guards';
+import { requireBackups, backupsAllowedIn } from '$lib/server/backups/route-guards';
 import { browseSnapshot } from '$lib/server/backups';
 import { guardSnapshotEnvAccess } from '$lib/server/backups/route-guards';
 import { jobResult } from '$lib/server/sse';
@@ -42,11 +42,11 @@ export const GET: RequestHandler = async ({ params, url, cookies, request }) => 
 	// env from its tag and enforce access — the client-supplied `env` param is no
 	// longer trusted as the source of truth (omitting it previously skipped the
 	// check entirely). Kept below is the caller-param check as an extra early gate.
-	const envDenied = await guardSnapshotEnvAccess(auth, destinationId, snapshotId);
+	const envDenied = await guardSnapshotEnvAccess(auth, destinationId, snapshotId, 'view');
 	if (envDenied) return envDenied;
 
 	// Additional check on any explicitly-supplied env param (enterprise RBAC).
-	if (envId !== undefined && !isNaN(envId) && auth.isEnterprise && !await auth.canAccessEnvironment(envId)) {
+	if (envId !== undefined && !isNaN(envId) && auth.isEnterprise && !await backupsAllowedIn(auth, 'view', envId)) {
 		return json({ error: 'Environment access denied' }, { status: 403 });
 	}
 
