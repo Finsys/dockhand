@@ -6254,6 +6254,7 @@ export async function addPendingContainerUpdate(
 				releaseAgeRemainingHours,
 				pinnedToDigest,
 				newImageVersion,
+				newImageVersionDigest,
 				checkedAt: now
 			}
 		});
