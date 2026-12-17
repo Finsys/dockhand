@@ -1912,9 +1912,9 @@
 	// Container actions
 	let containerActionLoading = $state<string | null>(null);
 
-	async function startContainer(containerId: string, e: Event, env: number | null = multi ? null : envId) {
+	async function startContainer(containerId: string, e: Event | null, env: number | null = multi ? null : envId) {
 		const ck = cardKey(env, containerId);
-		e.stopPropagation();
+		e?.stopPropagation();
 		operationError = null;
 		containerActionLoading = ck;
 		try {
@@ -2081,6 +2081,16 @@
 		inspectContainerName = containerName;
 		containerActionEnvId = env;
 		showInspectModal = true;
+	}
+
+	/** A container of the listed stacks, by id (and environment in the multi view). */
+	function findStackContainer(containerId: string, env: number | null): StackContainer | undefined {
+		for (const s of stacks) {
+			if (multi && envOf(s) !== env) continue;
+			const c = s.containerDetails?.find((d) => d.id === containerId);
+			if (c) return c;
+		}
+		return undefined;
 	}
 
 	function editContainer(containerId: string, ownContainer = false, env: number | null = multi ? null : envId) {
@@ -3780,6 +3790,18 @@
 	containerId={inspectContainerId}
 	containerName={inspectContainerName}
 	envId={multi ? containerActionEnvId : envId}
+	onRename={(newName) => {
+		inspectContainerName = newName;
+		fetchStacks();
+	}}
+	onStart={$canAccess('containers', 'start') ? (id) => startContainer(id, null, containerActionEnvId) : undefined}
+	onStop={$canAccess('containers', 'stop') ? (id) => stopContainer(id, containerActionEnvId) : undefined}
+	onRestart={$canAccess('containers', 'restart') ? (id) => restartContainer(id, containerActionEnvId) : undefined}
+	onRemove={$canAccess('containers', 'remove') ? (id) => removeContainer(id, containerActionEnvId) : undefined}
+	onEdit={$canAccess('containers', 'edit') ? (id) => editContainer(id, !!findStackContainer(id, containerActionEnvId)?.ownContainer, containerActionEnvId) : undefined}
+	onUpdate={$canAccess('containers', 'create')
+		? (id, name) => updateSingleContainer(id, name, containerActionEnvId)
+		: undefined}
 />
 
 <EditContainerModal
