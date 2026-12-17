@@ -173,6 +173,8 @@ export interface StackContainer {
 	coolingDownHours?: number;
 	/** A newer VERSION tag (semver) for this pinned image, or null. Advisory. */
 	newerVersion?: NewerVersion | null;
+	/** The container Dockhand runs in: editing it would recreate Dockhand itself. */
+	ownContainer?: boolean;
 }
 
 export interface ComposeStackInfo {
