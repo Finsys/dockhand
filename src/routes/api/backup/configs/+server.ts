@@ -9,7 +9,7 @@ import {
 } from '$lib/server/db';
 import { registerSchedule, isValidCron } from '$lib/server/scheduler';
 import { assertStackBackupable } from '$lib/server/backups';
-import { validateRetention, retentionToStore } from '$lib/server/backups/helpers';
+import { validateRetention, retentionToStore, selectedVolumesToStore } from '$lib/server/backups/helpers';
 
 /**
  * GET /api/backup/configs - List backup configurations
@@ -115,7 +115,7 @@ export const POST: RequestHandler = async (event) => {
 			destinationId: body.destinationId,
 			enabled: body.enabled !== false,
 			allVolumes: body.allVolumes ?? true,
-			selectedVolumes: body.selectedVolumes ? JSON.stringify(body.selectedVolumes) : null,
+			selectedVolumes: selectedVolumesToStore(body.allVolumes ?? true, body.selectedVolumes) ?? null,
 			stopBeforeBackup: body.stopBeforeBackup ?? false,
 			schedule: body.schedule ?? null,
 			retention: retentionToStore(body.retention, body.schedule),

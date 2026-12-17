@@ -8,7 +8,7 @@ import {
 } from '$lib/server/db';
 import { registerSchedule, unregisterSchedule, isValidCron } from '$lib/server/scheduler';
 import { isBackupRunning, forgetSnapshotsForConfig } from '$lib/server/backups';
-import { validateRetention, resolveRetentionForUpdate, resolveEnabledOnScheduleChange } from '$lib/server/backups/helpers';
+import { validateRetention, resolveRetentionForUpdate, resolveEnabledOnScheduleChange, selectedVolumesToStore } from '$lib/server/backups/helpers';
 import { requireBackups, loadConfigGateEnv } from '$lib/server/backups/route-guards';
 
 /**
@@ -96,7 +96,7 @@ export const PUT: RequestHandler = async (event) => {
 			destinationId: body.destinationId,
 			enabled: resolvedEnabled,
 			allVolumes: body.allVolumes,
-			selectedVolumes: body.selectedVolumes ? JSON.stringify(body.selectedVolumes) : body.selectedVolumes,
+			selectedVolumes: selectedVolumesToStore(body.allVolumes, body.selectedVolumes),
 			stopBeforeBackup: body.stopBeforeBackup,
 			schedule: body.schedule,
 			// Leave the stored retention untouched when the client didn't send it and the
