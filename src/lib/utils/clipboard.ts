@@ -19,9 +19,11 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 	// so the copy silently fails and pastes stale clipboard content (#1488). Mount it
 	// in the open dialog when there is one, else document.body.
 	try {
-		const openDialog = document.querySelector<HTMLElement>('[role="dialog"]');
-		const host = openDialog ?? document.body;
 		const active = document.activeElement as HTMLElement | null;
+		const openDialog =
+			active?.closest<HTMLElement>('[role="dialog"][data-state="open"]') ??
+			document.querySelector<HTMLElement>('[role="dialog"][data-state="open"]');
+		const host = openDialog ?? document.body;
 
 		const textarea = document.createElement('textarea');
 		textarea.value = text;
