@@ -25,7 +25,7 @@
 	import { watchJob } from '$lib/utils/sse-fetch';
 	import ConfirmPopover from '$lib/components/ConfirmPopover.svelte';
 	import { Checkbox } from '$lib/components/ui/checkbox';
-	import { getRepoTypeIcon, parseRetention, parseOptions, retentionSummary as getRetentionSummary, formatCron, runBackupAction, classifyJobResult, tagLogLine, fetchBackupExecutions, pickDuplicateDestinationId, duplicateStartsEnabled, scheduleToSave, retentionOnScheduleToggle, type RetentionFields, type BackupAction, type BackupFormState } from '$lib/utils/backup';
+	import { getRepoTypeIcon, parseRetention, parseOptions, retentionSummary as getRetentionSummary, formatCron, runBackupAction, classifyJobResult, tagLogLine, fetchBackupExecutions, pickDuplicateDestinationId, duplicateStartsEnabled, scheduleToSave, retentionOnScheduleToggle, configBacksUpAllVolumes, type RetentionFields, type BackupAction, type BackupFormState } from '$lib/utils/backup';
 	import { cronstrueLocale } from '$lib/i18n/cron';
 	import { reconcileSelectedVolumeKeys, fileBindKeys } from '$lib/utils/mounts';
 	import { m } from '$lib/paraglide/messages.js';
@@ -46,7 +46,7 @@
 	interface Destination { id: number; name: string; repository: string; hostPath?: string | null; }
 	interface BackupConfig {
 		id: number; destinationId: number; enabled: boolean; schedule: string;
-		retention: string | null; options?: string | null; stopBeforeBackup: boolean; selectedVolumes: string[] | null;
+		retention: string | null; options?: string | null; stopBeforeBackup: boolean; allVolumes?: boolean; selectedVolumes: string[] | null;
 		lastBackupStatus?: string | null; lastBackupAt?: string | null;
 	}
 
@@ -265,7 +265,7 @@
 		editWebhookFailure = opts.webhookFailure || '';
 		excludedStackFiles = Array.isArray(opts.excludedStackFiles) ? opts.excludedStackFiles : [];
 		editStopBefore = cfg.stopBeforeBackup;
-		editAllVolumes = cfg.selectedVolumes === null;
+		editAllVolumes = configBacksUpAllVolumes(cfg);
 		const storedSel = cfg.selectedVolumes ? (typeof cfg.selectedVolumes === 'string' ? JSON.parse(cfg.selectedVolumes) : cfg.selectedVolumes) : [];
 		// Reconcile a stored selection (may hold legacy names) to the current volume keys.
 		editSelectedVolumes = reconcileSelectedVolumeKeys(volumes, storedSel);
@@ -335,7 +335,7 @@
 		if (editWebhookSuccess !== (opts.webhookSuccess || '')) return true;
 		if (editWebhookFailure !== (opts.webhookFailure || '')) return true;
 		if (editStopBefore !== cfg.stopBeforeBackup) return true;
-		if (editAllVolumes !== (cfg.selectedVolumes === null)) return true;
+		if (editAllVolumes !== configBacksUpAllVolumes(cfg)) return true;
 		const storedSel = cfg.selectedVolumes
 			? (typeof cfg.selectedVolumes === 'string' ? JSON.parse(cfg.selectedVolumes) : cfg.selectedVolumes)
 			: [];
@@ -522,7 +522,7 @@
 	}
 
 	function volumeSummary(cfg: BackupConfig): string {
-		if (cfg.selectedVolumes === null) return m.containers_backup_all_volumes({ count: volumes.length });
+		if (configBacksUpAllVolumes(cfg)) return m.containers_backup_all_volumes({ count: volumes.length });
 		const sel = typeof cfg.selectedVolumes === 'string' ? JSON.parse(cfg.selectedVolumes) : cfg.selectedVolumes;
 		return m.containers_backup_volumes_selected({ selected: sel.length, total: volumes.length });
 	}

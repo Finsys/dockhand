@@ -233,6 +233,15 @@ export interface BuildBodyOptions {
 	schedule: string | null;
 }
 
+/**
+ * Whether a saved config backs up every volume. Mirrors the server rule
+ * (`allVolumes ? null : selectedVolumes`, null = all): allVolumes=true wins even when
+ * the stored selection is an empty array (possible for configs created via the API).
+ */
+export function configBacksUpAllVolumes(cfg: { allVolumes?: boolean | null; selectedVolumes: string | string[] | null }): boolean {
+	return cfg.allVolumes === true || cfg.selectedVolumes == null;
+}
+
 /** Pure: assemble the POST/PUT body. Single source of truth. */
 export function buildBackupConfigBody(
 	form: BackupFormState,
