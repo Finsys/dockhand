@@ -2291,7 +2291,8 @@ export async function listComposeStacks(envId?: number | null, listed?: Promise<
 					updateAvailable: pendingUpdateIds.has(c.id),
 					pinnedToDigest: pinnedDigestIds.has(c.id),
 					...containerCooldownFields(coolingDownHoursById, c.id),
-					newerVersion: newerVersionById.get(c.id) ?? null
+					newerVersion: newerVersionById.get(c.id) ?? null,
+					ownContainer: c.ownContainer
 				};
 			})
 			.sort(compareContainerOrder);

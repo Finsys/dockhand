@@ -67,6 +67,7 @@
 	import GitDeployProgressPopover from './GitDeployProgressPopover.svelte';
 	import RedeployPopover from './RedeployPopover.svelte';
 	import ContainerInspectModal from '../containers/ContainerInspectModal.svelte';
+	import EditContainerModal from '../containers/EditContainerModal.svelte';
 	import FileBrowserModal from '../containers/FileBrowserModal.svelte';
 	import BatchUpdateModal from '../containers/BatchUpdateModal.svelte';
 	import CheckUpdatesButton from '$lib/components/CheckUpdatesButton.svelte';
@@ -898,6 +899,11 @@
 	let showInspectModal = $state(false);
 	let inspectContainerId = $state('');
 	let inspectContainerName = $state('');
+
+	// Edit container modal state (same modal as the Containers view, #1989)
+	let showEditContainerModal = $state(false);
+	let editContainerId = $state('');
+	let editOwnContainer = $state(false);
 
 	// File browser modal state
 	let showFileBrowserModal = $state(false);
@@ -1906,9 +1912,9 @@
 	// Container actions
 	let containerActionLoading = $state<string | null>(null);
 
-	async function startContainer(containerId: string, e: Event, env: number | null = multi ? null : envId) {
+	async function startContainer(containerId: string, e: Event | null, env: number | null = multi ? null : envId) {
 		const ck = cardKey(env, containerId);
-		e.stopPropagation();
+		e?.stopPropagation();
 		operationError = null;
 		containerActionLoading = ck;
 		try {
@@ -2075,6 +2081,23 @@
 		inspectContainerName = containerName;
 		containerActionEnvId = env;
 		showInspectModal = true;
+	}
+
+	/** A container of the listed stacks, by id (and environment in the multi view). */
+	function findStackContainer(containerId: string, env: number | null): StackContainer | undefined {
+		for (const s of stacks) {
+			if (multi && envOf(s) !== env) continue;
+			const c = s.containerDetails?.find((d) => d.id === containerId);
+			if (c) return c;
+		}
+		return undefined;
+	}
+
+	function editContainer(containerId: string, ownContainer = false, env: number | null = multi ? null : envId) {
+		editContainerId = containerId;
+		editOwnContainer = ownContainer;
+		containerActionEnvId = env;
+		showEditContainerModal = true;
 	}
 
 	function browseFiles(containerId: string, containerName: string, env: number | null = multi ? null : envId) {
@@ -3507,6 +3530,16 @@
 											>
 												<Eye class="w-3.5 h-3.5 text-muted-foreground hover:text-foreground" />
 											</button>
+											{#if $canAccess('containers', 'create')}
+												<button
+													type="button"
+													title={m.containers_list_edit()}
+													onclick={(e) => { e.stopPropagation(); editContainer(container.id, !!container.ownContainer, envOf(stack)); }}
+													class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
+												>
+													<Pencil class="w-3.5 h-3.5 text-muted-foreground hover:text-foreground" />
+												</button>
+											{/if}
 										</div>
 										<div class="relative flex gap-1">
 											{#if operationError?.id === ck && operationError?.message}
@@ -3757,6 +3790,30 @@
 	containerId={inspectContainerId}
 	containerName={inspectContainerName}
 	envId={multi ? containerActionEnvId : envId}
+	onRename={(newName) => {
+		inspectContainerName = newName;
+		fetchStacks();
+	}}
+	onStart={$canAccess('containers', 'start') ? (id) => startContainer(id, null, containerActionEnvId) : undefined}
+	onStop={$canAccess('containers', 'stop') ? (id) => stopContainer(id, containerActionEnvId) : undefined}
+	onRestart={$canAccess('containers', 'restart') ? (id) => restartContainer(id, containerActionEnvId) : undefined}
+	onRemove={$canAccess('containers', 'remove') ? (id) => removeContainer(id, containerActionEnvId) : undefined}
+	onEdit={$canAccess('containers', 'edit') ? (id) => editContainer(id, !!findStackContainer(id, containerActionEnvId)?.ownContainer, containerActionEnvId) : undefined}
+	onUpdate={$canAccess('containers', 'create')
+		? (id, name) => updateSingleContainer(id, name, containerActionEnvId)
+		: undefined}
+/>
+
+<EditContainerModal
+	bind:open={showEditContainerModal}
+	containerId={editContainerId}
+	envId={multi ? containerActionEnvId : envId}
+	ownContainer={editOwnContainer}
+	onClose={() => (showEditContainerModal = false)}
+	onSuccess={fetchStacks}
+	onRepullImage={$canAccess('containers', 'create')
+		? (id, name) => updateSingleContainer(id, name, containerActionEnvId)
+		: undefined}
 />
 
 <FileBrowserModal
