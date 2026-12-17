@@ -67,6 +67,7 @@
 	import GitDeployProgressPopover from './GitDeployProgressPopover.svelte';
 	import RedeployPopover from './RedeployPopover.svelte';
 	import ContainerInspectModal from '../containers/ContainerInspectModal.svelte';
+	import EditContainerModal from '../containers/EditContainerModal.svelte';
 	import FileBrowserModal from '../containers/FileBrowserModal.svelte';
 	import BatchUpdateModal from '../containers/BatchUpdateModal.svelte';
 	import CheckUpdatesButton from '$lib/components/CheckUpdatesButton.svelte';
@@ -898,6 +899,11 @@
 	let showInspectModal = $state(false);
 	let inspectContainerId = $state('');
 	let inspectContainerName = $state('');
+
+	// Edit container modal state (same modal as the Containers view, #1989)
+	let showEditContainerModal = $state(false);
+	let editContainerId = $state('');
+	let editOwnContainer = $state(false);
 
 	// File browser modal state
 	let showFileBrowserModal = $state(false);
@@ -2075,6 +2081,13 @@
 		inspectContainerName = containerName;
 		containerActionEnvId = env;
 		showInspectModal = true;
+	}
+
+	function editContainer(containerId: string, ownContainer = false, env: number | null = multi ? null : envId) {
+		editContainerId = containerId;
+		editOwnContainer = ownContainer;
+		containerActionEnvId = env;
+		showEditContainerModal = true;
 	}
 
 	function browseFiles(containerId: string, containerName: string, env: number | null = multi ? null : envId) {
@@ -3507,6 +3520,16 @@
 											>
 												<Eye class="w-3.5 h-3.5 text-muted-foreground hover:text-foreground" />
 											</button>
+											{#if $canAccess('containers', 'create')}
+												<button
+													type="button"
+													title={m.containers_list_edit()}
+													onclick={(e) => { e.stopPropagation(); editContainer(container.id, !!container.ownContainer, envOf(stack)); }}
+													class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
+												>
+													<Pencil class="w-3.5 h-3.5 text-muted-foreground hover:text-foreground" />
+												</button>
+											{/if}
 										</div>
 										<div class="relative flex gap-1">
 											{#if operationError?.id === ck && operationError?.message}
@@ -3757,6 +3780,18 @@
 	containerId={inspectContainerId}
 	containerName={inspectContainerName}
 	envId={multi ? containerActionEnvId : envId}
+/>
+
+<EditContainerModal
+	bind:open={showEditContainerModal}
+	containerId={editContainerId}
+	envId={multi ? containerActionEnvId : envId}
+	ownContainer={editOwnContainer}
+	onClose={() => (showEditContainerModal = false)}
+	onSuccess={fetchStacks}
+	onRepullImage={$canAccess('containers', 'create')
+		? (id, name) => updateSingleContainer(id, name, containerActionEnvId)
+		: undefined}
 />
 
 <FileBrowserModal
