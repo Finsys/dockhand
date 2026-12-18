@@ -223,7 +223,9 @@ export async function getRegistryManifestDigestDirectDetailed(
 		if (!isSafeRegistryHost(registry).ok) {
 			return { digest: null, reason: describeRegistryFailure({ kind: 'blocked-host', registry }) };
 		}
-		const token = await getRegistryBearerToken(registry, repo, ports, signal);
+		const credentials = await ports.findCredentials(registry, repo);
+		const credsPorts: RegistryPorts = { ...ports, findCredentials: async () => credentials };
+		const token = await getRegistryBearerToken(registry, repo, credsPorts, signal);
 		// Honour the stored registry scheme for the manifest fetch too (#1580), not just
 		// the token challenge - otherwise a plain-HTTP registry still gets an HTTPS request.
 		const scheme = await getRegistrySchemeForHost(registry, ports);
@@ -235,11 +237,28 @@ export async function getRegistryManifestDigestDirectDetailed(
 		};
 		if (token) headers['Authorization'] = token;
 
-		const response = await doFetch(manifestUrl, { method: 'HEAD', headers, signal: requestSignal(ports, signal) });
+		let usedToken = token;
+		let response = await doFetch(manifestUrl, { method: 'HEAD', headers, signal: requestSignal(ports, signal) });
+
+		// If a scoped/repo-restricted token is rejected with 401, retry once anonymously
+		// so public images outside that token's scope still succeed (#1659).
+		if (response.status === 401 && credentials) {
+			await drainResponse(response);
+			forgetRegistryAuth(usedToken, registry);
+			const anonPorts: RegistryPorts = { ...ports, findCredentials: async () => null };
+			const anonToken = await getRegistryBearerToken(registry, repo, anonPorts, signal);
+			const anonHeaders: Record<string, string> = {
+				'User-Agent': USER_AGENT,
+				'Accept': MANIFEST_ACCEPT
+			};
+			if (anonToken) anonHeaders['Authorization'] = anonToken;
+			usedToken = anonToken;
+			response = await doFetch(manifestUrl, { method: 'HEAD', headers: anonHeaders, signal: requestSignal(ports, signal) });
+		}
 
 		if (!response.ok) {
 			await drainResponse(response);
-			if (response.status === 401) forgetRegistryAuth(token, registry);
+			if (response.status === 401) forgetRegistryAuth(usedToken, registry);
 			const retryAfter = response.headers.get('Retry-After');
 			if (response.status === 429) {
 				console.warn(`[Registry] ${imageName}: rate limited (429)${retryAfter ? `, retry after ${retryAfter}s` : ''}`);

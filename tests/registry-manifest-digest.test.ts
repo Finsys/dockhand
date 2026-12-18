@@ -390,4 +390,98 @@ describe('the manifest digest behind a tag', () => {
 		await getRegistryManifestDigestDirectDetailed('registry.local:5000/app:1', p);
 		expect(calls.find((c) => c.url.includes('/manifests/'))!.url).toStartWith('http://registry.local:5000/');
 	});
+
+	test('a scoped token rejected with 401 on HEAD retries once anonymously for a public image', async () => {
+		const calls: Call[] = [];
+		const fn = (async (url: string, init?: any) => {
+			const u = String(url);
+			calls.push({ url: u, method: init?.method, headers: init?.headers, redirect: init?.redirect });
+			if (u.endsWith('/v2/')) {
+				return new Response('', {
+					status: 401,
+					headers: { 'WWW-Authenticate': 'Bearer realm="https://auth.example.com/token",service="reg"' }
+				});
+			}
+			if (u.includes('auth.example.com/token')) {
+				return init?.headers?.['Authorization']
+					? Response.json({ token: 'scoped-tok' })
+					: Response.json({ token: 'anon-tok' });
+			}
+			if (init?.headers?.['Authorization'] === 'Bearer scoped-tok') {
+				return new Response('', { status: 401 });
+			}
+			if (init?.headers?.['Authorization'] === 'Bearer anon-tok') {
+				return new Response('', { status: 200, headers: digestHeaders });
+			}
+			return new Response('', { status: 401 });
+		}) as unknown as typeof fetch;
+
+		const r = await getRegistryManifestDigestDirectDetailed(
+			'index.docker.io/library/redis:7',
+			ports({ fetch: fn, findCredentials: async () => ({ username: '2bits', password: 'oat' }) })
+		);
+		expect(r).toEqual({ digest: 'sha256:' + 'a'.repeat(64) });
+		const tokenCalls = calls.filter((c) => c.url.includes('auth.example.com/token'));
+		expect(tokenCalls).toHaveLength(2);
+		expect(tokenCalls[0].headers?.['Authorization']).toStartWith('Basic ');
+		expect(tokenCalls[1].headers?.['Authorization']).toBeUndefined();
+	});
+
+	test('a scoped token rejected with 401 at the token endpoint retries anonymously for a public image', async () => {
+		const calls: Call[] = [];
+		const fn = (async (url: string, init?: any) => {
+			const u = String(url);
+			calls.push({ url: u, method: init?.method, headers: init?.headers, redirect: init?.redirect });
+			if (u.endsWith('/v2/')) {
+				return new Response('', {
+					status: 401,
+					headers: { 'WWW-Authenticate': 'Bearer realm="https://auth.example.com/token",service="reg"' }
+				});
+			}
+			if (u.includes('auth.example.com/token')) {
+				return init?.headers?.['Authorization']
+					? new Response('unauthorized', { status: 401 })
+					: Response.json({ token: 'anon-tok' });
+			}
+			if (init?.headers?.['Authorization'] === 'Bearer anon-tok') {
+				return new Response('', { status: 200, headers: digestHeaders });
+			}
+			return new Response('', { status: 401 });
+		}) as unknown as typeof fetch;
+
+		const r = await getRegistryManifestDigestDirectDetailed(
+			'index.docker.io/dpage/pgadmin4:latest',
+			ports({ fetch: fn, findCredentials: async () => ({ username: '2bits', password: 'oat' }) })
+		);
+		expect(r).toEqual({ digest: 'sha256:' + 'a'.repeat(64) });
+		const tokenCalls = calls.filter((c) => c.url.includes('auth.example.com/token'));
+		expect(tokenCalls).toHaveLength(2);
+		expect(tokenCalls[0].headers?.['Authorization']).toStartWith('Basic ');
+		expect(tokenCalls[1].headers?.['Authorization']).toBeUndefined();
+	});
+
+	test('a genuinely private image still fails with 401 after anonymous retry', async () => {
+		const fn = (async (url: string, init?: any) => {
+			const u = String(url);
+			if (u.endsWith('/v2/')) {
+				return new Response('', {
+					status: 401,
+					headers: { 'WWW-Authenticate': 'Bearer realm="https://auth.example.com/token",service="reg"' }
+				});
+			}
+			if (u.includes('auth.example.com/token')) {
+				return init?.headers?.['Authorization']
+					? Response.json({ token: 'scoped-tok' })
+					: Response.json({ token: 'anon-tok' });
+			}
+			return new Response('', { status: 401 });
+		}) as unknown as typeof fetch;
+
+		const r = await getRegistryManifestDigestDirectDetailed(
+			'index.docker.io/private/app:latest',
+			ports({ fetch: fn, findCredentials: async () => ({ username: '2bits', password: 'oat' }) })
+		);
+		expect(r.digest).toBeNull();
+		expect(r.reason).toContain('401');
+	});
 });
