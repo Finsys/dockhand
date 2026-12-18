@@ -35,6 +35,7 @@
 		{ value: 'keepass', label: 'KeePassXC' },
 		{ value: 'psono', label: 'Psono' },
 		{ value: 'sops', label: 'SOPS (age)' },
+		{ value: 'vaultwarden', label: 'Vaultwarden' },
 	];
 
 	// Config fields per provider type, matching the config shapes in
@@ -94,6 +95,11 @@
 			{ key: 'password', get label() { return m.settings_secrets_field_keepass_password(); }, type: 'password', required: false, requiredWhen: (c) => !(c.keyFilePath ?? '').trim(), get placeholder() { return m.settings_secrets_field_keepass_password_placeholder(); }, get hint() { return m.settings_secrets_field_keepass_password_hint(); } },
 			{ key: 'keyFilePath', get label() { return m.settings_secrets_field_keepass_key_file(); }, type: 'text', required: false, placeholder: '/secrets/db.keyx', get hint() { return m.settings_secrets_field_keepass_key_file_hint(); } },
 		],
+		vaultwarden: [
+			{ key: 'serverUrl', get label() { return m.settings_secrets_field_vaultwarden_server_url(); }, type: 'text', required: true, placeholder: 'https://vault.example.com', get hint() { return m.settings_secrets_field_vaultwarden_server_url_hint(); } },
+			{ key: 'email', get label() { return m.settings_secrets_field_vaultwarden_email(); }, type: 'text', required: true, placeholder: 'dockhand@example.com', get hint() { return m.settings_secrets_field_vaultwarden_email_hint(); } },
+			{ key: 'masterPassword', get label() { return m.settings_secrets_field_vaultwarden_master_password(); }, type: 'password', required: true, get placeholder() { return m.settings_secrets_field_vaultwarden_master_password(); }, get hint() { return m.settings_secrets_field_vaultwarden_master_password_hint(); } },
+		],
 		sops: [
 			{ key: 'ageKey', get label() { return m.settings_secrets_field_sops_age_key(); }, type: 'password', required: true, placeholder: 'AGE-SECRET-KEY-1...', get hint() { return m.settings_secrets_field_sops_age_key_hint(); } },
 		],
@@ -143,6 +149,11 @@
 			get label() { return m.settings_secrets_bulk_psono_label(); },
 			get placeholder() { return m.settings_secrets_bulk_psono_placeholder(); },
 			get hint() { return m.settings_secrets_bulk_psono_hint(); }
+		},
+		'vaultwarden': {
+			get label() { return m.settings_secrets_bulk_vaultwarden_label(); },
+			get placeholder() { return m.settings_secrets_bulk_vaultwarden_placeholder(); },
+			get hint() { return m.settings_secrets_bulk_vaultwarden_hint(); }
 		},
 		'keepass': {
 			get label() { return m.settings_secrets_bulk_keepass_label(); },
@@ -517,7 +528,7 @@
 					</span>
 				</p>
 			{/if}
-			{#if formType === 'bitwarden' || formType === 'proton' || formType === 'keepass'}
+			{#if formType === 'bitwarden' || formType === 'proton' || formType === 'keepass' || formType === 'vaultwarden'}
 				<!-- Fixed min-height so switching between the bitwarden (shorter) and proton
 				     (taller) external-CLI notes doesn't jump the dialog's vertical size. -->
 				<div class="min-h-16">
@@ -529,6 +540,11 @@
 								<code>bws</code> {m.settings_secrets_cli_note_client_at()} <code>/usr/local/bin/bws</code> {m.settings_secrets_cli_note_override_before()}
 								<code>DOCKHAND_BWS_PATH</code> {m.settings_secrets_bws_note_override_after()}
 							</span>
+						</p>
+					{:else if formType === 'vaultwarden'}
+						<p class="flex items-start gap-2 text-xs text-muted-foreground">
+							<Info class="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-500" />
+							<span>{m.settings_secrets_vaultwarden_note({ client: 'bw', path: '/usr/local/bin/bw', variable: 'DOCKHAND_BW_PATH', reference: 'bwv://' })}</span>
 						</p>
 					{:else if formType === 'keepass'}
 						<p class="flex items-start gap-2 text-xs text-muted-foreground">
