@@ -1,13 +1,17 @@
 <script lang="ts">
-	import { GitPullRequestArrow } from 'lucide-svelte';
-	import { parseChangelogTokens, tokenHref, type ChangelogToken } from '$lib/utils/changelog-tokens';
+	import { GitPullRequestArrow, FileText } from 'lucide-svelte';
+	import { parseChangelogTokens, tokenHref, changeText, type ChangelogToken } from '$lib/utils/changelog-tokens';
+	import { m } from '$lib/paraglide/messages.js';
 
-	let { text }: { text: string } = $props();
+	let { text, docs }: { text: string; docs?: string } = $props();
 
-	type Group = { kind: 'text'; value: string } | { kind: 'refs'; refs: ChangelogToken[] };
+	type Group =
+		| { kind: 'text'; value: string }
+		| { kind: 'refs'; refs: ChangelogToken[] }
+		| { kind: 'docs'; section: string };
 
 	const groups = $derived.by<Group[]>(() => {
-		const tokens = parseChangelogTokens(text);
+		const tokens = parseChangelogTokens(changeText({ text, docs }));
 		const result: Group[] = [];
 		let textBuf = '';
 		let refBuf: ChangelogToken[] = [];
@@ -26,6 +30,14 @@
 		};
 
 		for (const t of tokens) {
+			if (t.kind === 'docs') {
+				// A docs link is its own group (book icon + "docs"), not a GitHub ref.
+				flushRefs();
+				textBuf = textBuf.replace(/[\s(]+$/, '');
+				flushText();
+				result.push({ kind: 'docs', section: t.section });
+				continue;
+			}
 			if (t.kind === 'text') {
 				// If the gap between consecutive ref groups is only "glue" (whitespace,
 				// commas, parens), keep collecting into the same refs group. Otherwise
@@ -73,6 +85,14 @@
 	{#each groups as group, i (i)}
 		{#if group.kind === 'text'}
 			{group.value}
+		{:else if group.kind === 'docs'}
+			<a
+				href={tokenHref({ kind: 'docs', section: group.section })}
+				target="_blank"
+				rel="noopener noreferrer"
+				title={m.changelog_docs_title()}
+				class="changelog-docs-pill"
+			><FileText class="changelog-docs-icon" />{m.changelog_docs()}</a>
 		{:else}
 			<span class="changelog-refs">
 				<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -123,5 +143,28 @@
 		height: 10px;
 		vertical-align: -1px;
 		margin-right: 2px;
+	}
+	.changelog-docs-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		margin-left: 6px;
+		padding: 0 6px;
+		border-radius: 9999px;
+		border: 1px solid rgb(148 163 184 / 0.35);
+		color: rgb(148 163 184);
+		font-size: 0.75em;
+		line-height: 1.6;
+		text-decoration: none;
+		vertical-align: -2px;
+		transition: border-color 0.15s, color 0.15s;
+	}
+	.changelog-docs-pill:hover {
+		border-color: rgb(148 163 184 / 0.7);
+		color: rgb(203 213 225);
+	}
+	.changelog-docs-pill :global(.changelog-docs-icon) {
+		width: 9px;
+		height: 9px;
 	}
 </style>
