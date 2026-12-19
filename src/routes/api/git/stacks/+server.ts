@@ -6,12 +6,14 @@ import {
 	getGitCredentials,
 	getGitRepository,
 	createGitRepository,
+	getGitRepositories,
 	upsertStackSource,
 	setStackEnvVars,
 	getStackSource,
 	secretProviderExists
 } from '$lib/server/db';
 import { deployGitStack } from '$lib/server/git';
+import { chooseRepositoryForNewStack } from '$lib/server/git-repo-choice-core';
 import { authorize } from '$lib/server/authorize';
 import { filterByAccessibleEnv } from '$lib/server/env-scope-filter';
 import { registerSchedule } from '$lib/server/scheduler';
@@ -65,7 +67,8 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 /**
  * @openapi
  * summary: Create a git-deployed stack (from an existing repo or new repo url/branch)
- * body: {stackName:string!, environmentId:integer, repositoryId:integer, secretProviderId:integer, webhookEnabled:boolean, webhookSecret:string,takeOverExternalStack:boolean}
+ * description: With `url` instead of `repositoryId`, a repository record named after the stack (or `repoName`) is created; when a record with that name that no stack uses points at the same URL and credential (for example left by a deleted stack), it is reused and a different `branch` becomes the stack's own branch; a record with that name in use or for another URL makes the new one `<name>-2`, `<name>-3` and so on.
+ * body: {stackName:string!, environmentId:integer, repositoryId:integer, url:string, branch:string, credentialId:integer, repoName:string, composePath:string, envFilePath:string, contextDir:string, secretProviderId:integer, webhookEnabled:boolean, webhookSecret:string, takeOverExternalStack:boolean}
  * resp-400: Invalid stack name, or secretProviderId is not a number/null
  * resp-403: Permission denied (needs stacks:create; binding a secret provider also needs secrets:view), or the environment is missing or out of scope (Enterprise non-admin)
  * resp-409: A stack with this name already exists in the environment
@@ -134,6 +137,7 @@ export const POST: RequestHandler = async (event) => {
 
 		// Either repositoryId or new repo details (url, branch) must be provided
 		let repositoryId = data.repositoryId;
+		let branchOverride: string | null = null;
 
 		if (!repositoryId) {
 			// Create a new repository if URL is provided
@@ -150,16 +154,27 @@ export const POST: RequestHandler = async (event) => {
 				}
 			}
 
-			// Create the repository first
-			const repoName = data.repoName || data.stackName;
+			// Create the repository first, or reuse the one a deleted stack of the same name left.
+			const inUse = new Set((await getGitStacks()).map((gs) => gs.repositoryId));
+			const choice = chooseRepositoryForNewStack(await getGitRepositories(), inUse, {
+				name: data.repoName || data.stackName,
+				url: data.url,
+				branch: data.branch || 'main',
+				credentialId: data.credentialId || null
+			});
 			try {
-				const repo = await createGitRepository({
-					name: repoName,
-					url: data.url,
-					branch: data.branch || 'main',
-					credentialId: data.credentialId || null
-				});
-				repositoryId = repo.id;
+				if ('reuse' in choice) {
+					repositoryId = choice.reuse.id;
+					branchOverride = choice.branchOverride;
+				} else {
+					const repo = await createGitRepository({
+						name: choice.create,
+						url: data.url,
+						branch: data.branch || 'main',
+						credentialId: data.credentialId || null
+					});
+					repositoryId = repo.id;
+				}
 			} catch (error: any) {
 				if (error.message?.includes('UNIQUE constraint failed')) {
 					return json({ error: 'A repository with this name already exists' }, { status: 400 });
@@ -183,7 +198,9 @@ export const POST: RequestHandler = async (event) => {
 			// the stack inherits it (branch stays null).
 			...(data.repositoryId && typeof data.branch === 'string' && data.branch.trim()
 				? { branch: data.branch.trim() }
-				: {}),
+				: branchOverride
+					? { branch: branchOverride }
+					: {}),
 			composePath: data.composePath || 'compose.yaml',
 			envFilePath: data.envFilePath || null,
 			autoUpdate: data.autoUpdate || false,
