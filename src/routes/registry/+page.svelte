@@ -9,7 +9,8 @@
 	import { Input } from '$lib/components/ui/input';
 	import { SearchInput } from '$lib/components/ui/search-input';
 	import * as Select from '$lib/components/ui/select';
-	import { Search, Download, Star, RefreshCw, Settings2, List, Play, Copy, Clipboard, Check, Server, Icon, ChevronRight, ChevronDown, Loader2, Tag, Calendar, HardDrive, Trash2, HelpCircle } from 'lucide-svelte';
+	import { Search, Download, Star, RefreshCw, Settings2, List, Play, Copy, Clipboard, Check, Server, Icon, ChevronRight, ChevronDown, Loader2, Tag, Calendar, HardDrive, Trash2, HelpCircle, ShieldCheck, BadgeCheck } from 'lucide-svelte';
+	import MultiSelectFilter from '$lib/components/MultiSelectFilter.svelte';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import ConfirmPopover from '$lib/components/ConfirmPopover.svelte';
 	import { toast } from 'svelte-sonner';
@@ -21,6 +22,9 @@
 	import CreateContainerModal from '../containers/CreateContainerModal.svelte';
 	import ImagePullModal from '$lib/components/ImagePullModal.svelte';
 	import CopyToRegistryModal from './CopyToRegistryModal.svelte';
+	import DhiCatalogBrowser from './DhiCatalogBrowser.svelte';
+	import { isDhiRegistry } from '$lib/utils/dhi-registry';
+	import { categoryIcon } from './dhi-category-icons';
 	import { canAccess } from '$lib/stores/auth';
 	import { currentEnvironment, appendEnvParam } from '$lib/stores/environment';
 	import PageHeader from '$lib/components/PageHeader.svelte';
@@ -32,7 +36,7 @@
 		url: string;
 		username?: string;
 		hasCredentials: boolean;
-		is_default: boolean;
+		isDefault: boolean;
 	}
 
 	interface SearchResult {
@@ -127,15 +131,37 @@
 			   url.includes('registry.hub.docker.com');
 	}
 
-	// Check if registry supports browsing (not Docker Hub)
-	let supportsBrowsing = $derived(() => {
-		if (!selectedRegistry) return false;
-		return !isDockerHub(selectedRegistry);
+	// A dhi.io registry (however it was added) gets the dedicated DHI catalog browser.
+	let isDhiSelected = $derived(!!selectedRegistry && isDhiRegistry(selectedRegistry.url));
+	// DHI browser filter state, lifted here so the filter bar sits on the dropdown row.
+	let dhiFilter = $state('');
+	// Compliance/tier facets as a multi-select (fips / stig / els).
+	let dhiFacets = $state<string[]>([]);
+	let dhiCategory = $state('');
+	let dhiTotal = $state(0);
+	let dhiLoading = $state(false);
+	// The DHI catalog categories, fetched from Docker Hub so the filter stays in sync.
+	let dhiCategories = $state<Array<{ name: string; slug: string }>>([]);
+	async function loadDhiCategories() {
+		if (dhiCategories.length) return;
+		try {
+			const res = await fetch('/api/registry/dhi/categories');
+			if (res.ok) dhiCategories = (await res.json()).categories ?? [];
+		} catch { /* non-fatal: the filter just has no options */ }
+	}
+	$effect(() => {
+		if (isDhiSelected) loadDhiCategories();
 	});
 
-	// Get registries that can be pushed to (exclude Docker Hub and source registry)
+	// Check if registry supports browsing (not Docker Hub, not DHI - which has its own UI)
+	let supportsBrowsing = $derived(() => {
+		if (!selectedRegistry) return false;
+		return !isDockerHub(selectedRegistry) && !isDhiRegistry(selectedRegistry.url);
+	});
+
+	// Get registries that can be pushed to (exclude Docker Hub, pull-only dhi.io and the source registry)
 	let pushableRegistries = $derived(registries.filter(r => {
-		return !isDockerHub(r) && r.id !== selectedRegistryId;
+		return !isDockerHub(r) && !isDhiRegistry(r.url) && r.id !== selectedRegistryId;
 	}));
 
 	async function fetchRegistries() {
@@ -143,7 +169,7 @@
 			const response = await fetch('/api/registries');
 			registries = await response.json();
 			if (!selectedRegistryId && registries.length > 0) {
-				const defaultRegistry = registries.find(r => r.is_default);
+				const defaultRegistry = registries.find(r => r.isDefault);
 				selectedRegistryId = defaultRegistry?.id ?? registries[0].id;
 			}
 		} catch (error) {
@@ -598,12 +624,14 @@
 	</div>
 
 	<!-- Registry Selector + Search Bar -->
-	<div class="shrink-0 flex gap-2">
+	<div class="shrink-0 flex items-center gap-2">
 		<Select.Root type="single" value={selectedRegistryId ? String(selectedRegistryId) : undefined} onValueChange={(v) => { selectedRegistryId = Number(v); handleRegistryChange(); }}>
-			<Select.Trigger class="h-9 min-w-48 max-w-64 shrink-0">
+			<Select.Trigger class="h-9 min-w-64 max-w-80 shrink-0">
 				{@const selected = registries.find(r => r.id === selectedRegistryId)}
 				{#if selected && isDockerHub(selected)}
 					<Icon iconNode={whale} class="w-4 h-4 mr-2 text-muted-foreground shrink-0" />
+				{:else if selected && isDhiRegistry(selected.url)}
+					<ShieldCheck class="w-4 h-4 mr-2 text-emerald-500 shrink-0" />
 				{:else}
 					<Server class="w-4 h-4 mr-2 text-muted-foreground shrink-0" />
 				{/if}
@@ -617,6 +645,8 @@
 					<Select.Item value={String(registry.id)} label={registry.name}>
 						{#if isDockerHub(registry)}
 							<Icon iconNode={whale} class="w-4 h-4 mr-2 text-muted-foreground" />
+						{:else if isDhiRegistry(registry.url)}
+							<ShieldCheck class="w-4 h-4 mr-2 text-emerald-500" />
 						{:else}
 							<Server class="w-4 h-4 mr-2 text-muted-foreground" />
 						{/if}
@@ -628,35 +658,87 @@
 				{/each}
 			</Select.Content>
 		</Select.Root>
-		<div class="relative flex-1">
-			<Search class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-			<Input
-				type="text"
-				placeholder={selectedRegistry ? m.registry_search_placeholder_named({ name: selectedRegistry.name }) : m.registry_search_placeholder()}
-				bind:value={searchTerm}
-				onkeydown={handleKeydown}
-				class="pl-10"
-			/>
-		</div>
-		<Button onclick={search} disabled={loading || browsing || !searchTerm.trim()}>
-			{#if loading}
-				<RefreshCw class="w-4 h-4 mr-1 animate-spin" />
-			{:else}
-				<Search class="w-4 h-4" />
-			{/if}
-			{m.registry_search()}
-		</Button>
-		{#if supportsBrowsing()}
-			<Button variant="outline" onclick={() => browse()} disabled={loading || browsing}>
-				{#if browsing}
+		{#if !isDhiSelected}
+			<div class="relative flex-1">
+				<Search class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+				<Input
+					type="text"
+					placeholder={selectedRegistry ? m.registry_search_placeholder_named({ name: selectedRegistry.name }) : m.registry_search_placeholder()}
+					bind:value={searchTerm}
+					onkeydown={handleKeydown}
+					class="pl-10"
+				/>
+			</div>
+			<Button onclick={search} disabled={loading || browsing || !searchTerm.trim()}>
+				{#if loading}
 					<RefreshCw class="w-4 h-4 mr-1 animate-spin" />
 				{:else}
-					<List class="w-4 h-4" />
+					<Search class="w-4 h-4" />
 				{/if}
-				{m.registry_browse()}
+				{m.registry_search()}
 			</Button>
+			{#if supportsBrowsing()}
+				<Button variant="outline" onclick={() => browse()} disabled={loading || browsing}>
+					{#if browsing}
+						<RefreshCw class="w-4 h-4 mr-1 animate-spin" />
+					{:else}
+						<List class="w-4 h-4" />
+					{/if}
+					{m.registry_browse()}
+				</Button>
+			{/if}
+		{/if}
+		{#if isDhiSelected}
+			<div class="relative w-64 shrink-0">
+				<Search class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+				<Input type="text" placeholder={m.dhi_catalog_search_placeholder()} bind:value={dhiFilter} class="pl-10 h-8 text-sm" />
+			</div>
+			<MultiSelectFilter
+				bind:value={dhiFacets}
+				placeholder={m.dhi_facet_compliance_tier()}
+				pluralLabel={m.dhi_facet_compliance_tier()}
+				width="w-48"
+				options={[
+					{ value: 'fips', label: m.dhi_facet_fips(), icon: ShieldCheck, color: 'text-emerald-500' },
+					{ value: 'stig', label: m.dhi_facet_stig(), icon: ShieldCheck, color: 'text-emerald-500' },
+					{ value: 'els', label: m.dhi_facet_enterprise(), icon: BadgeCheck, color: 'text-indigo-500' }
+				]}
+			/>
+			<Select.Root type="single" value={dhiCategory} onValueChange={(v) => (dhiCategory = v ?? '')}>
+				<Select.Trigger size="sm" class="w-48 shrink-0 text-sm">
+					<span class="truncate">{dhiCategory || m.dhi_facet_category()}</span>
+				</Select.Trigger>
+				<Select.Content align="start" class="max-h-96">
+					<Select.Item value="" label={m.dhi_facet_category_all()}>{m.dhi_facet_category_all()}</Select.Item>
+					{#each dhiCategories as cat (cat.slug)}
+						{@const CatIcon = categoryIcon(cat.slug)}
+						<Select.Item value={cat.name} label={cat.name}>
+							<CatIcon class="w-4 h-4 mr-2 text-muted-foreground" />
+							{cat.name}
+						</Select.Item>
+					{/each}
+				</Select.Content>
+			</Select.Root>
+			<Badge variant="secondary" class="ml-auto shrink-0 text-xs tabular-nums whitespace-nowrap">{m.dhi_catalog_count({ count: dhiTotal })}</Badge>
+			{#if dhiLoading}<RefreshCw class="w-4 h-4 animate-spin text-muted-foreground shrink-0" />{/if}
 		{/if}
 	</div>
+
+	{#if isDhiSelected && selectedRegistry}
+		<DhiCatalogBrowser
+			registryId={selectedRegistry.id}
+			hasCredentials={!!selectedRegistry.hasCredentials}
+			onPull={openPullModal}
+			onRun={openRunModal}
+			onCopy={openCopyModal}
+			canCopy={pushableRegistries.length > 0}
+			bind:filter={dhiFilter}
+			facets={dhiFacets}
+			bind:category={dhiCategory}
+			bind:total={dhiTotal}
+			bind:loading={dhiLoading}
+		/>
+	{:else}
 
 	<!-- Results -->
 	{#if loading || browsing}
@@ -891,6 +973,7 @@
 				{/if}
 			</p>
 		</div>
+	{/if}
 	{/if}
 </div>
 

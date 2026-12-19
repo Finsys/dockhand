@@ -1,6 +1,7 @@
 <script lang="ts">
 	import HeaderEnvPicker from '$lib/components/HeaderEnvPicker.svelte';
 	import { parseRegistryUrl } from '$lib/utils/registry-url';
+	import { isDhiRegistry } from '$lib/utils/dhi-registry';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -56,8 +57,8 @@
 	let pushStatus = $state<'idle' | 'pushing' | 'complete' | 'error'>('idle');
 	let pushStarted = $state(false);
 
-	// Computed - allow Docker Hub if it has credentials
-	const pushableRegistries = $derived(registries.filter(r => !isDockerHub(r) || r.hasCredentials));
+	// Computed - allow Docker Hub if it has credentials; dhi.io is pull-only
+	const pushableRegistries = $derived(registries.filter(r => (!isDockerHub(r) || r.hasCredentials) && !isDhiRegistry(r.url)));
 	const targetRegistry = $derived(registries.find(r => r.id === targetRegistryId));
 
 	const targetImageName = $derived(() => {

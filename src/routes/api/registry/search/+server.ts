@@ -2,6 +2,8 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getRegistry } from '$lib/server/db';
 import { authorize } from '$lib/server/authorize';
+import { isDhiRegistry } from '$lib/utils/dhi-registry';
+import { directSearchCandidates } from '$lib/server/registry/search-candidates';
 import { getRegistryAuth, isHarborRegistry, harborSearchRepositories, parseRegistryUrl, classifyCatalogFailure, CATALOG_NOT_SUPPORTED_MSG } from '$lib/server/docker';
 
 /** Thrown when the registry refuses catalog listing to a valid token (GitLab/Harbor, #873). */
@@ -50,22 +52,9 @@ async function searchDockerHub(term: string, limit: number): Promise<SearchResul
 
 async function searchPrivateRegistry(registry: any, term: string, limit: number): Promise<SearchResult[]> {
 	const results: string[] = [];
-	const { orgPath } = parseRegistryUrl(registry.url);
-	const orgPrefix = orgPath ? orgPath.replace(/^\//, '') : '';
 
-	// Strategy 1: Direct image lookup — try the exact term and org-prefixed variants
-	// This uses per-repository auth scope which works on all V2 registries (GitLab, Harbor, etc.)
-	const directCandidates: string[] = [];
-	if (term.includes('/')) {
-		directCandidates.push(term);
-	}
-	// If registry URL has an org path (e.g., https://registry.example.com/group),
-	// try prepending it to the search term
-	if (orgPrefix && !term.startsWith(orgPrefix + '/')) {
-		directCandidates.push(`${orgPrefix}/${term}`);
-	}
-
-	for (const candidate of directCandidates) {
+	// Strategy 1: Direct image lookup of the term and its org-prefixed variant
+	for (const candidate of directSearchCandidates(registry.url, term)) {
 		if (results.length >= limit) break;
 		const exists = await tryDirectImageLookup(registry, candidate);
 		if (exists && !results.includes(candidate)) {
@@ -230,7 +219,7 @@ async function searchCatalog(registry: any, term: string, limit: number): Promis
  * query: registry:integer ID of the configured registry to search; omit to search Docker Hub (from GET /api/registries)
  * resp-200: array<{name:string!, description:string, star_count:integer, is_official:boolean, is_automated:boolean}>
  * resp-200-example: [{"name":"nginx","description":"Official build of Nginx","star_count":20000,"is_official":true,"is_automated":false}]
- * resp-400: The term query parameter is missing
+ * resp-400: The term query parameter is missing, or the registry is a Docker Hardened Images (dhi.io) registry, which is browsed through GET /api/registry/dhi/catalog
  * resp-403: Permission denied (requires registries:view)
  * resp-404: The referenced registry does not exist
  * resp-500: Failed to search images
@@ -260,6 +249,10 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 			const registry = await getRegistry(parseInt(registryId));
 			if (!registry) {
 				return json({ error: 'Registry not found' }, { status: 404 });
+			}
+			// dhi.io has no registry search; its images are listed by the DHI catalog endpoint.
+			if (isDhiRegistry(registry.url)) {
+				return json({ error: 'Docker Hardened Images registries are browsed through /api/registry/dhi/catalog' }, { status: 400 });
 			}
 
 			if (isDockerHub(registry.url)) {

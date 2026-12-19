@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { parseRegistryUrl } from '$lib/utils/registry-url';
+	import { isDhiRegistry } from '$lib/utils/dhi-registry';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
@@ -76,7 +77,7 @@
 
 	// Computed
 	const sourceRegistry = $derived(registries.find(r => r.id === sourceRegistryId));
-	const pushableRegistries = $derived(registries.filter(r => !isDockerHub(r) && r.id !== sourceRegistryId));
+	const pushableRegistries = $derived(registries.filter(r => !isDockerHub(r) && !isDhiRegistry(r.url) && r.id !== sourceRegistryId));
 	const targetRegistry = $derived(registries.find(r => r.id === targetRegistryId));
 
 	const fullSourceImageName = $derived(() => {

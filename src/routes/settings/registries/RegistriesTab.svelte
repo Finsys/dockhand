@@ -5,8 +5,9 @@
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
 	import { Badge } from '$lib/components/ui/badge';
-	import { Plus, Trash2, Pencil, Star, Key, Download, Icon, Wifi, RefreshCw, CircleCheck, CircleX } from 'lucide-svelte';
+	import { Plus, Trash2, Pencil, Star, Key, Download, Icon, Wifi, RefreshCw, CircleCheck, CircleX, ShieldCheck } from 'lucide-svelte';
 	import { whale } from '@lucide/lab';
+	import { isDhiRegistry } from '$lib/utils/dhi-registry';
 	import ConfirmPopover from '$lib/components/ConfirmPopover.svelte';
 	import { canAccess } from '$lib/stores/auth';
 	import RegistryModal from './RegistryModal.svelte';
@@ -159,6 +160,8 @@
 							<div class="flex items-center gap-2">
 								{#if isDockerHub(registry)}
 									<Icon iconNode={whale} class="w-5 h-5 text-muted-foreground" />
+								{:else if isDhiRegistry(registry.url)}
+									<ShieldCheck class="w-5 h-5 text-emerald-500" />
 								{:else}
 									<Download class="w-5 h-5 text-muted-foreground" />
 								{/if}
