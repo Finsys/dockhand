@@ -6,8 +6,12 @@
 	import { m } from '$lib/paraglide/messages.js';
 
 	interface Props {
-		/** Whether any update indicator is present (digest, newer-version, or failed check). */
+		/** Whether any update indicator is present (digest, newer-version, or failed check).
+		 *  The chip owns this condition so its transition stays local: a global one would
+		 *  hold the whole page on screen while it plays out on navigation. */
 		show: boolean;
+		/** Keeps the chip's space but hides it, e.g. while a check is running. */
+		hidden?: boolean;
 		/** Number of items with a digest update - shows the up-arrow icon + count. */
 		digestCount: number;
 		/** Number of items with a newer-version tag - shows the tag icon + count. */
@@ -21,11 +25,11 @@
 		onDismiss: () => void;
 	}
 
-	let { show, digestCount, newerVersionCount, coolingDownCount = 0, pinnedCount = 0, onDismiss }: Props = $props();
+	let { show, hidden = false, digestCount, newerVersionCount, coolingDownCount = 0, pinnedCount = 0, onDismiss }: Props = $props();
 </script>
 
 {#if show}
-	<div transition:scale|global={{ duration: 220, start: 0.85, opacity: 0, easing: backOut }} class="flex">
+	<div transition:scale={{ duration: 220, start: 0.85, opacity: 0, easing: backOut }} class="flex {hidden ? 'invisible' : ''}">
 	<Button
 		size="sm"
 		variant="outline"
