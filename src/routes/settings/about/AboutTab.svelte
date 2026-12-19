@@ -15,6 +15,7 @@
 	import LicenseModal from './LicenseModal.svelte';
 	import PrivacyModal from './PrivacyModal.svelte';
 	import SelfUpdateDialog from './SelfUpdateDialog.svelte';
+	import UpgradeNotes from '$lib/components/UpgradeNotes.svelte';
 	import ChangelogText from '$lib/components/ChangelogText.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { getLocale } from '$lib/paraglide/runtime.js';
@@ -29,6 +30,7 @@
 	interface ChangelogChange {
 		type: 'feature' | 'fix';
 		text: string;
+		docs?: string;
 	}
 
 	interface ChangelogEntry {
@@ -37,6 +39,7 @@
 		changes: ChangelogChange[];
 		imageTag: string;
 		comingSoon?: boolean;
+		upgradeNotes?: string;
 	}
 
 	let dependencies = $state<Dependency[]>([]);
@@ -899,11 +902,19 @@
 											<Badge variant="default" class="text-2xs">{m.settings_about_latest()}</Badge>
 										{/if}
 										<Badge variant="secondary" class="text-2xs">{m.settings_about_changes_count({ count: release.changes.length })}</Badge>
+										{#if release.upgradeNotes}
+											<Badge variant="outline" class="text-2xs border-amber-500/50 text-amber-600 dark:text-amber-400">{m.upgrade_notes_title()}</Badge>
+										{/if}
 									</div>
 									<span class="text-xs text-muted-foreground">{formatChangelogDate(release.date)}</span>
 								</div>
 								{#if isExpanded}
 									<div class="px-4 pb-4">
+										{#if release.upgradeNotes}
+											<div class="mb-3">
+												<UpgradeNotes notes={[{ version: release.version, markdown: release.upgradeNotes }]} title={m.upgrade_notes_title()} defaultOpen={false} />
+											</div>
+										{/if}
 										<ul class="space-y-1.5 text-sm text-muted-foreground mb-3">
 											{#each sortedChanges(release.changes) as change}
 												<li class="flex items-start gap-2">
@@ -918,7 +929,7 @@
 															{m.settings_about_change_fix()}
 														</span>
 													{/if}
-													<ChangelogText text={change.text} />
+													<ChangelogText text={change.text} docs={change.docs} />
 												</li>
 											{/each}
 										</ul>

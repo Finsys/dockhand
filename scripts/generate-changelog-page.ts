@@ -6,6 +6,9 @@
 
 import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import { marked } from 'marked';
+import { changeText } from '../src/lib/utils/changelog-tokens';
+import { parseUpgradeNotes, notesFor, upgradeNotesAnchor } from '../src/lib/utils/upgrade-notes-core';
 
 const ROOT_DIR = join(import.meta.dir, '..');
 const CHANGELOG_PATH = join(ROOT_DIR, 'src/lib/data/changelog.json');
@@ -13,14 +16,18 @@ const INDEX_PATH = join(ROOT_DIR, 'webpage/index.html');
 const RSS_PATH = join(ROOT_DIR, 'webpage/changelog.xml');
 const CHANGELOG_PAGE_PATH = join(ROOT_DIR, 'webpage/changelog.html');
 const SITEMAP_PATH = join(ROOT_DIR, 'webpage/sitemap.xml');
+const UPGRADE_NOTES_PATH = join(ROOT_DIR, 'src/lib/data/upgrade-notes.md');
+const UPGRADE_NOTES_PAGE_PATH = join(ROOT_DIR, 'webpage/upgrade-notes.html');
 const SITE_URL = 'https://dockhand.pro';
 
 interface ChangelogEntry {
 	version: string;
 	date: string;
-	changes: Array<{ type: 'feature' | 'fix'; text: string }>;
+	changes: Array<{ type: 'feature' | 'fix'; text: string; docs?: string }>;
 	imageTag: string;
 	comingSoon?: boolean;
+	/** Markdown of the release's section in upgrade-notes.md, attached before generating. */
+	upgradeNotes?: string;
 }
 
 // Each icon is defined once per page (iconSprite) and referenced with <use>, so a long
@@ -34,7 +41,15 @@ const ICON_PATHS: Record<string, string> = {
 	github: `<path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/>`,
 	// Lucide git-pull-request-arrow, so PR refs are visually distinct from issues.
 	pr: `<circle cx="5" cy="6" r="3"/><path d="M5 9v12"/><path d="m15 9-3-3 3-3"/><path d="M12 6h5a3 3 0 0 1 3 3v10"/>`,
-	archive: `<path d="m21 8-2 2-1.5-3.7A2 2 0 0 0 15.64 5H8.36a2 2 0 0 0-1.86 1.3L5 10l-2-2"/><path d="M3.1 11.2A2 2 0 0 0 3 12v6c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2v-6a2 2 0 0 0-.1-.8"/><path d="M10 14h4"/>`
+	archive: `<path d="m21 8-2 2-1.5-3.7A2 2 0 0 0 15.64 5H8.36a2 2 0 0 0-1.86 1.3L5 10l-2-2"/><path d="M3.1 11.2A2 2 0 0 0 3 12v6c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2v-6a2 2 0 0 0-.1-.8"/><path d="M10 14h4"/>`,
+	// Lucide file-text, for a docs link to a manual section.
+	book: `<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>`,
+	// Lucide arrow-right, the call to action of the upgrade notes callout.
+	forward: `<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>`,
+	// Lucide arrow-left, the back button of the upgrade notes page.
+	back: `<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>`,
+	// Lucide external-link, after a link that leaves the page.
+	external: `<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>`
 };
 
 const STROKE = 'fill="none" stroke="currentColor" stroke-width="2"';
@@ -58,6 +73,8 @@ const RSS_SVG = icon('rss', `${STROKE} stroke-linecap="round" stroke-linejoin="r
 const COPY_SVG = icon('copy', STROKE);
 const GITHUB_SVG = icon('github', 'fill="currentColor" style="width:10px;height:10px"');
 const PR_SVG = icon('pr', `${STROKE} stroke-linecap="round" stroke-linejoin="round" style="width:10px;height:10px;vertical-align:-1px;margin-right:1px"`);
+const BOOK_SVG = icon('book', `${STROKE} stroke-linecap="round" stroke-linejoin="round" style="width:11px;height:11px;vertical-align:-2px;margin-right:2px"`);
+const MANUAL_BASE = 'https://dockhand.pro/manual/';
 const ARCHIVE_SVG = icon('archive', STROKE);
 
 function formatDate(dateStr: string, comingSoon?: boolean): string {
@@ -75,7 +92,7 @@ function formatDate(dateStr: string, comingSoon?: boolean): string {
 	});
 }
 
-function sortChanges(changes: Array<{ type: 'feature' | 'fix'; text: string }>): Array<{ type: 'feature' | 'fix'; text: string }> {
+function sortChanges<T extends { type: 'feature' | 'fix'; text: string }>(changes: T[]): T[] {
 	return [...changes].sort((a, b) => {
 		if (a.type === b.type) return 0;
 		return a.type === 'feature' ? -1 : 1;
@@ -90,55 +107,70 @@ function linkifyIssues(text: string): string {
 	// Tokenize PR#N, #N, and @username. Collect each contiguous group of refs
 	// (separated only by whitespace, commas, or parens) into a single pill cluster
 	// prefixed by the GitHub octocat icon.
-	const PATTERN = /PR#(\d+)|#(\d+)|@([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38}))/g;
+	// docs#<section> must come first so #<section> does not claim the fragment.
+	const PATTERN = /docs#([a-zA-Z0-9][a-zA-Z0-9-]*)|PR#(\d+)|#(\d+)|@([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38}))/g;
 
 	type RefLink = { html: string };
 	const matches: Array<{ start: number; end: number; ref: RefLink }> = [];
+	// A docs link is rendered on its own (book icon + "docs"), not inside a GitHub pill.
+	const docs: Array<{ start: number; end: number; html: string }> = [];
 
 	for (const m of text.matchAll(PATTERN)) {
 		const start = m.index ?? 0;
 		const end = start + m[0].length;
-		let html: string;
 		if (m[1]) {
-			html = `<a href="https://github.com/Finsys/dockhand/pull/${m[1]}" target="_blank" rel="noopener noreferrer" class="changelog-issue-link" title="Pull request #${m[1]}">${PR_SVG}#${m[1]}</a>`;
-		} else if (m[2]) {
-			html = `<a href="https://github.com/Finsys/dockhand/issues/${m[2]}" target="_blank" rel="noopener noreferrer" class="changelog-issue-link" title="Issue #${m[2]}">#${m[2]}</a>`;
+			docs.push({ start, end, html: `<a href="${MANUAL_BASE}#${m[1]}" target="_blank" rel="noopener noreferrer" class="changelog-docs-pill" title="Read the documentation">${BOOK_SVG}docs</a>` });
+			continue;
+		}
+		let html: string;
+		if (m[2]) {
+			html = `<a href="https://github.com/Finsys/dockhand/pull/${m[2]}" target="_blank" rel="noopener noreferrer" class="changelog-issue-link" title="Pull request #${m[2]}">${PR_SVG}#${m[2]}</a>`;
+		} else if (m[3]) {
+			html = `<a href="https://github.com/Finsys/dockhand/issues/${m[3]}" target="_blank" rel="noopener noreferrer" class="changelog-issue-link" title="Issue #${m[3]}">#${m[3]}</a>`;
 		} else {
-			const name = m[3]!;
+			const name = m[4]!;
 			html = `<a href="https://github.com/${name}" target="_blank" rel="noopener noreferrer" class="changelog-issue-link" title="@${name} on GitHub">@${name}</a>`;
 		}
 		matches.push({ start, end, ref: { html } });
 	}
 
-	if (matches.length === 0) return escapeHtml(text);
+	if (matches.length === 0 && docs.length === 0) return escapeHtml(text);
 
-	// Group adjacent matches whose gap contains only [\s,()]
+	// Group adjacent GitHub matches whose gap contains only [\s,()] into one pill.
 	const GLUE_RE = /^[\s,()]*$/;
-	const groups: Array<{ start: number; end: number; refs: RefLink[] }> = [];
-	let current = { start: matches[0].start, end: matches[0].end, refs: [matches[0].ref] };
-	for (let i = 1; i < matches.length; i++) {
-		const gap = text.slice(current.end, matches[i].start);
-		if (GLUE_RE.test(gap)) {
-			current.refs.push(matches[i].ref);
-			current.end = matches[i].end;
-		} else {
-			groups.push(current);
-			current = { start: matches[i].start, end: matches[i].end, refs: [matches[i].ref] };
+	type Segment = { start: number; end: number; html: string };
+	const segments: Segment[] = [];
+	if (matches.length > 0) {
+		let current = { start: matches[0].start, end: matches[0].end, refs: [matches[0].ref] };
+		const push = (g: typeof current) =>
+			segments.push({ start: g.start, end: g.end, html: ` <span class="changelog-issues">${GITHUB_SVG}${g.refs.map((r) => r.html).join(' · ')}</span>` });
+		for (let i = 1; i < matches.length; i++) {
+			const gap = text.slice(current.end, matches[i].start);
+			if (GLUE_RE.test(gap)) {
+				current.refs.push(matches[i].ref);
+				current.end = matches[i].end;
+			} else {
+				push(current);
+				current = { start: matches[i].start, end: matches[i].end, refs: [matches[i].ref] };
+			}
 		}
+		push(current);
 	}
-	groups.push(current);
+	// docs links are their own segments.
+	for (const d of docs) segments.push({ start: d.start, end: d.end, html: ` ${d.html}` });
+	segments.sort((a, b) => a.start - b.start);
 
-	// Expand each group's bounds to swallow surrounding glue (parens, commas, spaces)
+	// Expand each segment's bounds to swallow surrounding glue (parens, commas, spaces)
 	// so we don't end up with "foo  · #123" or "foo (#123)" leftovers.
 	let out = '';
 	let lastIndex = 0;
-	for (const g of groups) {
+	for (const g of segments) {
 		let s = g.start;
 		while (s > lastIndex && /[\s(]/.test(text[s - 1])) s--;
 		let e = g.end;
 		while (e < text.length && /[\s),]/.test(text[e])) e++;
 		out += escapeHtml(text.slice(lastIndex, s));
-		out += ` <span class="changelog-issues">${GITHUB_SVG}${g.refs.map(r => r.html).join(' · ')}</span>`;
+		out += g.html;
 		lastIndex = e;
 	}
 	out += escapeHtml(text.slice(lastIndex));
@@ -146,11 +178,30 @@ function linkifyIssues(text: string): string {
 	return out;
 }
 
-function generateChangeItem(change: { type: 'feature' | 'fix'; text: string }): string {
+function generateChangeItem(change: { type: 'feature' | 'fix'; text: string; docs?: string }): string {
 	const pillClass = change.type === 'feature' ? 'changelog-pill-feature' : 'changelog-pill-fix';
 	const svg = change.type === 'feature' ? FEATURE_SVG : FIX_SVG;
 	const label = change.type === 'feature' ? 'New' : 'Fix';
-	return `                            <li><span class="changelog-pill ${pillClass}">${svg}${label}</span><span class="changelog-text">${linkifyIssues(change.text)}</span></li>`;
+	return `                            <li><span class="changelog-pill ${pillClass}">${svg}${label}</span><span class="changelog-text">${linkifyIssues(changeText(change))}</span></li>`;
+}
+
+// A release's notes as a preview on its card, so the reader sees whether they concern them
+// before opening the page. CSS clips it to a few lines and fades it out; links become text.
+function upgradeNotesPreview(markdown: string): string {
+	return (marked.parse(markdown, { async: false, gfm: true }) as string)
+		.replace(/<\/?a\b[^>]*>/g, '')
+		// Below the card's own h3, so the page outline keeps the notes under their release.
+		.replace(/<(\/?)h[1-6]\b/g, '<$1h4');
+}
+
+function upgradeNotesCallout(entry: ChangelogEntry): string {
+	if (!entry.upgradeNotes) return '';
+	return `
+                    <div class="changelog-upgrade-callout">
+                        <div class="changelog-upgrade-callout-label">Before you update</div>
+                        <div class="changelog-upgrade-callout-preview">${upgradeNotesPreview(entry.upgradeNotes)}</div>
+                        <a href="upgrade-notes.html#${upgradeNotesAnchor(entry.version)}" class="changelog-upgrade-callout-cta">Read the upgrade notes${icon('forward', `${STROKE} stroke-linecap="round" stroke-linejoin="round"`)}</a>
+                    </div>`;
 }
 
 function versionLink(version: string, comingSoon?: boolean): string {
@@ -171,6 +222,7 @@ function generateComingSoonEntry(entry: ChangelogEntry): string {
                         </div>
                         <span class="changelog-date">${formatDate(entry.date, true)}</span>
                     </div>
+${upgradeNotesCallout(entry)}
                     <ul class="changelog-changes">
 ${changes}
                     </ul>
@@ -190,6 +242,7 @@ function generateLatestEntry(entry: ChangelogEntry): string {
                         </div>
                         <span class="changelog-date">${formatDate(entry.date)}</span>
                     </div>
+${upgradeNotesCallout(entry)}
                     <ul class="changelog-changes">
 ${changes}
                     </ul>
@@ -217,7 +270,7 @@ function generateCollapsibleEntry(entry: ChangelogEntry): string {
                         </div>
                         <span class="changelog-date">${formatDate(entry.date)}</span>
                     </div>
-                    <div class="changelog-content">
+                    <div class="changelog-content">${upgradeNotesCallout(entry)}
                         <ul class="changelog-changes">
 ${changes}
                         </ul>
@@ -242,6 +295,7 @@ function generateRecentEntry(entry: ChangelogEntry): string {
                         </div>
                         <span class="changelog-date">${formatDate(entry.date)}</span>
                     </div>
+${upgradeNotesCallout(entry)}
                     <ul class="changelog-changes">
 ${changes}
                     </ul>
@@ -325,10 +379,10 @@ ${recentHtml}${olderSection}
     </section>`;
 }
 
-// Strip ref tokens (#N, PR#N, @user) from changelog text for the plain-text RSS feed.
-// A trailing "(#1313, PR#1339, @user)" cluster is removed whole; bare refs mid-text too.
+// Strip ref tokens (issue, PR, user, docs#section) from changelog text for the plain-text
+// RSS feed. A trailing parenthesised ref cluster is removed whole; bare refs mid-text too.
 export function stripRefs(text: string): string {
-	const ref = '(?:PR)?#\\d+|@[\\w-]+';
+	const ref = 'docs#[a-zA-Z0-9-]+|(?:PR)?#\\d+|@[\\w-]+';
 	return text
 		// Whole parenthesised ref cluster: "(#1, PR#2, @u)" -> ""
 		.replace(new RegExp(`\\s*\\((?:\\s*(?:${ref})\\s*[,\\s]*)+\\)`, 'g'), '')
@@ -385,9 +439,9 @@ ${items}
 `;
 }
 
-// The <head> and chrome of the full changelog page come from index.html, so the two pages
-// share one stylesheet, nav and footer; in-page anchors are pointed back at the homepage.
-export function generateChangelogPage(indexHtml: string, entries: ChangelogEntry[]): string {
+// Pages other than the homepage take their <head> styles, nav and footer from index.html, so
+// they share one stylesheet and chrome; in-page anchors are pointed back at the homepage.
+function sitePage(indexHtml: string, page: { path: string; title: string; description: string; extraHead?: string; main: string; script?: string }): string {
 	const style = indexHtml.match(/    <style>[\s\S]*?<\/style>/)?.[0];
 	const nav = indexHtml.match(/    <nav>[\s\S]*?<\/nav>/)?.[0];
 	const footer = indexHtml.match(/    <footer>[\s\S]*?<\/footer>/)?.[0];
@@ -398,10 +452,7 @@ export function generateChangelogPage(indexHtml: string, entries: ChangelogEntry
 			.replace(/href="#([a-z-]+)"/g, 'href="/#$1"')
 			.replace(/href="manual\//g, 'href="/manual/')
 			.replace(/\s*<li><a href="\/" class="open-roadmap-modal">Roadmap<\/a><\/li>/, '');
-	const released = entries.filter((e) => !e.comingSoon);
-	const latest = released[0];
-	const title = 'Dockhand release history - every version and change';
-	const description = `New features and fixes in every Dockhand release${latest ? `, up to v${latest.version.replace(/^v/, '')}` : ''}.`;
+	const { path, title, description } = page;
 	return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -410,10 +461,9 @@ export function generateChangelogPage(indexHtml: string, entries: ChangelogEntry
     <title>${title}</title>
     <meta name="description" content="${description}">
     <meta name="robots" content="index, follow">
-    <link rel="canonical" href="${SITE_URL}/changelog.html">
-    <link rel="alternate" type="application/rss+xml" title="Dockhand - Release notes" href="${SITE_URL}/changelog.xml">
+    <link rel="canonical" href="${SITE_URL}${path}">${page.extraHead ?? ''}
     <meta property="og:type" content="website">
-    <meta property="og:url" content="${SITE_URL}/changelog.html">
+    <meta property="og:url" content="${SITE_URL}${path}">
     <meta property="og:title" content="${title}">
     <meta property="og:description" content="${description}">
     <meta property="og:image" content="${SITE_URL}/images/og-image.jpg">
@@ -434,12 +484,42 @@ ${style}
 ${toHome(nav)}
 
     <main>
-${generateChangelogSection(entries, true)}
+${page.main}
     </main>
 
 ${toHome(footer)}
 
-    <script>
+    <script>${page.script ?? ''}
+        (function () {
+            const nav = document.querySelector('nav');
+            const toggle = document.querySelector('.nav-toggle');
+            const menu = document.querySelector('.nav-menu');
+            if (!nav || !toggle || !menu) return;
+            const setOpen = (open) => {
+                nav.classList.toggle('open', open);
+                menu.classList.toggle('open', open);
+                toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+            };
+            toggle.addEventListener('click', () => setOpen(!nav.classList.contains('open')));
+            menu.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => setOpen(false)));
+        })();
+    </script>
+</body>
+</html>
+`;
+}
+
+export function generateChangelogPage(indexHtml: string, entries: ChangelogEntry[]): string {
+	const released = entries.filter((e) => !e.comingSoon);
+	const latest = released[0];
+	return sitePage(indexHtml, {
+		path: '/changelog.html',
+		title: 'Dockhand release history - every version and change',
+		description: `New features and fixes in every Dockhand release${latest ? `, up to v${latest.version.replace(/^v/, '')}` : ''}.`,
+		extraHead: `
+    <link rel="alternate" type="application/rss+xml" title="Dockhand - Release notes" href="${SITE_URL}/changelog.xml">`,
+		main: generateChangelogSection(entries, true),
+		script: `
         document.querySelectorAll('.changelog-entry.collapsible').forEach((entry) => {
             entry.querySelector('.changelog-header').addEventListener('click', () => entry.classList.toggle('expanded'));
         });
@@ -463,24 +543,66 @@ ${toHome(footer)}
             target.closest('.older-releases-wrapper')?.classList.add('expanded');
             if (target.classList.contains('collapsible')) target.classList.add('expanded');
             target.scrollIntoView();
-        }
-        (function () {
-            const nav = document.querySelector('nav');
-            const toggle = document.querySelector('.nav-toggle');
-            const menu = document.querySelector('.nav-menu');
-            if (!nav || !toggle || !menu) return;
-            const setOpen = (open) => {
-                nav.classList.toggle('open', open);
-                menu.classList.toggle('open', open);
-                toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-            };
-            toggle.addEventListener('click', () => setOpen(!nav.classList.contains('open')));
-            menu.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => setOpen(false)));
-        })();
-    </script>
-</body>
-</html>
-`;
+        }`
+	});
+}
+
+/**
+ * The upgrade notes page: the file's intro, then one section per release, anchored by
+ * version so the release notes can link to it. The markdown is the repository's own.
+ */
+export function generateUpgradeNotesPage(indexHtml: string, md: string): string {
+	const notes = parseUpgradeNotes(md);
+	const firstSection = md.search(/^##[ \t]+v?\d+\.\d+\.\d+[ \t]*$/m);
+	const intro = (firstSection < 0 ? md : md.slice(0, firstSection)).replace(/^#[ \t]+.*$/m, '').trim();
+	// An issue link reads as an issue ref (GitHub icon and number); any other link opens a new
+	// tab and carries an external-link icon, a manual link also the docs icon. All sit on the
+	// text's baseline at its size.
+	const render = (text: string) =>
+		(marked.parse(text, { async: false, gfm: true }) as string)
+			.replace(
+				/<a href="https:\/\/github\.com\/Finsys\/dockhand\/issues\/(\d+)">#\1<\/a>/g,
+				(_m, n) => `<a href="https://github.com/Finsys/dockhand/issues/${n}" target="_blank" rel="noopener noreferrer" class="upgrade-notes-ref" title="Issue #${n}">${icon('github', 'fill="currentColor"')}#${n}</a>`
+			)
+			.replace(
+				/<a href="(https?:\/\/[^"]+)">([\s\S]*?)<\/a>/g,
+				(_m, href, label) => {
+					const round = `${STROKE} stroke-linecap="round" stroke-linejoin="round"`;
+					// A manual link carries the docs icon of the release notes' docs pill.
+					const docs = href.startsWith(MANUAL_BASE) ? `<span class="upgrade-notes-docs">${icon('book', round)}</span>` : '';
+					return `<a href="${href}" target="_blank" rel="noopener noreferrer" class="upgrade-notes-link">${docs}${label}${icon('external', round)}</a>`;
+				}
+			);
+	// Back to where the reader came from, else to the given page of the release history.
+	const back = (href: string) =>
+		`<a href="${href}" class="upgrade-notes-back" title="Back" aria-label="Back" onclick="if (document.referrer && history.length > 1) { history.back(); return false; }">${icon('back', `${STROKE} stroke-linecap="round" stroke-linejoin="round"`)}</a>`;
+	const sections = notes
+		.map((n) => `        <section class="upgrade-notes-release" id="${upgradeNotesAnchor(n.version)}">
+            <div class="upgrade-notes-title">
+                ${back(`changelog.html#${upgradeNotesAnchor(n.version)}`)}
+                <h2>v${n.version}</h2>
+            </div>
+${render(n.markdown)}
+        </section>`)
+		.join('\n');
+	return sitePage(indexHtml, {
+		path: '/upgrade-notes.html',
+		title: 'Dockhand upgrade notes - behaviour changes to check before updating',
+		description: 'Behaviour changes in Dockhand releases that need a check before you update.',
+		main: `    <div class="upgrade-notes">
+${iconSprite()}
+        <div class="upgrade-notes-title">
+            ${back('changelog.html')}
+            <h1>Upgrade notes</h1>
+        </div>
+${intro ? render(intro) : ''}
+${sections}
+        <p><a href="changelog.html">Full release history</a></p>
+    </div>`,
+		script: `
+        const target = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        if (target) target.scrollIntoView();`
+	});
 }
 
 // The sitemap, with the homepage and changelog dated by the latest release.
@@ -496,6 +618,7 @@ export function generateSitemap(entries: ChangelogEntry[]): string {
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${url('/', 'weekly', '1.0', true)}
 ${url('/changelog.html', 'weekly', '0.7', true)}
+${url('/upgrade-notes.html', 'monthly', '0.5', false)}
 ${url('/manual/', 'weekly', '0.8', false)}
 ${url('/license.html', 'yearly', '0.3', false)}
 ${url('/privacy.html', 'yearly', '0.3', false)}
@@ -508,7 +631,12 @@ ${url('/privacy.html', 'yearly', '0.3', false)}
 if (import.meta.main) {
 	// Read changelog.json
 	console.log('Reading changelog from:', CHANGELOG_PATH);
-	const changelog: ChangelogEntry[] = JSON.parse(readFileSync(CHANGELOG_PATH, 'utf-8'));
+	const upgradeNotesMd = readFileSync(UPGRADE_NOTES_PATH, 'utf-8');
+	const upgradeNotes = parseUpgradeNotes(upgradeNotesMd);
+	const changelog: ChangelogEntry[] = (JSON.parse(readFileSync(CHANGELOG_PATH, 'utf-8')) as ChangelogEntry[]).map((e) => {
+		const notes = notesFor(upgradeNotes, e.version);
+		return notes ? { ...e, upgradeNotes: notes } : e;
+	});
 	console.log(`Found ${changelog.length} changelog entries`);
 
 	// Read index.html
@@ -549,6 +677,8 @@ if (import.meta.main) {
 	writeFileSync(CHANGELOG_PAGE_PATH, generateChangelogPage(indexHtml, changelog));
 	writeFileSync(RSS_PATH, generateRssFeed(changelog));
 	writeFileSync(SITEMAP_PATH, generateSitemap(changelog));
+	writeFileSync(UPGRADE_NOTES_PAGE_PATH, generateUpgradeNotesPage(indexHtml, upgradeNotesMd));
+	console.log(`Generated webpage/upgrade-notes.html (${upgradeNotes.length} release(s) with notes)`);
 	console.log('Generated RSS feed in webpage/changelog.xml');
 
 	console.log('');

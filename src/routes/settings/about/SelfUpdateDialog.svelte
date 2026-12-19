@@ -1,6 +1,9 @@
 <script lang="ts">
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { releasedEntries } from '$lib/utils/changelog-filter';
+	import ChangelogText from '$lib/components/ChangelogText.svelte';
+	import UpgradeNotes from '$lib/components/UpgradeNotes.svelte';
+	import { parseUpgradeNotes, notesBetween, type UpgradeNote } from '$lib/utils/upgrade-notes-core';
 	import { Button } from '$lib/components/ui/button';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Progress } from '$lib/components/ui/progress';
@@ -12,7 +15,7 @@
 	interface ChangelogEntry {
 		version: string;
 		date: string;
-		changes: Array<{ type: string; text: string }>;
+		changes: Array<{ type: string; text: string; docs?: string }>;
 		imageTag?: string;
 		comingSoon?: boolean;
 	}
@@ -45,6 +48,7 @@
 	// Release notes
 	let releaseNotes = $state<ChangelogEntry[]>([]);
 	let loadingNotes = $state(false);
+	let upgradeNotes = $state<UpgradeNote[]>([]);
 
 	const currentVersion = __APP_VERSION__?.replace(/^v/, '') || '';
 
@@ -155,6 +159,13 @@
 
 	async function fetchReleaseNotes() {
 		loadingNotes = true;
+		// The upgrade notes of every release this update crosses, read from GitHub like the changelog.
+		const notesLoad = fetch('https://raw.githubusercontent.com/Finsys/dockhand/main/src/lib/data/upgrade-notes.md', { signal: AbortSignal.timeout(5000) })
+			.then(async (r) => (r.ok ? parseUpgradeNotes(await r.text()) : []))
+			.catch(() => [] as UpgradeNote[]);
+		// A :latest update carries no target version: stop at the newest released one, so notes
+		// written ahead of a release do not show before it is out.
+		let newestReleased: string | undefined;
 		try {
 			const response = await fetch(
 				'https://raw.githubusercontent.com/Finsys/dockhand/main/src/lib/data/changelog.json',
@@ -165,6 +176,7 @@
 				// Drop coming-soon (unreleased) entries: the update only ever goes to a
 				// released version, so an unreleased changelog entry must not appear here.
 				const changelog: ChangelogEntry[] = releasedEntries(await response.json());
+				newestReleased = changelog[0]?.version;
 				if (currentVersion && changelog.length > 0) {
 					const newer = changelog.filter(entry => compareVersions(entry.version, currentVersion) > 0);
 					releaseNotes = newer.length > 0 ? newer : changelog.slice(0, 1);
@@ -175,6 +187,8 @@
 		} catch {
 			// Non-critical
 		}
+		const target = latestVersion || newestReleased;
+		upgradeNotes = target ? notesBetween(await notesLoad, currentVersion, target) : [];
 		loadingNotes = false;
 	}
 
@@ -482,7 +496,7 @@
 </script>
 
 <Dialog.Root bind:open onOpenChange={(isOpen) => { if (!isOpen) handleClose(); }}>
-	<Dialog.Content class="max-w-3xl h-[70vh] overflow-hidden flex flex-col" onInteractOutside={(e) => { if (!canClose) e.preventDefault(); }}>
+	<Dialog.Content class="max-w-4xl h-[70vh] overflow-hidden flex flex-col" onInteractOutside={(e) => { if (!canClose) e.preventDefault(); }}>
 		<Dialog.Header class="shrink-0">
 			<Dialog.Title class="flex items-center gap-2">
 				<CircleArrowUp class="w-5 h-5 text-amber-500" />
@@ -510,7 +524,7 @@
 
 		{#if phase === 'confirm'}
 			<!-- Confirmation View -->
-			<div class="space-y-4 py-2 overflow-y-auto min-h-0 flex-1">
+			<div class="space-y-4 py-2 pr-3 overflow-y-auto min-h-0 flex-1">
 				<div class="space-y-2">
 					<div class="flex items-center justify-between text-sm">
 						<span class="text-muted-foreground">{m.settings_about_container()}</span>
@@ -546,6 +560,9 @@
 					{/if}
 				</div>
 
+				{#if !loadingNotes}
+					<UpgradeNotes notes={upgradeNotes} title={m.upgrade_notes_before_update()} showVersion />
+				{/if}
 				{#if loadingNotes}
 					<div class="flex items-center gap-2 text-sm text-muted-foreground py-2">
 						<Loader2 class="w-4 h-4 animate-spin" />
@@ -568,7 +585,7 @@
 											{@const ChangeIcon = getChangeIcon(change.type)}
 											<li class="flex items-start gap-1.5 text-xs">
 												<ChangeIcon class="w-3 h-3 mt-0.5 shrink-0 {getChangeColor(change.type)}" />
-												<span class="text-muted-foreground">{change.text}</span>
+												<span class="text-muted-foreground"><ChangelogText text={change.text} docs={change.docs} /></span>
 											</li>
 										{/each}
 									</ul>

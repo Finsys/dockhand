@@ -4,12 +4,15 @@
  * latest release.
  */
 import { describe, test, expect } from 'bun:test';
+import { readFileSync, existsSync } from 'fs';
+import { join } from 'path';
 import {
 	generateChangelogSection,
 	generateChangelogPage,
 	generateSitemap,
 	generateRssFeed,
-	iconSprite
+	iconSprite,
+	generateUpgradeNotesPage
 } from '../scripts/generate-changelog-page';
 
 /** Every <use> must name a symbol the sprite defines, or the icon renders empty. */
@@ -126,5 +129,126 @@ describe('RSS feed', () => {
 			expect(page).toContain(`id="${anchor}"`);
 		}
 		expect(xml).not.toContain('v1.0.9');
+	});
+});
+
+describe('docs field', () => {
+	const withDocs = {
+		version: '9.9.9', date: '2026-12-01', comingSoon: false, imageTag: 'fnsys/dockhand:v9.9.9',
+		changes: [{ type: 'fix' as const, text: 'env files apply (#1018)', docs: 'how-env-files-work' }]
+	};
+	test('the page links the manual section from the docs field', () => {
+		const html = generateChangelogSection([withDocs]);
+		expect(html).toContain('href="https://dockhand.pro/manual/#how-env-files-work"');
+		expect(html).toContain('changelog-docs-pill');
+	});
+	test('the text itself carries no docs# token, so a plain-text reader shows it clean', () => {
+		expect(withDocs.changes[0].text).not.toContain('docs#');
+		const rss = generateRssFeed([withDocs]);
+		expect(rss).not.toContain('docs#');
+	});
+});
+
+test('no changelog entry puts a docs# link in its text (older update dialogs show the text as is)', async () => {
+	const entries = (await import('../src/lib/data/changelog.json')).default as Array<{ version: string; changes: Array<{ text: string }> }>;
+	const offending = entries.flatMap((e) => e.changes.filter((c) => c.text.includes('docs#')).map((c) => `${e.version}: ${c.text}`));
+	expect(offending).toEqual([]);
+});
+
+// The manual is not in the public mirror; there only the id format is checked.
+test('every docs field is a section id, and the section exists in the manual when it is here', async () => {
+	const entries = (await import('../src/lib/data/changelog.json')).default as Array<{ version: string; changes: Array<{ docs?: string }> }>;
+	const manualPath = join(import.meta.dir, '../webpage/manual/index.html');
+	const manual = existsSync(manualPath) ? readFileSync(manualPath, 'utf-8') : null;
+	const bad = entries.flatMap((e) =>
+		e.changes
+			.filter((c) => c.docs !== undefined && (!/^[a-zA-Z0-9][a-zA-Z0-9-]*$/.test(c.docs) || (manual !== null && !manual.includes(`id="${c.docs}"`))))
+			.map((c) => `${e.version}: ${c.docs}`)
+	);
+	expect(bad).toEqual([]);
+});
+
+describe('upgrade notes', () => {
+	const indexHtml = readFileSync(join(import.meta.dir, '../webpage/index.html'), 'utf-8');
+	// Coming soon, latest, recent and an older (collapsible) release each carry notes.
+	const withNotes = [
+		{ ...entry('1.0.9', '2026-12-01', true), upgradeNotes: '### Check this\n\nBody.' },
+		{ ...entry('1.0.8', '2026-11-01'), upgradeNotes: 'Latest note.' },
+		{ ...entry('1.0.7', '2026-10-01'), upgradeNotes: 'Older note.' },
+		entry('1.0.6', '2026-09-01'),
+		entry('1.0.5', '2026-08-01'),
+		{ ...entry('1.0.4', '2026-07-01'), upgradeNotes: 'Oldest note.' },
+		entry('1.0.3', '2026-06-01')
+	];
+
+	test('every kind of release card with notes links to its section, the others do not', () => {
+		const html = generateChangelogSection(withNotes, true);
+		const callouts = [...html.matchAll(/href="upgrade-notes\.html#(v[\d.]+)" class="changelog-upgrade-callout-cta"/g)].map((m) => m[1]);
+		expect(callouts).toEqual(['v1.0.9', 'v1.0.8', 'v1.0.7', 'v1.0.4']);
+		// A release without notes has neither.
+		expect(html).not.toMatch(/id="v1\.0\.6"[\s\S]*?changelog-upgrade-[\s\S]*?id="v1\.0\.5"/);
+		expect(html).toMatch(/class="changelog-entry collapsible" id="v1\.0\.4"[\s\S]*?upgrade-notes\.html#v1\.0\.4/);
+		expectIconsResolve(html);
+	});
+
+	test('the callout previews the notes with their formatting, links as plain text', () => {
+		const html = generateChangelogSection([{ ...entry('1.0.9', '2026-12-01'), upgradeNotes: '### Heading\n\nAffects **git stacks** with an [env file](https://x.example/).\n\nSecond paragraph.' }], true);
+		const preview = html.match(/<div class="changelog-upgrade-callout-preview">([\s\S]*?)<\/div>/)?.[1] ?? '';
+		expect(preview).toContain('<h4>Heading</h4>');
+		expect(preview).not.toContain('<h3');
+		expect(preview).toContain('Affects <strong>git stacks</strong> with an env file.');
+		expect(preview).toContain('Second paragraph.');
+		expect(preview).not.toContain('<a');
+		expect(html).not.toContain('x.example');
+	});
+
+	test('the page has the intro and one anchored section per release, newest first as in the file', () => {
+		const md = '# Upgrade notes\n\nIntro line.\n\n## 1.0.9\n\n### Check this\n\nBody with `code`.\n\n## 1.0.7\n\nOlder note.\n';
+		const page = generateUpgradeNotesPage(indexHtml, md);
+		expect(page).toContain('Intro line.');
+		expect(page.indexOf('id="v1.0.9"')).toBeGreaterThan(-1);
+		expect(page.indexOf('id="v1.0.9"')).toBeLessThan(page.indexOf('id="v1.0.7"'));
+		expect(page).toContain('<h3>Check this</h3>');
+		expect(page).toContain('<code>code</code>');
+		expect(page).toContain('<link rel="canonical" href="https://dockhand.pro/upgrade-notes.html">');
+		// The file's own title is not repeated under the page's.
+		expect(page.match(/<h1>/g)?.length).toBe(1);
+		// The intro appears once, before the first release.
+		expect(page.match(/Intro line\./g)?.length).toBe(1);
+		expect(page.indexOf('Intro line.')).toBeLessThan(page.indexOf('id="v1.0.9"'));
+		// The page carries its icons, and each back arrow leads to the release history.
+		expect(page).toContain('<symbol id="i-back"');
+		expect(page).toContain('<symbol id="i-github"');
+		expect([...page.matchAll(/<a href="([^"]+)" class="upgrade-notes-back"/g)].map((m) => m[1])).toEqual([
+			'changelog.html',
+			'changelog.html#v1.0.9',
+			'changelog.html#v1.0.7'
+		]);
+		expect(page).toContain('<h2>v1.0.9</h2>');
+		expect(page).toContain('<a href="changelog.html">Full release history</a>');
+	});
+
+	test('a link to a GitHub issue renders as an issue ref with the GitHub icon, other links open a new tab with an external-link icon', () => {
+		const md = '## 1.0.9\n\nMore: [docs](https://dockhand.pro/manual/#x), issue [#1018](https://github.com/Finsys/dockhand/issues/1018), [#5](https://example.com/issues/5)\n';
+		const page = generateUpgradeNotesPage(indexHtml, md);
+		expect(page).toContain('<a href="https://github.com/Finsys/dockhand/issues/1018" target="_blank" rel="noopener noreferrer" class="upgrade-notes-ref" title="Issue #1018"><svg viewBox="0 0 24 24" fill="currentColor"><use href="#i-github"/></svg>#1018</a>');
+		// Not this repository's issue: an ordinary external link.
+		expect(page).toMatch(/<a href="https:\/\/example\.com\/issues\/5" target="_blank" rel="noopener noreferrer" class="upgrade-notes-link">#5<svg[^>]*><use href="#i-external"\/><\/svg><\/a>/);
+		expect(page).toMatch(/<a href="https:\/\/dockhand\.pro\/manual\/#x" target="_blank" rel="noopener noreferrer" class="upgrade-notes-link"><span class="upgrade-notes-docs"><svg[^>]*><use href="#i-book"\/><\/svg><\/span>docs<svg[^>]*><use href="#i-external"\/><\/svg><\/a>/);
+		// Only a manual link has the docs icon.
+		expect(page).not.toMatch(/example\.com\/issues\/5"[^>]*><span class="upgrade-notes-docs">/);
+		expectIconsResolve(page);
+	});
+
+	test('the sitemap lists the page', () => {
+		expect(generateSitemap(withNotes)).toContain('<loc>https://dockhand.pro/upgrade-notes.html</loc>');
+	});
+
+	test('every release section in upgrade-notes.md is a release in changelog.json', async () => {
+		const { parseUpgradeNotes } = await import('../src/lib/utils/upgrade-notes-core');
+		const md = readFileSync(join(import.meta.dir, '../src/lib/data/upgrade-notes.md'), 'utf-8');
+		const released = new Set((await import('../src/lib/data/changelog.json')).default.map((e: { version: string }) => e.version));
+		const unknown = parseUpgradeNotes(md).map((n) => n.version).filter((v) => !released.has(v));
+		expect(unknown).toEqual([]);
 	});
 });
