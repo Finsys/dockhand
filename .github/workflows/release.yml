@@ -36,7 +36,17 @@ jobs:
             BODY="Release ${GITHUB_REF_NAME}"
           fi
 
+          # A release with a section in upgrade-notes.md links to it above the change list.
+          NOTES=""
+          if grep -Eq "^##[[:space:]]+v?${VERSION//./\\.}[[:space:]]*$" src/lib/data/upgrade-notes.md 2>/dev/null; then
+            NOTES="## Before you upgrade
+
+          This release changes behaviour you may need to check. Read the [upgrade notes for v${VERSION}](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/src/lib/data/upgrade-notes.md#${VERSION//./}) before updating, also on [dockhand.pro](https://dockhand.pro/upgrade-notes.html#v${VERSION}).
+          "
+          fi
+
           cat <<EOF > /tmp/release-body.md
+          ${NOTES}
           ${BODY}
 
           ## Docker image
