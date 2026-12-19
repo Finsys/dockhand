@@ -23,6 +23,7 @@ export function getProviderIcon(type: string): IconComponent {
 		case 'doppler':
 			return Doppler;
 		case 'bitwarden':
+		case 'vaultwarden': // same vault ecosystem, until it has a mark of its own
 			return Bitwarden;
 		case 'proton':
 			return ProtonPass;

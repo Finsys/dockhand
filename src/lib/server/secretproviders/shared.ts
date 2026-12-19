@@ -37,6 +37,7 @@ export type SecretProviderType =
 	| 'keepass'
 	| 'psono'
 	| 'sops'
+	| 'vaultwarden'
 	// eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
 	| (string & {});
 
@@ -260,6 +261,21 @@ export interface SopsConfig {
 	ageKey: string;
 }
 
+/**
+ * Vaultwarden (or any server speaking the Bitwarden vault API): the account whose
+ * vault is read. The master password is always needed, since it decrypts the vault;
+ * the personal API key is only for accounts with two-step login, where it logs in
+ * without a code.
+ */
+export interface VaultwardenConfig {
+	serverUrl: string;
+	email: string;
+	masterPassword: string;
+	/** Personal API key, paired with clientSecret. */
+	clientId?: string;
+	clientSecret?: string;
+}
+
 export type SecretProviderConfig =
 	| ServiceAccountConfig
 	| ConnectConfig
@@ -271,7 +287,8 @@ export type SecretProviderConfig =
 	| AzureKvConfig
 	| KeePassConfig
 	| PsonoConfig
-	| SopsConfig;
+	| SopsConfig
+	| VaultwardenConfig;
 
 /**
  * Config keys that hold a SECRET across every provider type. Only these are stripped
@@ -280,7 +297,7 @@ export type SecretProviderConfig =
  * a non-secret coordinate the user needs to see and edit. Keep in sync with the
  * `type: 'password'` fields in ProviderModal.svelte's PROVIDER_FIELDS.
  */
-export const SECRET_CONFIG_KEYS = new Set(['token', 'clientSecret', 'password', 'apiKeySecretKey', 'ageKey']);
+export const SECRET_CONFIG_KEYS = new Set(['token', 'clientSecret', 'password', 'apiKeySecretKey', 'ageKey', 'masterPassword']);
 
 /**
  * Every user-overridable connection-destination field across all provider types. If a
@@ -289,7 +306,7 @@ export const SECRET_CONFIG_KEYS = new Set(['token', 'clientSecret', 'password', 
  * credential to a caller-chosen host). Must list EVERY provider's destination field:
  *   - `address`  Vault
  *   - `host`     1Password Connect, Infisical
- *   - `serverUrl` Bitwarden Secrets Manager (EU / self-hosted)
+ *   - `serverUrl` Bitwarden Secrets Manager (EU / self-hosted), Psono, Vaultwarden
  *   - `vaultUri` Azure Key Vault
  * (KeePass `databasePath` is a LOCAL file, not a network destination, so it's out of scope.
  * When you add a provider with an overridable server URL, add its field here.)
