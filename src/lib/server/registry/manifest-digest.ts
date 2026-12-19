@@ -207,12 +207,16 @@ export async function getRegistryBearerToken(
 	}
 }
 
-/** Direct registry request with upstream diagnostic details. */
+/**
+ * Direct registry request with upstream diagnostic details. On an HTTP failure `status` is
+ * the manifest response code and `tokenIssued` says the registry's token service accepted
+ * the puller (anonymous or with valid credentials) before the manifest was refused.
+ */
 export async function getRegistryManifestDigestDirectDetailed(
 	imageName: string,
 	ports: RegistryPorts,
 	signal?: AbortSignal
-): Promise<{ digest: string | null; reason?: string }> {
+): Promise<{ digest: string | null; reason?: string; status?: number; tokenIssued?: boolean }> {
 	const doFetch = ports.fetch ?? fetch;
 	let registry = '';
 	try {
@@ -248,7 +252,10 @@ export async function getRegistryManifestDigestDirectDetailed(
 			}
 			return {
 				digest: null,
-				reason: describeRegistryFailure({ kind: 'http', status: response.status, retryAfter })
+				reason: describeRegistryFailure({ kind: 'http', status: response.status, retryAfter }),
+				status: response.status,
+				// A Basic header is built locally from stored credentials and proves nothing.
+				tokenIssued: !!token && token.startsWith('Bearer ')
 			};
 		}
 

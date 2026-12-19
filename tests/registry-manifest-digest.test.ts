@@ -391,3 +391,69 @@ describe('the manifest digest behind a tag', () => {
 		expect(calls.find((c) => c.url.includes('/manifests/'))!.url).toStartWith('http://registry.local:5000/');
 	});
 });
+
+// A missing repository is refused with 401 on Docker Hub and quay.io after the token
+// service issued a token, with or without credentials. Wrong credentials get no token.
+describe('a refused manifest reports its status and whether a token was issued', () => {
+	const bearer = () => new Response('', {
+		status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="https://auth.example.com/token"' }
+	});
+
+	test('an anonymous token refused with 401 is reported as issued', async () => {
+		const { fn } = fakeFetch({
+			CHALLENGE: bearer,
+			'auth.example.com/token': () => Response.json({ token: 'anon' }),
+			'/manifests/': () => new Response('', { status: 401 })
+		});
+		const r = await getRegistryManifestDigestDirectDetailed('ghcr.io/team/app:1', ports({ fetch: fn }));
+		expect(r).toMatchObject({ digest: null, status: 401, tokenIssued: true });
+	});
+
+	test('a token issued for stored credentials and then refused is reported as issued', async () => {
+		const { fn } = fakeFetch({
+			CHALLENGE: bearer,
+			'auth.example.com/token': () => Response.json({ token: 'user' }),
+			'/manifests/': () => new Response('', { status: 401 })
+		});
+		const p = ports({ fetch: fn, findCredentials: async () => ({ username: 'u', password: 'p' }) });
+		const r = await getRegistryManifestDigestDirectDetailed('ghcr.io/team/app:1', p);
+		expect(r).toMatchObject({ digest: null, status: 401, tokenIssued: true });
+	});
+
+	test('credentials the token service rejects get no token', async () => {
+		const { fn } = fakeFetch({
+			CHALLENGE: bearer,
+			'auth.example.com/token': () => new Response('bad credentials', { status: 401 }),
+			'/manifests/': () => new Response('', { status: 401 })
+		});
+		const p = ports({ fetch: fn, findCredentials: async () => ({ username: 'u', password: 'wrong' }) });
+		const r = await getRegistryManifestDigestDirectDetailed('ghcr.io/team/app:1', p);
+		expect(r).toMatchObject({ digest: null, status: 401, tokenIssued: false });
+	});
+
+	test('a Basic header built from stored credentials is not an issued token', async () => {
+		const { fn } = fakeFetch({
+			CHALLENGE: () => new Response('', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="reg"' } }),
+			'/manifests/': () => new Response('', { status: 401 })
+		});
+		const p = ports({ fetch: fn, findCredentials: async () => ({ username: 'u', password: 'wrong' }) });
+		const r = await getRegistryManifestDigestDirectDetailed('reg.example.com/app:1', p);
+		expect(r).toMatchObject({ digest: null, status: 401, tokenIssued: false });
+	});
+
+	test('a 404 carries its status', async () => {
+		const { fn } = fakeFetch({
+			CHALLENGE: () => new Response('', { status: 200 }),
+			'/manifests/': () => new Response('', { status: 404 })
+		});
+		const r = await getRegistryManifestDigestDirectDetailed('ghcr.io/team/app:1', ports({ fetch: fn }));
+		expect(r).toMatchObject({ digest: null, status: 404 });
+	});
+
+	test('a network failure has no status', async () => {
+		const fn = (async () => { throw new TypeError('fetch failed'); }) as unknown as typeof fetch;
+		const r = await getRegistryManifestDigestDirectDetailed('ghcr.io/team/app:1', ports({ fetch: fn }));
+		expect(r.digest).toBeNull();
+		expect(r.status).toBeUndefined();
+	});
+});

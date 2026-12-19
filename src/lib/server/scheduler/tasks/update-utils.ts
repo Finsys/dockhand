@@ -69,6 +69,24 @@ export function classifyEmptyDigestImage(
 }
 
 /**
+ * On the containerd image store every image, pulled or built, lists `name@<Id>` in
+ * RepoDigests, so digests equal to the Id only say the image is on that store. It counts
+ * as local when the registry does not know the reference: a 404, or a 401/403 after its
+ * token service issued a token (Docker Hub refuses a missing repo that way, with or without
+ * credentials). A private image the stored credentials cannot read answers the same way
+ * and is reported local too; wrong credentials get no token and stay an error.
+ */
+export function isUnpublishedImage(
+	imageId: string,
+	localDigests: string[],
+	failure: { status?: number; tokenIssued?: boolean }
+): boolean {
+	if (localDigests.length === 0 || !localDigests.every((d) => d === imageId)) return false;
+	if (failure.status === 404) return true;
+	return (failure.status === 401 || failure.status === 403) && failure.tokenIssued === true;
+}
+
+/**
  * Extract the per-architecture child manifest digests from a fetched manifest-list /
  * OCI image-index body. Returns [] for anything that isn't an index (single-arch
  * manifest, error body, garbage) - the caller treats "no children" as "no match".

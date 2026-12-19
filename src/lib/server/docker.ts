@@ -68,7 +68,7 @@ import {
 	type RegistryPorts
 } from './registry/manifest-digest';
 import { classifyManifest, type ArtifactKind } from './semver/manifest-artifact';
-import { isSystemContainer, classifyEmptyDigestImage, indexChildDigests, multiArchVerdict, runningPlatformChildDigest, readWithRetry, cachedIndexReader, type MultiArchVerdict, type RunningDigestResult } from './scheduler/tasks/update-utils';
+import { isSystemContainer, classifyEmptyDigestImage, isUnpublishedImage, indexChildDigests, multiArchVerdict, runningPlatformChildDigest, readWithRetry, cachedIndexReader, type MultiArchVerdict, type RunningDigestResult } from './scheduler/tasks/update-utils';
 import { deepDiff, maskInspectSecretsForDiff } from '../utils/diff.js';
 import { getInstanceId } from './backups/identity';
 import { isOwnedBackupHelper } from './backups/reap-core';
@@ -3935,7 +3935,7 @@ export async function getRegistryManifestDigest(imageName: string, _envId?: numb
 	return (await getRegistryManifestDigestDetailed(imageName, _envId, signal)).digest;
 }
 
-export async function getRegistryManifestDigestDetailed(imageName: string, _envId?: number | null, signal?: AbortSignal): Promise<{ digest: string | null; reason?: string }> {
+export async function getRegistryManifestDigestDetailed(imageName: string, _envId?: number | null, signal?: AbortSignal): Promise<{ digest: string | null; reason?: string; status?: number; tokenIssued?: boolean }> {
 	signal?.throwIfAborted();
 	return manifestDigestDirect(imageName, registryPorts(), signal);
 }
@@ -4226,9 +4226,12 @@ async function checkTagForUpdate(
 		}
 
 		// Query registry for current manifest digest
-		const { digest: registryDigest, reason: registryFailure } = await getRegistryManifestDigestDetailed(checkedReference, envId);
+		const { digest: registryDigest, reason: registryFailure, status: registryStatus, tokenIssued } = await getRegistryManifestDigestDetailed(checkedReference, envId);
 
 		if (!registryDigest) {
+			if (isUnpublishedImage(currentImageId, localDigests, { status: registryStatus, tokenIssued })) {
+				return { hasUpdate: false, isLocalImage: true, currentDigest: currentImageId, localDigests };
+			}
 			// Registry unreachable or image not found - can't determine update status.
 			// Still return localDigests: the semver check may run on the API path
 			// regardless of this error and needs them to suppress a same-digest tag.
