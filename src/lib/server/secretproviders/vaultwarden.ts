@@ -23,8 +23,11 @@
  *   - Inline references: `bwv://ITEM[/FIELD]`, ITEM being a name or id and FIELD one
  *     of password (default), username or notes.
  *
- * The master password reaches `bw login` through the environment (--passwordenv) and
- * the session key reaches later commands as BW_SESSION; neither is ever on argv.
+ * An account with two-step login needs its personal API key as well: `bw login --apikey`
+ * is not asked for a code, and `bw unlock` then decrypts with the master password.
+ *
+ * Credentials reach bw through the environment (--passwordenv, BW_CLIENTID and
+ * BW_CLIENTSECRET, then BW_SESSION); none is ever on argv.
  */
 
 import { spawn } from 'node:child_process';
@@ -81,6 +84,8 @@ interface Account {
 	server: string;
 	email: string;
 	masterPassword: string;
+	/** Set for accounts with two-step login. */
+	apiKey?: { clientId: string; clientSecret: string };
 }
 
 interface Session {
@@ -100,7 +105,7 @@ interface CommandOptions {
 	/** Names the step in error messages, e.g. "login". */
 	phase: string;
 	stdoutBytes: number;
-	/** Extra environment: the password on login, the session key afterwards. */
+	/** Extra environment: the credentials on login, the session key afterwards. */
 	secretEnv?: Record<string, string>;
 }
 
@@ -152,9 +157,13 @@ function failureMessage(phase: string, stderr: string): string {
 		return 'Vaultwarden is rate limiting logins; wait a minute, or raise LOGIN_RATELIMIT_MAX_BURST on the Vaultwarden server';
 	}
 	if (/two-?step|two-?factor|code is required/i.test(stderr)) {
-		return 'Vaultwarden login needs a two-step code; use a dedicated account without two-step login';
+		return 'This Vaultwarden account uses two-step login; add its personal API key (client ID and client secret)';
 	}
-	if (/username or password is incorrect|invalid master password/i.test(stderr)) {
+	if (/client_?(id|secret)/i.test(stderr)) {
+		return 'Vaultwarden rejected the API key client ID or client secret';
+	}
+	// A wrong password on unlock shows up as a failed decryption.
+	if (/username or password is incorrect|invalid master password|decryption operation failed/i.test(stderr)) {
 		return 'Vaultwarden rejected the email or master password';
 	}
 	if (/certificate|self-signed/i.test(stderr)) {
@@ -269,7 +278,17 @@ function account(config: VaultwardenConfig): Account {
 	if (!masterPassword || masterPassword.includes('\0')) {
 		throw new BwCliError('Vaultwarden master password is empty or invalid');
 	}
-	return { server: server.replace(/\/+$/, ''), email, masterPassword };
+	const clientId = typeof config?.clientId === 'string' ? config.clientId.trim() : '';
+	const clientSecret = typeof config?.clientSecret === 'string' ? config.clientSecret.trim() : '';
+	if (!clientId !== !clientSecret || clientId.includes('\0') || clientSecret.includes('\0')) {
+		throw new BwCliError('Vaultwarden API key needs both the client ID and the client secret');
+	}
+	return {
+		server: server.replace(/\/+$/, ''),
+		email,
+		masterPassword,
+		apiKey: clientId ? { clientId, clientSecret } : undefined
+	};
 }
 
 /**
@@ -309,17 +328,29 @@ async function openSession(acct: Account): Promise<Session> {
 		});
 		configOutput.fill(0);
 
-		const loginOutput = await executeBw(
+		if (acct.apiKey) {
+			const loginOutput = await executeBw(stateDir, ['login', '--apikey'], {
+				phase: 'API key login',
+				stdoutBytes: SMALL_OUTPUT_LIMIT,
+				secretEnv: {
+					BW_CLIENTID: acct.apiKey.clientId,
+					BW_CLIENTSECRET: acct.apiKey.clientSecret
+				}
+			});
+			loginOutput.fill(0);
+		}
+		// After an API key login the vault is still locked; otherwise one command does both.
+		const keyOutput = await executeBw(
 			stateDir,
-			['login', acct.email, '--passwordenv', PASSWORD_ENV, '--raw'],
+			[...(acct.apiKey ? ['unlock'] : ['login', acct.email]), '--passwordenv', PASSWORD_ENV, '--raw'],
 			{
-				phase: 'login',
+				phase: acct.apiKey ? 'unlock' : 'login',
 				stdoutBytes: SMALL_OUTPUT_LIMIT,
 				secretEnv: { [PASSWORD_ENV]: acct.masterPassword }
 			}
 		);
-		const key = loginOutput.toString('utf8').trim();
-		loginOutput.fill(0);
+		const key = keyOutput.toString('utf8').trim();
+		keyOutput.fill(0);
 		if (!key) throw new BwCliError('Vaultwarden bw login returned no session key');
 		return { stateDir, key };
 	} catch (error: unknown) {
@@ -356,10 +387,10 @@ function sessionIdleMs(): number {
 	return raw === '0' ? 0 : cliTimeoutMs(raw, 60_000);
 }
 
-/** The password is part of the key, so a wrong one can never ride on a valid login. */
+/** The credentials are part of the key, so wrong ones can never ride on a valid login. */
 function sessionKey(acct: Account): string {
 	return createHash('sha256')
-		.update(JSON.stringify([acct.server, acct.email, acct.masterPassword]))
+		.update(JSON.stringify([acct.server, acct.email, acct.masterPassword, acct.apiKey]))
 		.digest('hex');
 }
 

@@ -99,6 +99,8 @@
 			{ key: 'serverUrl', get label() { return m.settings_secrets_field_vaultwarden_server_url(); }, type: 'text', required: true, placeholder: 'https://vault.example.com', get hint() { return m.settings_secrets_field_vaultwarden_server_url_hint(); } },
 			{ key: 'email', get label() { return m.settings_secrets_field_vaultwarden_email(); }, type: 'text', required: true, placeholder: 'dockhand@example.com', get hint() { return m.settings_secrets_field_vaultwarden_email_hint(); } },
 			{ key: 'masterPassword', get label() { return m.settings_secrets_field_vaultwarden_master_password(); }, type: 'password', required: true, get placeholder() { return m.settings_secrets_field_vaultwarden_master_password(); }, get hint() { return m.settings_secrets_field_vaultwarden_master_password_hint(); } },
+			{ key: 'clientId', get label() { return m.settings_secrets_field_vaultwarden_client_id(); }, type: 'text', required: false, requiredWhen: (c) => !!(c.clientSecret ?? '').trim(), placeholder: 'user.00000000-0000-0000-0000-000000000000', get hint() { return m.settings_secrets_field_vaultwarden_client_id_hint(); } },
+			{ key: 'clientSecret', get label() { return m.settings_secrets_field_vaultwarden_client_secret(); }, type: 'password', required: false, requiredWhen: (c) => !!(c.clientId ?? '').trim(), get placeholder() { return m.settings_secrets_field_vaultwarden_client_secret(); }, get hint() { return m.settings_secrets_field_vaultwarden_client_secret_hint(); } },
 		],
 		sops: [
 			{ key: 'ageKey', get label() { return m.settings_secrets_field_sops_age_key(); }, type: 'password', required: true, placeholder: 'AGE-SECRET-KEY-1...', get hint() { return m.settings_secrets_field_sops_age_key_hint(); } },

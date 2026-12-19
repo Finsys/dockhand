@@ -263,13 +263,17 @@ export interface SopsConfig {
 
 /**
  * Vaultwarden (or any server speaking the Bitwarden vault API): the account whose
- * vault is read. A personal API key can log in but cannot decrypt, so the master
- * password is the only credential that works.
+ * vault is read. The master password is always needed, since it decrypts the vault;
+ * the personal API key is only for accounts with two-step login, where it logs in
+ * without a code.
  */
 export interface VaultwardenConfig {
 	serverUrl: string;
 	email: string;
 	masterPassword: string;
+	/** Personal API key, paired with clientSecret. */
+	clientId?: string;
+	clientSecret?: string;
 }
 
 export type SecretProviderConfig =

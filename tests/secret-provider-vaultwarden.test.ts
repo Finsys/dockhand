@@ -14,6 +14,7 @@ const config = {
 	email: 'dockhand@example.com',
 	masterPassword: 'correct horse'
 };
+const apiConfig = { ...config, email: '2fa@example.com', clientId: 'user.abc', clientSecret: 'api-secret' };
 const loginId = '11111111-1111-4111-8111-111111111111';
 
 const folders = [
@@ -71,6 +72,12 @@ case "$1" in
     [ "$3" = "https://vault.example.com" ] || exit 1
     ;;
   login)
+    if [ "$2" = "--apikey" ]; then
+      [ -z "$DOCKHAND_BW_PASSWORD" ] || exit 1
+      [ "$BW_CLIENTID:$BW_CLIENTSECRET" = "user.abc:api-secret" ] && exit 0
+      echo 'Incorrect client_secret' >&2
+      exit 1
+    fi
     case "$2" in
       2fa@*) echo 'Login failed. Code is required. secret-detail' >&2; exit 1 ;;
       limited@*) echo 'Rate limit exceeded. Try again later.' >&2; exit 1 ;;
@@ -81,6 +88,11 @@ case "$1" in
       exit 1
     fi
     printf 'session-key'
+    ;;
+  unlock)
+    [ "$DOCKHAND_BW_PASSWORD" = "correct horse" ] && printf 'session-key' && exit 0
+    echo 'Cryptography error, The decryption operation failed' >&2
+    exit 1
     ;;
   sync)
     [ "$BW_SESSION" = "session-key" ] || exit 1
@@ -140,8 +152,28 @@ describe('Vaultwarden provider with a fake bw executable', () => {
 		});
 		const twoStep = await vaultwardenProvider.testConnection({ ...config, email: '2fa@example.com' });
 		expect(twoStep.ok).toBe(false);
-		expect(twoStep.error!.includes('two-step')).toBe(true);
+		expect(twoStep.error!.includes('API key')).toBe(true);
 		expect(twoStep.error!.includes('secret-detail')).toBe(false);
+	});
+
+	test('an API key opens a two-step account, off argv, with the master password', async () => {
+		const result = await vaultwardenProvider.resolveBulk(apiConfig, 'team');
+		expect({ ...result }).toEqual({ TEAM_KEY: 'team-secret' });
+		const argv = callLines().join('\n');
+		expect(argv.includes('|login --apikey')).toBe(true);
+		expect(argv.includes('api-secret')).toBe(false);
+		expect(argv.includes('correct horse')).toBe(false);
+	});
+
+	test('tells a wrong API key from a wrong master password', async () => {
+		expect(await vaultwardenProvider.testConnection({ ...apiConfig, clientSecret: 'no' })).toEqual({
+			ok: false,
+			error: 'Vaultwarden rejected the API key client ID or client secret'
+		});
+		expect(await vaultwardenProvider.testConnection({ ...apiConfig, masterPassword: 'no' })).toEqual({
+			ok: false,
+			error: 'Vaultwarden rejected the email or master password'
+		});
 	});
 
 	test('presents the same device on every login of an account', async () => {
@@ -169,7 +201,9 @@ describe('Vaultwarden provider with a fake bw executable', () => {
 			{ serverUrl: 'http://127.0.0.1:8080' },
 			{ serverUrl: 'http://localhost' },
 			{ email: '--help' },
-			{ masterPassword: '' }
+			{ masterPassword: '' },
+			{ clientId: 'user.abc' },
+			{ clientSecret: 'api-secret' }
 		]) {
 			expect((await vaultwardenProvider.testConnection({ ...config, ...bad })).ok).toBe(false);
 		}
@@ -311,6 +345,13 @@ describe('Vaultwarden master password handling', () => {
 		const { masterPassword, ...visible } = config;
 		expect(redactProviderConfig(config)).toEqual(visible);
 		expect(mergeProviderConfigForWrite(visible, config).masterPassword).toBe(masterPassword);
+	});
+
+	test('clearing the API key client ID also drops the stored client secret', () => {
+		const { masterPassword: _password, clientSecret, ...visible } = apiConfig;
+		expect(redactProviderConfig(apiConfig)).toEqual(visible);
+		expect(mergeProviderConfigForWrite(visible, apiConfig).clientSecret).toBe(clientSecret);
+		expect('clientSecret' in mergeProviderConfigForWrite({ ...visible, clientId: '' }, apiConfig)).toBe(false);
 	});
 
 	test('pointing at another server counts as a changed destination', () => {
