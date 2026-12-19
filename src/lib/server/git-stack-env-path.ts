@@ -17,10 +17,22 @@ export interface GitStackEnvPathInput {
 	envFilePath?: string | null;
 }
 
+/** Name a deploy gives an additional env file that lies outside the copied directory. */
+export const ADDITIONAL_ENV_FILE_NAME = '.dockhand-additional.env';
+
 /**
- * The env file's path relative to the stack directory, or null when no env file
- * is configured or it lies outside the directory a deploy copies (such a file
- * never reaches the stack directory, so there is nothing to read).
+ * Where the env file goes in the stack directory, given its path relative to the copied
+ * directory. A file outside it is copied in under ADDITIONAL_ENV_FILE_NAME.
+ */
+export function stackEnvFileTarget(relFromSourceDir: string): { name: string; copyIn: boolean } {
+	const rel = relFromSourceDir.split('\\').join('/');
+	if (rel === '..' || rel.startsWith('../')) return { name: ADDITIONAL_ENV_FILE_NAME, copyIn: true };
+	return { name: rel, copyIn: false };
+}
+
+/**
+ * The env file's path relative to the stack directory, or null when no env file is
+ * configured. A file outside the copied directory is the copy a deploy places there.
  */
 export function gitStackEnvFileRelPath(stack: GitStackEnvPathInput): string | null {
 	const envFilePath = stack.envFilePath?.trim();
@@ -29,6 +41,6 @@ export function gitStackEnvFileRelPath(stack: GitStackEnvPathInput): string | nu
 		? posix.normalize(stack.contextDir.trim())
 		: posix.dirname(posix.normalize(stack.composePath));
 	const rel = posix.relative(posix.normalize(`/${sourceDir}`), posix.normalize(`/${envFilePath}`));
-	if (!rel || rel === '..' || rel.startsWith('../')) return null;
-	return rel;
+	if (!rel) return null;
+	return stackEnvFileTarget(rel).name;
 }

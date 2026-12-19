@@ -7,7 +7,8 @@
 // top): file value is the base, a DB non-secret var overrides its key, a DB secret
 // (masked '***') always wins over any same-named file key.
 
-import type { EnvVar } from '$lib/components/StackEnvVarsEditor.svelte';
+import type { EnvVar } from './env-var';
+import { parseEnvFileForForm } from './utils/env-file-values';
 
 export type { EnvVar };
 
@@ -55,4 +56,14 @@ export function mergeGitStackEnvVars(
 	}
 
 	return merged;
+}
+
+// What a git stack's deploy applies: the .env beside compose, then the configured
+// additional env file, then the DB overrides and secrets.
+export function gitStackDeployedEnvVars(dotEnvText: string, additionalText: string, dbVars: EnvVar[]): EnvVar[] {
+	const fileVars: Record<string, string> = {};
+	for (const text of [dotEnvText, additionalText]) {
+		for (const row of parseEnvFileForForm(text)) fileVars[row.key] = row.value;
+	}
+	return mergeGitStackEnvVars(fileVars, dbVars);
 }

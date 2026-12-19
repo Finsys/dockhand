@@ -4,12 +4,9 @@
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { Plus, Trash2, Key, AlertCircle, CheckCircle2, FileText, Pencil, CircleDot, Undo2 } from 'lucide-svelte';
 	import { m } from '$lib/paraglide/messages.js';
+	import type { EnvVar as EnvVarShape } from '$lib/env-var';
 
-	export interface EnvVar {
-		key: string;
-		value: string;
-		isSecret: boolean;
-	}
+	export interface EnvVar extends EnvVarShape {}
 
 	export interface ValidationResult {
 		valid: boolean;

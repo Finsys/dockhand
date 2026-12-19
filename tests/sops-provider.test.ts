@@ -20,7 +20,7 @@ import {
 	envFileFormVars
 } from '../src/lib/server/secretproviders/sops-core';
 import { parseEnvFileForForm } from '../src/lib/utils/env-file-values';
-import { gitStackEnvFileRelPath } from '../src/lib/server/git-stack-env-path';
+import { gitStackEnvFileRelPath, stackEnvFileTarget, ADDITIONAL_ENV_FILE_NAME } from '../src/lib/server/git-stack-env-path';
 import { redactProviderConfig, SECRET_CONFIG_KEYS } from '../src/lib/server/secretproviders/shared';
 
 const FIXTURES = join(import.meta.dir, 'fixtures/sops');
@@ -216,10 +216,16 @@ describe('gitStackEnvFileRelPath', () => {
 		).toBe('shared.sops.env');
 	});
 
-	test('is null when nothing is configured or the file is not copied into the stack dir', () => {
+	test('a file outside the copied directory is the copy a deploy places in the stack dir', () => {
+		expect(gitStackEnvFileRelPath({ composePath: 'stacks/app/compose.yaml', envFilePath: 'secrets.sops.env' })).toBe(ADDITIONAL_ENV_FILE_NAME);
+		expect(gitStackEnvFileRelPath({ composePath: 'shared/compose.yml', contextDir: 'shared', envFilePath: 'staging/staging.env' })).toBe(ADDITIONAL_ENV_FILE_NAME);
+		expect(gitStackEnvFileRelPath({ composePath: 'shared/compose.yml', contextDir: 'shared', envFilePath: 'shared-prod/x.env' })).toBe(ADDITIONAL_ENV_FILE_NAME);
+		expect(gitStackEnvFileRelPath({ composePath: 'shared/compose.yml', contextDir: '.', envFilePath: 'staging/staging.env' })).toBe('staging/staging.env');
+	});
+
+	test('is null when nothing is configured', () => {
 		expect(gitStackEnvFileRelPath({ composePath: 'compose.yaml', envFilePath: null })).toBeNull();
 		expect(gitStackEnvFileRelPath({ composePath: 'compose.yaml', envFilePath: '  ' })).toBeNull();
-		expect(gitStackEnvFileRelPath({ composePath: 'stacks/app/compose.yaml', envFilePath: 'secrets.sops.env' })).toBeNull();
 		expect(gitStackEnvFileRelPath({ composePath: 'stacks/app/compose.yaml', envFilePath: 'stacks/app' })).toBeNull();
 		expect(gitStackEnvFileRelPath({ composePath: null, envFilePath: 'secrets.sops.env' })).toBeNull();
 	});
@@ -300,5 +306,19 @@ describe('envFileFormVars', () => {
 
 	test('a plain env file keeps a variable of its own that starts with sops_', () => {
 		expect(envFileFormVars('sops_mode=strict\nAPP=1\n')).toEqual({ sops_mode: 'strict', APP: '1' });
+	});
+});
+
+describe('stackEnvFileTarget', () => {
+	test('inside the copied directory: used in place', () => {
+		expect(stackEnvFileTarget('.env')).toEqual({ name: '.env', copyIn: false });
+		expect(stackEnvFileTarget('env/prod.env')).toEqual({ name: 'env/prod.env', copyIn: false });
+		expect(stackEnvFileTarget('..prod.env')).toEqual({ name: '..prod.env', copyIn: false });
+	});
+
+	test('outside: copied in under a fixed name', () => {
+		expect(stackEnvFileTarget('../staging/staging.env')).toEqual({ name: ADDITIONAL_ENV_FILE_NAME, copyIn: true });
+		expect(stackEnvFileTarget('../../.env')).toEqual({ name: ADDITIONAL_ENV_FILE_NAME, copyIn: true });
+		expect(stackEnvFileTarget('..\\other\\x.env')).toEqual({ name: ADDITIONAL_ENV_FILE_NAME, copyIn: true });
 	});
 });
