@@ -169,7 +169,11 @@ test('every docs field is a section id, and the section exists in the manual whe
 });
 
 describe('upgrade notes', () => {
-	const indexHtml = readFileSync(join(import.meta.dir, '../webpage/index.html'), 'utf-8');
+	// Use the INDEX fixture (same as the changelog-page tests), not the real
+	// webpage/index.html: webpage/ is not in the public GitHub mirror, so reading it
+	// there is an ENOENT. sitePage only needs the <style>/<nav>/<footer> blocks, which
+	// the fixture carries, and the generator is what these tests exercise.
+	const indexHtml = INDEX;
 	// Coming soon, latest, recent and an older (collapsible) release each carry notes.
 	const withNotes = [
 		{ ...entry('1.0.9', '2026-12-01', true), upgradeNotes: '### Check this\n\nBody.' },
