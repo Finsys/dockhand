@@ -29,6 +29,7 @@ export interface MergeableContainerState<R extends { id: string; name: string },
 	newerVersions: Map<string, unknown>;
 	coolingDown: Map<string, number>;
 	pinnedDigest: Set<string>;
+	newImageVersions: Map<string, string>;
 	loading: boolean;
 	loadError: string | null;
 	/** Whether this environment has a vulnerability scanner configured. */
@@ -51,6 +52,7 @@ export interface MergedScope<R extends { id: string; name: string }, St, A> {
 	newerVersions: Map<string, unknown>;
 	coolingDown: Map<string, number>;
 	pinnedDigest: Set<string>;
+	newImageVersions: Map<string, string>;
 	/** True only while no environment has delivered rows yet. */
 	loading: boolean;
 	/** Environments whose last list fetch failed, with the reason. */
@@ -60,7 +62,7 @@ export interface MergedScope<R extends { id: string; name: string }, St, A> {
 }
 
 type Entries<R extends { id: string; name: string }, St, A> = ScopedEnvironment<MergeableContainerState<R, St, A>>[];
-type Field = 'data' | 'stats' | 'previousStats' | 'autoUpdateSettings' | 'pendingUpdateIds' | 'pendingUpdateNames' | 'failedUpdateIds' | 'failedUpdateErrors' | 'newerVersions' | 'coolingDown' | 'pinnedDigest';
+type Field = 'data' | 'stats' | 'previousStats' | 'autoUpdateSettings' | 'pendingUpdateIds' | 'pendingUpdateNames' | 'failedUpdateIds' | 'failedUpdateErrors' | 'newerVersions' | 'coolingDown' | 'pinnedDigest' | 'newImageVersions';
 
 function mergeMaps<K, V>(maps: Map<K, V>[]): Map<K, V> {
 	const out = new Map<K, V>();
@@ -91,7 +93,7 @@ function buildField<R extends { id: string; name: string }, St, A>(
 	}
 }
 
-const FIELDS: Field[] = ['data', 'stats', 'previousStats', 'autoUpdateSettings', 'pendingUpdateIds', 'pendingUpdateNames', 'failedUpdateIds', 'failedUpdateErrors', 'newerVersions', 'coolingDown', 'pinnedDigest'];
+const FIELDS: Field[] = ['data', 'stats', 'previousStats', 'autoUpdateSettings', 'pendingUpdateIds', 'pendingUpdateNames', 'failedUpdateIds', 'failedUpdateErrors', 'newerVersions', 'coolingDown', 'pinnedDigest', 'newImageVersions'];
 
 function scopedRows<R extends { id: string; name: string }>(envId: number, envName: string, data: R[]): ScopedRow<R>[] {
 	return data.map((row) => ({ ...row, envId, envName, rowKey: scopedRowKey(envId, row.id) }));
