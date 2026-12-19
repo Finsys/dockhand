@@ -140,6 +140,22 @@ export async function detectShells(
 }
 
 /**
+ * Resolve a `dockhand.shell` label value to a shell PATH used as the terminal's
+ * default. Accepts a full path (`/bin/sh`, returned as-is) or a bare name (`sh`,
+ * `bash`): a known name maps to its `SHELL_OPTIONS` path, an unknown one becomes
+ * `/bin/<name>`. A blank/undefined value returns undefined (no preference). The
+ * value is matched by basename later by getBestShell, so a path the container
+ * resolves elsewhere (`/usr/bin/bash`) still works.
+ */
+export function shellPathFromLabel(value: string | undefined | null): string | undefined {
+	const raw = value?.trim();
+	if (!raw) return undefined;
+	if (raw.startsWith('/')) return raw;
+	const known = SHELL_OPTIONS.find((o) => o.path.split('/').pop() === raw);
+	return known ? known.path : `/bin/${raw}`;
+}
+
+/**
  * Get the best available shell from the detection result
  * Returns the user's preferred shell if available, otherwise the default
  *

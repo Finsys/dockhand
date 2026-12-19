@@ -121,7 +121,7 @@
 	import { extractPangolinUrls } from '$lib/utils/pangolin-urls';
 	import { extractCaddyUrls } from '$lib/utils/caddy-urls';
 	import { resolveChangelogUrl } from '$lib/utils/changelog-url';
-	import { detectShells, getBestShell, hasAvailableShell, USER_OPTIONS, getSavedUser, saveUserForContainer, getCustomUsers, removeCustomUser, type ShellDetectionResult } from '$lib/utils/shell-detection';
+	import { detectShells, getBestShell, hasAvailableShell, USER_OPTIONS, getSavedUser, saveUserForContainer, getCustomUsers, removeCustomUser, shellPathFromLabel, type ShellDetectionResult } from '$lib/utils/shell-detection';
 	import { DataGrid } from '$lib/components/data-grid';
 	import type { ColumnConfig } from '$lib/types';
 	import type { DataGridRowState } from '$lib/components/data-grid/types';
@@ -1926,7 +1926,7 @@
 <div class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
 	<div class="shrink-0 flex flex-wrap justify-between items-start gap-3 min-h-8">
 		<PageHeader icon={Box} title={m.nav_containers()} count={filteredContainers.length} total={containers.length} countClass="min-w-20" class="shrink-0" />
-		<div class="flex flex-wrap items-center gap-2">
+		<div class="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
 			<SearchInput bind:value={searchQuery} bind:wildcard={searchWildcard} onwildcardchange={(on) => saveLocalFlag(SEARCH_WILDCARD_KEY, on)} placeholder={m.containers_list_search_placeholder()} class="h-8 w-56 text-sm" />
 			<!-- Status filter (multi-select). The synthetic 'update-available'
 			     entry appears once at least one container has a pending update,
@@ -1987,18 +1987,15 @@
 				</ConfirmPopover>
 				</span>
 				{/if}
-				{#if frozenToolbar?.show ?? hasUpdateIndicators}
-				<span class="inline-flex {isCheckingUpdates ? 'invisible' : ''}">
 				<DismissUpdatesButton
-					show
+					show={frozenToolbar?.show ?? hasUpdateIndicators}
+					hidden={isCheckingUpdates}
 					digestCount={frozenToolbar?.updates ?? updatableContainersCount}
 					newerVersionCount={frozenToolbar?.newer ?? cs.newerVersions.size}
 					coolingDownCount={frozenToolbar?.cooling ?? coolingDownMap.size}
 					pinnedCount={frozenToolbar?.pinned ?? pinnedDigestSet.size}
 					onDismiss={dismissPendingUpdates}
 				/>
-				</span>
-				{/if}
 				{#if $canAccess('containers', 'remove') && !multi}
 				<ConfirmPopover
 					localized
@@ -2052,10 +2049,11 @@
 		</div>
 	{/if}
 
-	<!-- Selection bar - always reserve space to prevent layout shift -->
-	<div class="h-4 shrink-0">
+	<!-- Selection bar - reserve a row's height when empty to prevent layout shift, but let it
+	     wrap to more rows when the buttons do not fit (mobile), so none is pushed off-screen. -->
+	<div class="min-h-4 shrink-0">
 		{#if selectedContainers.size > 0}
-			<div class="flex items-center gap-1 text-xs text-muted-foreground h-full">
+			<div class="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
 			<span>{m.containers_list_selected_count({ count: selectedInFilter.length })}</span>
 			<button
 				type="button"
@@ -2230,7 +2228,7 @@
 				data={filteredContainers}
 				keyField={multi ? 'rowKey' : 'id'}
 				gridId="containers"
-				virtualizeAbove={100}
+				virtualizeAbove={200}
 				loading={loading}
 				selectable
 				showColumns={multi ? ['environment'] : []}
@@ -2770,6 +2768,18 @@
 										terminalMode = 'exec';
 										terminalUser = getSavedUser(container.id) ?? 'root';
 										terminalCustomUsers = getCustomUsers();
+										// Prefer the dockhand.shell label (if set) as the default. On a cache
+										// hit detectContainerShells early-returns, so run the availability
+										// correction here against the cached result; otherwise seed the labelled
+										// shell and let the cache-miss detection path correct it.
+										const labelled = shellPathFromLabel(container.labels?.['dockhand.shell']);
+										const cached = shellDetectionCache[container.id];
+										if (cached) {
+											const best = getBestShell(cached, labelled ?? terminalShell);
+											if (best) terminalShell = best;
+										} else if (labelled) {
+											terminalShell = labelled;
+										}
 										detectContainerShells(container.id);
 									}
 								}}>

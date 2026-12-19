@@ -26,6 +26,9 @@
 		mode?: string;
 		/** Fired after a shell or user change is committed, so the host can reconnect. */
 		onChange?: () => void;
+		/** Resolved `dockhand.shell` default for this container: seeds the best-shell
+		 *  pick on a container switch so a labelled container opens on its shell. */
+		preferredShell?: string;
 		/** Detection state surfaced for a host that renders its own empty states. */
 		detecting?: boolean;
 		anyShellAvailable?: boolean;
@@ -37,6 +40,7 @@
 		user = $bindable(),
 		mode = 'exec',
 		onChange,
+		preferredShell,
 		detecting = $bindable(false),
 		anyShellAvailable: anyShellAvailableOut = $bindable(true)
 	}: Props = $props();
@@ -75,7 +79,9 @@
 		detectShells(id, envId)
 			.then((result) => {
 				shellDetection = result;
-				const best = getBestShell(result, shell);
+				// A dockhand.shell label is the preferred default; fall back to the
+				// current selection when the container carries no label.
+				const best = getBestShell(result, preferredShell ?? shell);
 				if (best && best !== shell) shell = best;
 			})
 			.catch(() => {

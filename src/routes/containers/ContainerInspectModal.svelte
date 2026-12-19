@@ -14,6 +14,7 @@
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { displayContainerUser } from '$lib/utils/effective-container-user';
 	import { parseCustomUrl } from '$lib/utils/custom-url';
+	import { shellPathFromLabel } from '$lib/utils/shell-detection';
 	import { formatBytes } from '$lib/utils/format';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
@@ -147,6 +148,8 @@
 	// change reconnects the session.
 	let terminalShell = $state('/bin/sh');
 	let terminalUser = $state('root');
+	// The container's dockhand.shell default (if any), handed to the picker.
+	const preferredShell = $derived(shellPathFromLabel(containerData?.Config?.Labels?.['dockhand.shell']));
 
 	// Rename state
 	let isEditing = $state(false);
@@ -1244,6 +1247,7 @@
 									bind:shell={terminalShell}
 									bind:user={terminalUser}
 									mode="exec"
+									{preferredShell}
 								/>
 							</div>
 							<div class="flex-1 min-h-0">

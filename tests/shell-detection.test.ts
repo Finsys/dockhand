@@ -45,7 +45,8 @@ const {
 	saveUserForContainer,
 	getCustomUsers,
 	removeCustomUser,
-	userForContainerSwitch
+	userForContainerSwitch,
+	shellPathFromLabel
 } = await import('../src/lib/utils/shell-detection');
 
 type Result = Parameters<typeof getBestShell>[0];
@@ -143,5 +144,41 @@ describe('userForContainerSwitch', () => {
 	});
 	test('no saved user keeps root when already root', () => {
 		expect(userForContainerSwitch(null, 'root')).toBe('root');
+	});
+});
+
+describe('shellPathFromLabel', () => {
+	test('no label means no preference', () => {
+		expect(shellPathFromLabel(undefined)).toBe(undefined);
+		expect(shellPathFromLabel(null)).toBe(undefined);
+		expect(shellPathFromLabel('')).toBe(undefined);
+		expect(shellPathFromLabel('   ')).toBe(undefined);
+	});
+
+	test('a full path is returned as-is', () => {
+		expect(shellPathFromLabel('/bin/sh')).toBe('/bin/sh');
+		expect(shellPathFromLabel('/usr/bin/zsh')).toBe('/usr/bin/zsh');
+	});
+
+	test('a known bare name maps to its SHELL_OPTIONS path', () => {
+		expect(shellPathFromLabel('sh')).toBe('/bin/sh');
+		expect(shellPathFromLabel('bash')).toBe('/bin/bash');
+		expect(shellPathFromLabel('zsh')).toBe('/bin/zsh');
+		expect(shellPathFromLabel('ash')).toBe('/bin/ash');
+	});
+
+	test('an unknown bare name becomes /bin/<name>', () => {
+		expect(shellPathFromLabel('fish')).toBe('/bin/fish');
+	});
+
+	test('surrounding whitespace is trimmed', () => {
+		expect(shellPathFromLabel('  sh  ')).toBe('/bin/sh');
+		expect(shellPathFromLabel(' /bin/bash ')).toBe('/bin/bash');
+	});
+
+	test('the resolved path matches by basename via getBestShell when the container resolves it elsewhere', () => {
+		// dockhand.shell=bash -> /bin/bash; a container with bash at /usr/bin/bash still matches.
+		const pref = shellPathFromLabel('bash')!;
+		expect(getBestShell(result(['/usr/bin/bash', '/bin/sh']), pref)).toBe('/usr/bin/bash');
 	});
 });

@@ -20,6 +20,7 @@
 	import Terminal from './Terminal.svelte';
 	import { NoEnvironment } from '$lib/components/ui/empty-state';
 	import ShellUserPicker from './ShellUserPicker.svelte';
+	import { shellPathFromLabel } from '$lib/utils/shell-detection';
 	import { m } from '$lib/paraglide/messages.js';
 
 	// Track if we've handled the initial container from URL
@@ -94,6 +95,9 @@
 
 	let terminalMode = $state<TerminalMode>('exec');
 	let selectedShell = $state('/bin/bash');
+	// The container's dockhand.shell default (if any), resolved to a path and handed
+	// to the picker so a labelled container opens on its shell.
+	const preferredShell = $derived(shellPathFromLabel(selectedContainer?.labels?.['dockhand.shell']));
 	let terminalFontSize = $state(14);
 
 	const fontSizeOptions = [10, 12, 14, 16, 18];
@@ -380,6 +384,7 @@
 				bind:shell={selectedShell}
 				bind:user={committedUser}
 				mode={terminalMode}
+				{preferredShell}
 				bind:detecting={terminalDetecting}
 				bind:anyShellAvailable={terminalAnyShell}
 				onChange={() => { if (connected && terminalComponent) terminalComponent.reconnect(); }}
