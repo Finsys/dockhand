@@ -7,7 +7,7 @@ import { deniesEnvScope } from '$lib/server/env-scope';
 
 /**
  * @openapi
- * summary: Deploy the compose stack(s) defined in a git repository (clones/pulls, then runs docker compose)
+ * summary: Deploy the repository's compose file as one stack named after the repository (clones/pulls, then runs docker compose)
  * path: id:integer! Git repository ID (from GET /api/git/repositories)
  * resp-200: {success:boolean!, error:string}
  * resp-200-example: {"success":true}

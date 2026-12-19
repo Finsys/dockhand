@@ -27,10 +27,16 @@
 		// this component is embedded in a table row, so refreshing the list mid-deploy
 		// would remount it and drop its open dialog.
 		onComplete?: () => void;
+		// Return false to take the click elsewhere (the review dialog) instead of deploying.
+		onTrigger?: () => boolean;
+		// The commit a change review showed; the deploy refuses if the branch moved past it.
+		expectedCommit?: string;
+		/** The deploy recreates the containers even with no change (Force redeployment, or a retry after a failed deploy). */
+		recreates?: boolean;
 		children: Snippet;
 	}
 
-	let { stackId, stackName, stackIcon = null, envId = null, onComplete, children }: Props = $props();
+	let { stackId, stackName, stackIcon = null, envId = null, onComplete, onTrigger, expectedCommit, recreates = false, children }: Props = $props();
 
 	let deployFinished = $state(false);
 
@@ -95,7 +101,8 @@
 		try {
 			const response = await fetch(`/api/git/stacks/${stackId}/deploy-stream`, {
 				method: 'POST',
-				headers: { 'Content-Type': 'application/json' }
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(expectedCommit ? { expectedCommit } : {})
 			});
 
 			if (!response.ok) {
@@ -155,6 +162,7 @@
 
 	function handleTriggerClick() {
 		if (overallStatus !== 'idle') return;
+		if (onTrigger && !onTrigger()) return;
 		if (confirmDestructive) {
 			overallStatus = 'confirming';
 		} else {
@@ -244,7 +252,7 @@
 						<p class="font-medium">{m.stacks_git_sync_confirm_title()}</p>
 						<p class="text-sm text-muted-foreground">
 							{m.stacks_git_sync_confirm_before()}<strong class="text-foreground">{stackName}</strong>{m.stacks_git_sync_confirm_after()}
-							{m.stacks_git_sync_confirm_restart_hint()}
+							{recreates ? m.stacks_git_sync_confirm_recreate_hint() : m.stacks_git_sync_confirm_restart_hint()}
 						</p>
 					</div>
 				</div>

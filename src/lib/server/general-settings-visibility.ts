@@ -34,6 +34,7 @@ export const PRESENTATION_SETTINGS = [
 	'logBufferSizeKb',
 	'logMaxLines',
 	'showExposedPorts',
+	'reviewGitDeploys',
 	'showGitCommitHash',
 	'showImageChangelogLinks',
 	'showStoppedContainers',

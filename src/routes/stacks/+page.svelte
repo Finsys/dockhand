@@ -18,6 +18,7 @@
 <script lang="ts">
 	import type { BatchItem } from '$lib/utils/batch-groups-core';
 	import { matchesStackFilter } from '$lib/utils/grid-filters';
+	import { deployButtonRecreates } from '$lib/utils/git-deploy-policy';
 	import { onMount, onDestroy, tick, untrack } from 'svelte';
 	import { goto, afterNavigate } from '$app/navigation';
 	import { page } from '$app/stores';
@@ -32,7 +33,7 @@
 	import * as Popover from '$lib/components/ui/popover';
 	import MultiSelectFilter from '$lib/components/MultiSelectFilter.svelte';
 	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
-	import { Play, Square, Trash2, Plus, ArrowBigDown, Pencil, ExternalLink, GitBranch, RefreshCw, Loader2, FileCode, FileOutput, Box, RotateCcw, ScrollText, Terminal, Eye, Network, HardDrive, Heart, HeartPulse, HeartOff, ChevronsUpDown, ChevronsDownUp, Rocket, AlertTriangle, X, Layers, Pause, CircleDashed, Skull, FolderOpen, Variable, Clock, RotateCw, Import, Ship, Cable, LayoutPanelLeft, Rows3, GripVertical, Globe, CircleArrowUp, NotepadText, Tag, Copy, Check, Pin } from 'lucide-svelte';
+	import { Play, Square, Trash2, Plus, ArrowBigDown, Pencil, ExternalLink, GitBranch, RefreshCw, Loader2, FileCode, FileOutput, Box, RotateCcw, ScrollText, Terminal, Eye, Network, HardDrive, Heart, HeartPulse, HeartOff, ChevronsUpDown, ChevronsDownUp, Rocket, AlertTriangle, X, Layers, Pause, CircleDashed, Skull, FolderOpen, Variable, Clock, RotateCw, Import, Ship, Cable, LayoutPanelLeft, Rows3, GripVertical, Globe, CircleArrowUp, NotepadText, Tag, Copy, Check, Pin, GitCompareArrows } from 'lucide-svelte';
 	import { formatPorts } from '$lib/utils/port-format';
 	import { formatUptime } from '$lib/i18n/time';
 	import { parseCustomUrl } from '$lib/utils/custom-url';
@@ -63,6 +64,7 @@
 	import ComposeOutputModal from './ComposeOutputModal.svelte';
 	import GitSourceBadge from './GitSourceBadge.svelte';
 	import GitStackModal from './GitStackModal.svelte';
+	import GitReviewModal from './GitReviewModal.svelte';
 	import ImportStackModal from './ImportStackModal.svelte';
 	import GitDeployProgressPopover from './GitDeployProgressPopover.svelte';
 	import RedeployPopover from './RedeployPopover.svelte';
@@ -154,6 +156,24 @@
 	let showCreateModal = $state(false);
 	let showEditModal = $state(false);
 	let showGitModal = $state(false);
+	let reviewTarget = $state<{ gitStackId: number; stackName: string; icon: string | null; envId: number | null; canDeploy: boolean } | null>(null);
+	let showReview = $state(false);
+	function openReview(gitStackId: number, stackName: string, icon: string | null, env: number | null, canDeploy: boolean) {
+		reviewTarget = { gitStackId, stackName, icon, envId: env, canDeploy };
+		showReview = true;
+	}
+	// Read from the current list, so a deploy made inside the open review is reflected.
+	const reviewRecreates = $derived.by(() => {
+		const id = reviewTarget?.gitStackId;
+		const gitStack = id == null ? null : Object.values(stackSources).find((s) => s.gitStack?.id === id)?.gitStack;
+		return gitStack ? deployButtonRecreates(gitStack) : false;
+	});
+	// With reviewGitDeploys on, a manual deploy of a deployed git stack opens the review instead.
+	function reviewInsteadOfDeploy(gitStackId: number, stack: { name: string; status: string }, icon: string | null, env: number | null): boolean {
+		if (!$appSettings.reviewGitDeploys || stack.status === 'not deployed' || stack.status === 'created') return true;
+		openReview(gitStackId, stack.name, icon, env, true);
+		return false;
+	}
 	let showImportModal = $state(false);
 	let editingStackName = $state('');
 	// The environment the edited/viewed stack lives in (its own in the multi view),
@@ -900,7 +920,7 @@
 	let inspectContainerId = $state('');
 	let inspectContainerName = $state('');
 
-	// Edit container modal state (same modal as the Containers view, #1989)
+	// Edit container modal state, the same modal as the Containers view
 	let showEditContainerModal = $state(false);
 	let editContainerId = $state('');
 	let editOwnContainer = $state(false);
@@ -2318,18 +2338,15 @@
 				onAllComplete={() => fetchStacks()}
 				onCheckingChange={setCheckingUpdates}
 			/>
-			{#if frozenToolbar?.show ?? hasUpdateIndicators}
-			<span class="inline-flex {isCheckingUpdates ? 'invisible' : ''}">
 			<DismissUpdatesButton
-				show
+				show={frozenToolbar?.show ?? hasUpdateIndicators}
+				hidden={isCheckingUpdates}
 				digestCount={frozenToolbar?.updates ?? stackDigestCount}
 				newerVersionCount={frozenToolbar?.newer ?? stackNewerVersionCount}
 				coolingDownCount={frozenToolbar?.cooling ?? stackCoolingDownCount}
 				pinnedCount={frozenToolbar?.pinned ?? stackPinnedCount}
 				onDismiss={dismissStackUpdates}
 			/>
-			</span>
-			{/if}
 			<Button
 				size="sm"
 				variant="outline"
@@ -2505,7 +2522,7 @@
 			data={filteredStacks}
 			keyField={multi ? 'rowKey' : 'name'}
 			gridId="stacks"
-			virtualizeAbove={30}
+			virtualizeAbove={100}
 			loading={loading}
 			selectable
 			showColumns={multi ? ['environment'] : []}
@@ -2596,6 +2613,8 @@
 								stackIcon={source.icon}
 								envId={envOf(stack)}
 								onComplete={fetchStacks}
+								recreates={deployButtonRecreates(source.gitStack)}
+								onTrigger={() => reviewInsteadOfDeploy(source.gitStack.id, stack, source.icon ?? null, envOf(stack))}
 							>
 								{#snippet children()}
 									<button
@@ -2945,6 +2964,16 @@
 									<Pencil class="grid-action-icon grid-action-edit text-muted-foreground hover:text-purple-500" />
 								</button>
 							{/if}
+							{#if $appSettings.reviewGitDeploys && stack.status !== 'not deployed' && stack.status !== 'created'}
+								<button
+									type="button"
+									onclick={(e) => { e.stopPropagation(); openReview(source.gitStack.id, stack.name, source.icon ?? null, envOf(stack), !stack.ownStack); }}
+									title={m.stacks_list_review_changes()}
+									class="p-1 rounded hover:bg-muted transition-colors opacity-70 hover:opacity-100 cursor-pointer"
+								>
+									<GitCompareArrows class="grid-action-icon text-muted-foreground hover:text-sky-500" />
+								</button>
+							{/if}
 							{#if !stack.ownStack}
 							<GitDeployProgressPopover
 								stackId={source.gitStack.id}
@@ -2952,6 +2981,8 @@
 								stackIcon={source.icon}
 								envId={envOf(stack)}
 								onComplete={fetchStacks}
+								recreates={deployButtonRecreates(source.gitStack)}
+								onTrigger={() => reviewInsteadOfDeploy(source.gitStack.id, stack, source.icon ?? null, envOf(stack))}
 							>
 								{#snippet children()}
 									<button
@@ -3736,6 +3767,19 @@
 	onConvertToGit={editStackConvertHandler}
 	onSuccess={fetchStacks}
 />
+
+{#if reviewTarget}
+	<GitReviewModal
+		bind:open={showReview}
+		gitStackId={reviewTarget.gitStackId}
+		stackName={reviewTarget.stackName}
+		stackIcon={reviewTarget.icon}
+		envId={reviewTarget.envId}
+		canDeploy={reviewTarget.canDeploy}
+		recreates={reviewRecreates}
+		onDeployed={fetchStacks}
+	/>
+{/if}
 
 <GitStackModal
 	bind:open={showGitModal}

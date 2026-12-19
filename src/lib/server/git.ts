@@ -27,8 +27,10 @@ import { buildBasicAuthHeader } from './git-auth';
 import { assertSafeRepoUrl, assertSafeGitRef, repoFilePath, repoBaseEnvPath, readRepoFile, stripUrlCredentials, incompatibleCredentialReason } from './git-url-safety';
 import { assertSafeRepoTarget } from './git-branch-lookup';
 import { applyNssWrapperEnv } from './nss-wrapper';
-import { gitDeployDecision, isDeployFailure, DEPLOY_FAILURE_PREFIX, isConcurrentSyncSkip, SYNC_IN_PROGRESS_ERROR } from './git-deploy-policy';
+import { gitDeployDecision, deployButtonRecreates, isDeployFailure, DEPLOY_FAILURE_PREFIX, isConcurrentSyncSkip, SYNC_IN_PROGRESS_ERROR } from '../utils/git-deploy-policy';
 import { resolveStackBranch } from '../git-stack-branch';
+import { placeEnvFileInSourceDir } from './git-env-file-place';
+import { reviewEnvFileOutside, reviewBaseDir, parseRemoteHead } from './git-review-core';
 import { parseEnvFileContent, redactEnvVarsForLog } from './env-file-content-core';
 export { parseEnvFileContent };
 import { envFileFormVars } from './secretproviders/sops-core';
@@ -39,6 +41,8 @@ import {
 	computeDeletions,
 	buildNextManifest,
 	canSkipTreeRehash,
+	sameSourceDir,
+	sameFiles,
 	buildSyncChangeSummary,
 	formatChangeTable,
 	skipReasonMessage,
@@ -150,11 +154,11 @@ function getRepoPath(repoId: number): string {
 	return join(GIT_REPOS_DIR, `repo-${repoId}`);
 }
 
-interface GitEnv {
+export interface GitEnv {
 	[key: string]: string;
 }
 
-async function buildGitEnv(credential: GitCredentialData | null): Promise<GitEnv> {
+export async function buildGitEnv(credential: GitCredentialData | null): Promise<GitEnv> {
 	const env: GitEnv = {
 		...process.env as GitEnv,
 		GIT_TERMINAL_PROMPT: '0',
@@ -228,7 +232,7 @@ async function buildGitEnv(credential: GitCredentialData | null): Promise<GitEnv
 	return env;
 }
 
-function buildRepoUrl(url: string, credential: GitCredentialData | null): string {
+export function buildRepoUrl(url: string, credential: GitCredentialData | null): string {
 	assertSafeRepoUrl(url);
 	const incompatible = incompatibleCredentialReason(url, credential?.authType);
 	if (incompatible) throw new Error(incompatible);
@@ -258,7 +262,7 @@ export const GIT_TIMEOUT_MS = Number(process.env.GIT_TIMEOUT_MS) || 20000;
  * URL is attacker-influenced) pass `timeoutMs` explicitly (see
  * listRemoteBranches).
  */
-function execGit(
+export function execGit(
 	args: string[],
 	cwd: string,
 	env: GitEnv,
@@ -329,7 +333,8 @@ async function getChangedFilesInDir(
 	previousCommit: string | null,
 	newCommit: string,
 	dirPath: string,
-	env: GitEnv
+	env: GitEnv,
+	extraPaths: string[] = []
 ): Promise<{ changed: boolean; files: string[]; error?: string }> {
 	if (!previousCommit) {
 		// No previous commit means this is a new clone - always deploy
@@ -340,7 +345,7 @@ async function getChangedFilesInDir(
 	// The trailing slash ensures we only match files IN that directory (and subdirs)
 	const dirPattern = dirPath.endsWith('/') ? dirPath : `${dirPath}/`;
 	const result = await execGit(
-		['diff', '--name-only', previousCommit, newCommit, '--', dirPattern],
+		['diff', '--name-only', previousCommit, newCommit, '--', dirPattern, ...extraPaths],
 		repoPath,
 		env
 	);
@@ -382,34 +387,46 @@ async function computeSyncDeletionPlan(options: {
 	// from the manifest (e.g. a bare Sync advanced lastCommit without persisting
 	// the manifest) and a full re-hash is required to stay correct.
 	diffBaselineCommit?: string | null;
-}): Promise<{ plan: DeletionPlan; newFiles: Record<string, string>; previousManifest: SyncManifest }> {
-	const { logPrefix, composeDir, composeFileName, rawManifest, changedInComposeDir, diffBaselineCommit } = options;
+	// Repo-relative directory being copied; recorded in the manifest.
+	sourceDir: string;
+	stackId: number;
+}): Promise<{ plan: DeletionPlan; newFiles: Record<string, string>; previousManifest: SyncManifest; sourceDir: string }> {
+	const { logPrefix, composeDir, composeFileName, rawManifest, changedInComposeDir, diffBaselineCommit, sourceDir, stackId } = options;
 
 	const previousManifest = parseManifest(rawManifest);
 	const manifestSize = Object.keys(previousManifest.files).length;
 
-	// Fast path: git proved no compose-dir file changed, the diff baseline matches
-	// the manifest's commit, and we have a prior manifest. Nothing can have been
-	// added/modified/deleted, so carry the manifest forward verbatim instead of
-	// re-hashing the entire tree.
-	if (canSkipTreeRehash(changedInComposeDir, manifestSize, previousManifest.commit, diffBaselineCommit)) {
+	// Fast path: the manifest was built from the directory copied now, git proved no
+	// file in it changed, the diff baseline matches the manifest's commit, and we have
+	// a prior manifest. Nothing can have been added/modified/deleted, so carry the
+	// manifest forward verbatim instead of re-hashing the entire tree. A different
+	// directory (context change) must re-hash so the old one's files get planned.
+	if (sameSourceDir(previousManifest, sourceDir) && canSkipTreeRehash(changedInComposeDir, manifestSize, previousManifest.commit, diffBaselineCommit)) {
 		console.log(`${logPrefix} Deletion sync: no compose-dir changes, skipping full re-hash of ${manifestSize} file(s)`);
-		return { plan: { toDelete: [], skipped: [] }, newFiles: { ...previousManifest.files }, previousManifest };
+		return { plan: { toDelete: [], skipped: [] }, newFiles: { ...previousManifest.files }, previousManifest, sourceDir };
 	}
 
 	const newFiles = hashDirFiles(composeDir);
+
+	// An older manifest without a recorded directory that matches this tree exactly
+	// belongs to it: record the directory now, so later syncs take the fast path again
+	// without waiting for a deploy.
+	if (previousManifest.sourceDir === undefined && manifestSize > 0 && sameFiles(previousManifest.files, newFiles)) {
+		previousManifest.sourceDir = sourceDir;
+		await updateGitStack(stackId, { syncedFiles: serializeManifest(previousManifest) });
+	}
 
 	console.log(`${logPrefix} Deletion sync: manifest has ${manifestSize} file(s)${manifestSize === 0 ? ' (first sync — nothing will be deleted)' : ''}`);
 
 	// First sync / legacy manifest: nothing was recorded, so nothing can be deleted
 	if (manifestSize === 0) {
-		return { plan: { toDelete: [], skipped: [] }, newFiles, previousManifest };
+		return { plan: { toDelete: [], skipped: [] }, newFiles, previousManifest, sourceDir };
 	}
 
 	const blocked = deletionSafetyCheck(previousManifest.files, newFiles, composeFileName);
 	if (blocked) {
 		console.warn(`${logPrefix} Deletion sync: ${blocked}`);
-		return { plan: { toDelete: [], skipped: [] }, newFiles, previousManifest };
+		return { plan: { toDelete: [], skipped: [] }, newFiles, previousManifest, sourceDir };
 	}
 
 	const plan = computeDeletions(previousManifest.files, newFiles);
@@ -421,7 +438,7 @@ async function computeSyncDeletionPlan(options: {
 		console.warn(`${logPrefix} Deletion sync: keeping "${skip.path}" — ${skipReasonMessage(skip.reason)}`);
 	}
 
-	return { plan, newFiles, previousManifest };
+	return { plan, newFiles, previousManifest, sourceDir };
 }
 
 /**
@@ -439,8 +456,9 @@ async function finalizeDeletionSync(options: {
 	newFiles: Record<string, string>;
 	plan: DeletionPlan;
 	applyResult: DeletionApplyResult | undefined;
+	sourceDir: string;
 }): Promise<void> {
-	const { stackId, logPrefix, previousManifest, newCommitFull, newFiles, plan, applyResult } = options;
+	const { stackId, logPrefix, previousManifest, newCommitFull, newFiles, plan, applyResult, sourceDir } = options;
 
 	// No apply result means deletions were requested but nothing reported back
 	// (defensive — executors always return one). Logged as skips; skips are final.
@@ -460,7 +478,7 @@ async function finalizeDeletionSync(options: {
 		console.log(`${logPrefix}   ${line}`);
 	}
 
-	const nextManifest = buildNextManifest(newCommitFull, newFiles);
+	const nextManifest = buildNextManifest(newCommitFull, newFiles, sourceDir);
 	await updateGitStack(stackId, { syncedFiles: serializeManifest(nextManifest) });
 	console.log(`${logPrefix} Manifest persisted: ${Object.keys(nextManifest.files).length} file(s) at commit ${nextManifest.commit?.substring(0, 7)}`);
 }
@@ -482,6 +500,7 @@ export interface SyncResult {
 	newFiles?: Record<string, string>; // path → sha256 of files in the new clone (next manifest)
 	newCommitFull?: string; // Full 40-char commit hash (manifest commit)
 	previousManifest?: SyncManifest; // Manifest from the last successful sync
+	sourceDir?: string; // Repo-relative directory the deploy copies, recorded in the next manifest
 }
 
 export interface TestResult {
@@ -496,7 +515,7 @@ export interface TestResult {
  * Clean up git/SSH error messages for user display. `ctx` tailors the permission-denied
  * message to the credential's auth type and URL (#1509); omit it for a generic message.
  */
-function cleanGitError(stderr: string, ctx?: { authType?: string | null; url?: string | null }): string {
+export function cleanGitError(stderr: string, ctx?: { authType?: string | null; url?: string | null }): string {
 	// Remove SSH warnings and noise
 	const lines = stderr.split('\n').filter(line => {
 		const l = line.trim().toLowerCase();
@@ -1022,7 +1041,8 @@ export async function syncGitStack(stackId: number): Promise<SyncResult> {
 		// Always re-clone to ensure clean state (handles branch/URL/credential changes, force pushes, etc.)
 		// Blobless clones fetch all commits (for git diff) but download blobs on-demand
 		// Fall back to DB lastCommit when repo dir was deleted by a previous failed sync (#693)
-		const previousCommit = await getPreviousCommit(repoPath, env) ?? gitStack.lastCommit ?? null;
+		// A stack that never synced has no history of its own; a clone left at its path is not it.
+		const previousCommit = gitStack.lastCommit ? (await getPreviousCommit(repoPath, env) ?? gitStack.lastCommit) : null;
 		if (existsSync(repoPath)) {
 			console.log(`${logPrefix} Removing existing clone for fresh sync...`);
 			rmSync(repoPath, { recursive: true, force: true });
@@ -1062,15 +1082,18 @@ export async function syncGitStack(stackId: number): Promise<SyncResult> {
 		let changedFiles: string[] = [];
 		if (commitChanged) {
 			// Use contextDir if set, otherwise fall back to compose file's directory
-			const diffDirRelative = gitStack.contextDir || dirname(gitStack.composePath);
+			const diffDirRelative = reviewBaseDir(gitStack);
 			console.log(`${logPrefix} Checking for changes in directory: ${diffDirRelative || '(root)'}`);
 
+			// The additional env file outside that directory is deployed too.
+			const envFileOutside = reviewEnvFileOutside(gitStack);
 			const diffResult = await getChangedFilesInDir(
 				repoPath,
 				previousCommit,
 				newCommit,
 				diffDirRelative || '.',
-				env
+				env,
+				envFileOutside ? [envFileOutside] : []
 			);
 
 			updated = diffResult.changed;
@@ -1116,11 +1139,9 @@ export async function syncGitStack(stackId: number): Promise<SyncResult> {
 		let composeDir: string;
 		let composeFileName: string;
 		if (gitStack.contextDir) {
-			const contextDirAbsolute = resolve(repoPath, gitStack.contextDir);
-			// Validate: context dir must be within repo
-			if (!contextDirAbsolute.startsWith(repoPath)) {
-				throw new Error('Context directory must be within the repository');
-			}
+			// Repo-relative like the compose path (a leading '/' is the repository root), and
+			// inside the clone, also through committed symlinks.
+			const contextDirAbsolute = repoFilePath(repoPath, gitStack.contextDir, 'Context directory');
 			// Validate: compose file must be within context directory
 			const relCompose = relative(contextDirAbsolute, composePath);
 			if (relCompose.startsWith('..')) {
@@ -1149,9 +1170,7 @@ export async function syncGitStack(stackId: number): Promise<SyncResult> {
 					envFileVars = parseEnvFileContent(envFileContent, gitStack.stackName);
 					console.log(`${logPrefix} Env file parsed, vars count:`, Object.keys(envFileVars).length);
 
-					// Compute env file path relative to compose directory
-					// This is needed for --env-file flag after files are copied to stack directory
-					envFileName = relative(composeDir, envFilePath);
+					envFileName = placeEnvFileInSourceDir(repoPath, composeDir, envFilePath, logPrefix);
 					console.log(`${logPrefix} Env filename relative to compose dir:`, envFileName);
 				} catch (err) {
 					// Log but don't fail - env file is optional
@@ -1174,7 +1193,9 @@ export async function syncGitStack(stackId: number): Promise<SyncResult> {
 			composeFileName,
 			rawManifest: gitStack.syncedFiles,
 			changedInComposeDir: updated,
-			diffBaselineCommit: previousCommit
+			diffBaselineCommit: previousCommit,
+			sourceDir: reviewBaseDir(gitStack),
+			stackId
 		});
 
 		// Update git stack status
@@ -1209,7 +1230,8 @@ export async function syncGitStack(stackId: number): Promise<SyncResult> {
 			deletionPlan: deletionData.plan,
 			newFiles: deletionData.newFiles,
 			newCommitFull: newCommit,
-			previousManifest: deletionData.previousManifest
+			previousManifest: deletionData.previousManifest,
+			sourceDir: deletionData.sourceDir
 		};
 	} catch (error: any) {
 		cleanupSshKey(credential, env);
@@ -1546,7 +1568,8 @@ export async function deployGitStack(
 				newCommitFull: syncResult.newCommitFull,
 				newFiles: syncResult.newFiles,
 				plan: syncResult.deletionPlan,
-				applyResult: result.deletion
+				applyResult: result.deletion,
+				sourceDir: syncResult.sourceDir ?? reviewBaseDir(gitStack)
 			});
 		}
 
@@ -1642,8 +1665,10 @@ export async function testGitStack(stackId: number): Promise<TestResult> {
 }
 
 export async function deleteGitStackFiles(stackId: number, stackName?: string, environmentId?: number | null): Promise<void> {
-	const repoPath = await getStackRepoPath(stackId, stackName, environmentId);
 	try {
+		// The id-based clone path wins while it exists; once it is gone the name-based one is returned.
+		rmSync(join(GIT_REPOS_DIR, `stack-${stackId}`), { recursive: true, force: true });
+		const repoPath = await getStackRepoPath(stackId, stackName, environmentId);
 		if (existsSync(repoPath)) {
 			rmSync(repoPath, { recursive: true, force: true });
 		}
@@ -1679,8 +1704,9 @@ type ProgressCallback = (data: {
  */
 export async function deployGitStackWithProgress(
 	stackId: number,
-	onProgress: ProgressCallback
-): Promise<{ success: boolean; output?: string; error?: string }> {
+	onProgress: ProgressCallback,
+	expectedCommit?: string
+): Promise<{ success: boolean; output?: string; error?: string; reviewOutdated?: boolean; currentCommit?: string | null }> {
 	const gitStack = await getGitStack(stackId);
 	if (!gitStack) {
 		onProgress({ status: 'error', error: 'Git stack not found' });
@@ -1704,11 +1730,30 @@ export async function deployGitStackWithProgress(
 
 	const credential = repo.credentialId ? await getGitCredential(repo.credentialId) : null;
 	const repoPath = await getStackRepoPath(stackId, gitStack.stackName, gitStack.environmentId);
+	if (expectedCommit) assertSafeGitRef(effectiveBranch);
 	const env = await buildGitEnv(credential);
+
+	// A deploy from the change review names the commit that was reviewed. When the branch
+	// has moved on, refuse before anything changes, so code nobody reviewed is not deployed.
+	if (expectedCommit) {
+		const lookup = await execGit(['ls-remote', '--refs', buildRepoUrl(repo.url, credential), `refs/heads/${effectiveBranch}`], process.cwd(), env, GIT_TIMEOUT_MS);
+		const head = lookup.code === 0 ? parseRemoteHead(lookup.stdout, effectiveBranch) : null;
+		if (!head || !head.startsWith(expectedCommit)) {
+			cleanupSshKey(credential, env);
+			const error = head
+				? `The branch moved to ${head.slice(0, 7)} after the review. Review the changes again before deploying.`
+				: 'Could not read the branch tip to confirm the reviewed commit.';
+			onProgress({ status: 'error', error });
+			return { success: false, error, reviewOutdated: true, currentCommit: head };
+		}
+	}
 
 	const totalSteps = 5;
 	// Whether deployStack ran, and so already sent stack_deploy_failed on a failure.
 	let deployRan = false;
+	// The same --force-recreate rule as a sync deploy, read before this run overwrites
+	// syncStatus: Force redeployment, or a retry after a failed deploy.
+	const forceRecreate = deployButtonRecreates(gitStack);
 
 	// Create the run recorder up front (not at the deploy step) so a failure at ANY
 	// stage -- clone/fetch/read or the deploy -- produces a Deploys-tab record with the
@@ -1724,7 +1769,7 @@ export async function deployGitStackWithProgress(
 		stackName: gitStack.stackName,
 		envId: gitStack.environmentId ?? null,
 		triggeredBy: 'manual',
-		options: { pull: !!gitStack.repullImages, build: !!gitStack.buildOnDeploy, forceRecreate: false },
+		options: { pull: !!gitStack.repullImages, build: !!gitStack.buildOnDeploy, forceRecreate },
 		composeHash: '',
 		envHash: '',
 		secrets: []
@@ -1765,7 +1810,8 @@ export async function deployGitStackWithProgress(
 		// Always re-clone to ensure clean state (handles branch/URL/credential changes, force pushes, etc.)
 		// Shallow clones are fast so this is acceptable
 		// Fall back to DB lastCommit when repo dir was deleted by a previous failed sync (#693)
-		const previousCommit = await getPreviousCommit(repoPath, env) ?? gitStack.lastCommit ?? null;
+		// A stack that never synced has no history of its own; a clone left at its path is not it.
+		const previousCommit = gitStack.lastCommit ? (await getPreviousCommit(repoPath, env) ?? gitStack.lastCommit) : null;
 
 		// Step 2: Cloning
 		onProgressAndRecord({ status: 'cloning', message: 'Cloning repository...', step: 2, totalSteps });
@@ -1795,19 +1841,25 @@ export async function deployGitStackWithProgress(
 		// Check if commit changed
 		const newCommitResult = await execGit(['rev-parse', 'HEAD'], repoPath, env);
 		const newCommit = newCommitResult.stdout.trim();
+		// A push between the check above and this clone: stop before compose runs.
+		if (expectedCommit && !newCommit.startsWith(expectedCommit)) {
+			throw new Error(`The branch moved to ${newCommit.slice(0, 7)} after the review. Review the changes again before deploying.`);
+		}
 		// Normalize to 7-char short hash for comparison (DB stores 7-char, git returns 40-char)
 		const commitChanged = previousCommit?.substring(0, 7) !== newCommit.substring(0, 7);
 
 		// Check if any files in the context/compose directory have changed
 		// (for consistency with syncGitStack, though this function always deploys)
 		if (commitChanged) {
-			const diffDir = gitStack.contextDir || dirname(gitStack.composePath);
+			const diffDir = reviewBaseDir(gitStack);
+			const envFileOutside = reviewEnvFileOutside(gitStack);
 			const diffResult = await getChangedFilesInDir(
 				repoPath,
 				previousCommit,
 				newCommit,
 				diffDir || '.',
-				env
+				env,
+				envFileOutside ? [envFileOutside] : []
 			);
 			updated = diffResult.changed;
 		} else {
@@ -1831,10 +1883,9 @@ export async function deployGitStackWithProgress(
 		let composeDir: string;
 		let progressComposeFileName: string;
 		if (gitStack.contextDir) {
-			const contextDirAbsolute = resolve(repoPath, gitStack.contextDir);
-			if (!contextDirAbsolute.startsWith(repoPath)) {
-				throw new Error('Context directory must be within the repository');
-			}
+			// Repo-relative like the compose path (a leading '/' is the repository root), and
+			// inside the clone, also through committed symlinks.
+			const contextDirAbsolute = repoFilePath(repoPath, gitStack.contextDir, 'Context directory');
 			const relCompose = relative(contextDirAbsolute, composePath);
 			if (relCompose.startsWith('..')) {
 				throw new Error('Compose file must be within the context directory');
@@ -1848,12 +1899,14 @@ export async function deployGitStackWithProgress(
 
 		// Read env file if configured (optional - don't fail if missing)
 		let envFileVars: Record<string, string> | undefined;
+		let envFileName: string | undefined;
 		if (gitStack.envFilePath) {
 			const envFilePath = repoFilePath(repoPath, gitStack.envFilePath, "Env file path");
 			if (existsSync(envFilePath)) {
 				try {
 					const envContent = readFileSync(envFilePath, 'utf-8');
 					envFileVars = parseEnvFileContent(envContent, gitStack.stackName);
+					envFileName = placeEnvFileInSourceDir(repoPath, composeDir, envFilePath, `[Stack:${gitStack.stackName}]`);
 				} catch (err) {
 					// Log but don't fail - env file is optional
 					console.warn(`Failed to read env file ${gitStack.envFilePath}:`, err);
@@ -1873,7 +1926,9 @@ export async function deployGitStackWithProgress(
 			composeFileName: progressComposeFileName,
 			rawManifest: gitStack.syncedFiles,
 			changedInComposeDir: updated,
-			diffBaselineCommit: previousCommit
+			diffBaselineCommit: previousCommit,
+			sourceDir: reviewBaseDir(gitStack),
+			stackId
 		});
 
 		// Update git stack status
@@ -1915,15 +1970,6 @@ export async function deployGitStackWithProgress(
 			});
 		}
 
-		// Determine env filename relative to compose dir (same logic as syncGitStack)
-		let envFileName: string | undefined;
-		if (gitStack.envFilePath) {
-			const envFilePath = repoFilePath(repoPath, gitStack.envFilePath, "Env file path");
-			if (existsSync(envFilePath)) {
-				envFileName = relative(composeDir, envFilePath);
-			}
-		}
-
 		// The recorder was created up front with empty hashes (for failure coverage before
 		// the compose is known); now that we have the compose + env, fill in the real
 		// content hashes and feed the env values in as redaction secrets. All best-effort:
@@ -1952,6 +1998,7 @@ export async function deployGitStackWithProgress(
 				build: gitStack.buildOnDeploy,
 				noBuildCache: gitStack.noBuildCache,
 				pullPolicy: gitStack.repullImages ? 'always' : undefined,
+				forceRecreate,
 				filesToDelete: deletionData.plan.toDelete,
 				isGitDeploy: true,
 				// Each `line` is already secret-redacted by deployStack (makeLineForwarder
@@ -1990,7 +2037,8 @@ export async function deployGitStackWithProgress(
 				newCommitFull: newCommit,
 				newFiles: deletionData.newFiles,
 				plan: deletionData.plan,
-				applyResult: result.deletion
+				applyResult: result.deletion,
+				sourceDir: deletionData.sourceDir
 			});
 
 			const applySkips = (result.deletion?.skipped ?? []).filter((s) => s.reason !== 'already-absent');
@@ -2027,7 +2075,7 @@ export async function deployGitStackWithProgress(
 		cleanupSshKey(credential, env);
 		await updateGitStack(stackId, {
 			syncStatus: 'error',
-			syncError: error.message
+			syncError: deployRan ? `${DEPLOY_FAILURE_PREFIX}${error.message}` : error.message
 		});
 		// Close the run record as failed. The recorder exists from the start, so a failure
 		// at ANY stage -- clone/fetch/read or the deploy -- leaves a record with the
@@ -2062,7 +2110,8 @@ export async function listGitStackEnvFiles(stackId: number): Promise<{ files: st
 	}
 
 	const repoPath = await getStackRepoPath(stackId, gitStack.stackName, gitStack.environmentId);
-	if (!existsSync(repoPath)) {
+	// A stack that never synced has no clone of its own; one left at its path is another repository.
+	if (!gitStack.lastCommit || !existsSync(repoPath)) {
 		return { files: [], error: 'Repository not synced - deploy the stack first' };
 	}
 
@@ -2106,7 +2155,7 @@ export async function readGitStackEnvFileContent(
 	}
 
 	const repoPath = await getStackRepoPath(stackId, gitStack.stackName, gitStack.environmentId);
-	if (!existsSync(repoPath)) {
+	if (!gitStack.lastCommit || !existsSync(repoPath)) {
 		return { error: 'Repository not synced - deploy the stack first' };
 	}
 

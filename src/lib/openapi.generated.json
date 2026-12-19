@@ -4604,6 +4604,9 @@
                   "restoreSecrets": {
                     "type": "boolean"
                   },
+                  "keepGitLink": {
+                    "type": "boolean"
+                  },
                   "skipStackFiles": {
                     "type": "boolean"
                   }
@@ -5445,10 +5448,34 @@
                       "date": {
                         "type": "string"
                       },
+                      "comingSoon": {
+                        "type": "boolean"
+                      },
+                      "imageTag": {
+                        "type": "string"
+                      },
+                      "upgradeNotes": {
+                        "type": "string"
+                      },
                       "changes": {
                         "type": "array",
                         "items": {
-                          "type": "string"
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            },
+                            "docs": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "text"
+                          ]
                         }
                       }
                     },
@@ -5461,8 +5488,13 @@
                   {
                     "version": "1.0.39",
                     "date": "2026-06-01",
+                    "imageTag": "fnsys/dockhand:v1.0.39",
                     "changes": [
-                      "Fixed image export streaming"
+                      {
+                        "type": "fix",
+                        "text": "image export streams large images (#123)",
+                        "docs": "images"
+                      }
                     ]
                   }
                 ]
@@ -5470,7 +5502,8 @@
             }
           }
         },
-        "security": []
+        "security": [],
+        "description": "A release with behaviour changes to check before updating carries `upgradeNotes`, the markdown of its section in the bundled upgrade notes."
       }
     },
     "/api/config-sets": {
@@ -9698,7 +9731,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "The body carries the container create-options (image, name, env, ports, volumes, …) alongside the two control flags below; `repullImage` pulls the image before recreation and `startAfterUpdate` starts the new container once created.",
+        "description": "The body carries the container create-options (image, name, env, ports, volumes, …) alongside the two control flags below; `repullImage` pulls the image before recreation and `startAfterUpdate` starts the new container once created. A field left out keeps its current value; `null` clears it, so `networkIpv4Address: null` drops a static address on the primary network.",
         "requestBody": {
           "required": true,
           "content": {
@@ -9717,6 +9750,12 @@
                   },
                   "startAfterUpdate": {
                     "type": "boolean"
+                  },
+                  "networkIpv4Address": {
+                    "type": "string"
+                  },
+                  "networkIpv6Address": {
+                    "type": "string"
                   }
                 }
               },
@@ -15367,7 +15406,7 @@
         "tags": [
           "git"
         ],
-        "summary": "Deploy the compose stack(s) defined in a git repository (clones/pulls, then runs docker compose)",
+        "summary": "Deploy the repository's compose file as one stack named after the repository (clones/pulls, then runs docker compose)",
         "parameters": [
           {
             "name": "id",
@@ -15779,6 +15818,7 @@
             "bearerAuth": []
           }
         ],
+        "description": "With `url` instead of `repositoryId`, a repository record named after the stack (or `repoName`) is created; when a record with that name that no stack uses points at the same URL and credential (for example left by a deleted stack), it is reused and a different `branch` becomes the stack's own branch; a record with that name in use or for another URL makes the new one `<name>-2`, `<name>-3` and so on.",
         "requestBody": {
           "required": true,
           "content": {
@@ -15794,6 +15834,27 @@
                   },
                   "repositoryId": {
                     "type": "integer"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "credentialId": {
+                    "type": "integer"
+                  },
+                  "repoName": {
+                    "type": "string"
+                  },
+                  "composePath": {
+                    "type": "string"
+                  },
+                  "envFilePath": {
+                    "type": "string"
+                  },
+                  "contextDir": {
+                    "type": "string"
                   },
                   "secretProviderId": {
                     "type": "integer"
@@ -15816,6 +15877,13 @@
                 "stackName": "string",
                 "environmentId": 0,
                 "repositoryId": 0,
+                "url": "string",
+                "branch": "string",
+                "credentialId": 0,
+                "repoName": "string",
+                "composePath": "string",
+                "envFilePath": "string",
+                "contextDir": "string",
                 "secretProviderId": 0,
                 "webhookEnabled": true,
                 "webhookSecret": "string",
@@ -16052,13 +16120,22 @@
         ],
         "responses": {
           "200": {
-            "description": "Deployment started — either a jobId to poll or a streamed SSE deploy log",
+            "description": "A jobId to poll, or with Accept: application/json the deploy result",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "properties": {
                     "jobId": {
+                      "type": "string"
+                    },
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "output": {
+                      "type": "string"
+                    },
+                    "error": {
                       "type": "string"
                     }
                   }
@@ -16069,11 +16146,17 @@
               }
             }
           },
+          "400": {
+            "description": "expectedCommit is not 7 to 40 lowercase hex characters"
+          },
           "403": {
             "description": "Caller lacks the stacks:start permission for the stack's environment"
           },
           "404": {
             "description": "No git stack exists with that ID"
+          },
+          "409": {
+            "description": "With Accept: application/json, the branch moved past expectedCommit or its tip could not be read (currentCommit null); nothing was deployed. Body {success:false, error, reviewOutdated:true, currentCommit}"
           }
         },
         "security": [
@@ -16084,7 +16167,25 @@
             "bearerAuth": []
           }
         ],
-        "description": "Clients sending `Accept: application/json` get a synchronous, buffered SSE-as-JSON result; otherwise a jobId is returned immediately and progress is delivered out-of-band."
+        "description": "Clients sending `Accept: application/json` wait for the deploy and get its result, `{success, output, error}` as from POST /api/git/stacks/{id}/deploy; otherwise a jobId is returned immediately and progress is delivered out-of-band. An optional `expectedCommit` (the commit a change review showed) makes the deploy refuse, with nothing changed, when the branch tip has moved past it: the result carries `reviewOutdated: true` and `currentCommit`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "expectedCommit": {
+                    "type": "string"
+                  }
+                }
+              },
+              "example": {
+                "expectedCommit": "4f1fe9c4e"
+              }
+            }
+          }
+        }
       }
     },
     "/api/git/stacks/{id}/detach": {
@@ -16307,6 +16408,169 @@
             }
           }
         }
+      }
+    },
+    "/api/git/stacks/{id}/review": {
+      "get": {
+        "operationId": "get_api_git_stacks_id_review",
+        "tags": [
+          "git"
+        ],
+        "summary": "Review a git stack's pending changes (deployed commit vs branch tip) without deploying",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Git stack ID (from GET /api/git/stacks)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string"
+                    },
+                    "branch": {
+                      "type": "string"
+                    },
+                    "deployedCommit": {
+                      "type": "string"
+                    },
+                    "availableCommit": {
+                      "type": "string"
+                    },
+                    "paths": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "baseDir": {
+                      "type": "string"
+                    },
+                    "hostDir": {
+                      "type": "string"
+                    },
+                    "agentEnvironment": {
+                      "type": "string"
+                    },
+                    "composePath": {
+                      "type": "string"
+                    },
+                    "envFilePath": {
+                      "type": "string"
+                    },
+                    "hostFiles": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {}
+                      }
+                    },
+                    "envFileOutside": {
+                      "type": "string"
+                    },
+                    "commits": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {}
+                      }
+                    },
+                    "files": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {}
+                      }
+                    },
+                    "truncatedFiles": {
+                      "type": "integer"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "state"
+                  ]
+                },
+                "example": {
+                  "state": "changes",
+                  "branch": "main",
+                  "deployedCommit": "3f1c0e5b9d2a4c6e8f0a1b2c3d4e5f6a7b8c9d0e",
+                  "availableCommit": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+                  "paths": [
+                    "shared",
+                    "staging/staging.env"
+                  ],
+                  "baseDir": "shared",
+                  "hostDir": "/app/data/stacks/prod/web",
+                  "hostFiles": [
+                    {
+                      "path": "shared/compose.yml",
+                      "hostPath": "compose.yml",
+                      "size": 15,
+                      "executable": false,
+                      "symlink": false
+                    }
+                  ],
+                  "envFileOutside": "staging/staging.env",
+                  "commits": [
+                    {
+                      "sha": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+                      "shortSha": "9a8b7c6",
+                      "author": "Jan",
+                      "date": "2026-12-09T10:00:00+01:00",
+                      "subject": "bump web image"
+                    }
+                  ],
+                  "files": [
+                    {
+                      "path": "shared/compose.yml",
+                      "status": "modified",
+                      "binary": false,
+                      "tooLarge": false,
+                      "oldContent": "image: web:1.0\n",
+                      "newContent": "image: web:1.1\n"
+                    }
+                  ],
+                  "truncatedFiles": 0
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid git stack ID"
+          },
+          "403": {
+            "description": "Caller lacks the stacks:view permission for the stack's environment, or the environment is out of scope"
+          },
+          "404": {
+            "description": "No git stack exists with that ID"
+          },
+          "500": {
+            "description": "Failed to review the changes"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "description": "Fetches the stack's branch into its existing clone without moving HEAD, then compares the last deployed commit with the branch tip, limited to the paths the stack uses (context directory or compose directory, the compose file and the additional env file). Returns the commits, per changed file its status and full old/new content for a diff view, and `hostFiles`: every file the branch tip puts in the stack directory, with its path there; `hostDir` is that directory on the Dockhand host, used by a local environment, and `agentEnvironment` names the Hawser environment whose agent receives the files and writes them on its own host (null for a local environment). `composePath` and `envFilePath` are the stack's compose file and additional env file as repository paths, matching the `path` of the changed files. An additional env file outside the copied directory is named in `envFileOutside`. Nothing is deployed and the next sync still diffs from the deployed commit. `state` is `changes` or `up-to-date`, `not-synced` when there is no clone, `busy` while a sync runs, and `error` (with `error`) when the fetch or a git command fails; all are HTTP 200. File contents can include values from env files in the repository, the same data POST /api/git/stacks/{id}/env-files returns."
       }
     },
     "/api/git/stacks/{id}/sync": {
@@ -23421,6 +23685,486 @@
         "description": "Docker Hub is rejected (no catalog API). For 401/403/404 from the upstream registry the same status is proxied back to the caller."
       }
     },
+    "/api/registry/dhi/catalog": {
+      "get": {
+        "operationId": "get_api_registry_dhi_catalog",
+        "tags": [
+          "registry"
+        ],
+        "summary": "Browse the Docker Hardened Images catalog (hardened images on dhi.io)",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "ID of a configured dhi.io registry (from GET /api/registries)"
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Free-text filter on the image name"
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Filter by a catalog category (e.g. \"Security\", \"Databases & storage\")"
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Result offset for pagination (default 0)"
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Results to return (default 100, max 100)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "total": {
+                      "type": "integer"
+                    },
+                    "from": {
+                      "type": "integer"
+                    },
+                    "results": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "slug": {
+                            "type": "string"
+                          },
+                          "repo": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": "string"
+                          },
+                          "logoUrl": {
+                            "type": "string"
+                          },
+                          "pullCount": {
+                            "type": "string"
+                          },
+                          "rawPullCount": {
+                            "type": "integer"
+                          },
+                          "architectures": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "categories": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "tools": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "facets": {
+                            "type": "object",
+                            "properties": {
+                              "fips": {
+                                "type": "boolean"
+                              },
+                              "stig": {
+                                "type": "boolean"
+                              },
+                              "enterprise": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "fips",
+                              "stig",
+                              "enterprise"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "slug",
+                          "repo",
+                          "name",
+                          "description",
+                          "logoUrl",
+                          "pullCount",
+                          "rawPullCount",
+                          "architectures",
+                          "categories",
+                          "tools",
+                          "facets"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "total",
+                    "from",
+                    "results"
+                  ]
+                },
+                "example": {
+                  "total": 0,
+                  "from": 0,
+                  "results": [
+                    {
+                      "slug": "string",
+                      "repo": "string",
+                      "name": "string",
+                      "description": "string",
+                      "logoUrl": "string",
+                      "pullCount": "string",
+                      "rawPullCount": 0,
+                      "architectures": [
+                        "string"
+                      ],
+                      "categories": [
+                        "string"
+                      ],
+                      "tools": [
+                        "string"
+                      ],
+                      "facets": {
+                        "fips": true,
+                        "stig": true,
+                        "enterprise": true
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing registry parameter, or the registry is not a Docker Hardened Images (dhi.io) registry"
+          },
+          "403": {
+            "description": "Permission denied (requires registries:view)"
+          },
+          "404": {
+            "description": "Registry not found"
+          },
+          "502": {
+            "description": "The Docker Hub search API could not be reached or returned an error"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "description": "Lists hardened images from Docker Hub's public search API (anonymous - no registry credentials are used). The registry id must name a configured dhi.io registry; it only scopes the permission check."
+      }
+    },
+    "/api/registry/dhi/categories": {
+      "get": {
+        "operationId": "get_api_registry_dhi_categories",
+        "tags": [
+          "registry"
+        ],
+        "summary": "The Docker Hub catalog categories (for the Docker Hardened Images filter)",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "categories": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "slug": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "slug"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "categories"
+                  ]
+                },
+                "example": {
+                  "categories": [
+                    {
+                      "name": "string",
+                      "slug": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied (requires registries:view)"
+          },
+          "502": {
+            "description": "Docker Hub could not be reached"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "description": "Proxies Docker Hub's public category list (anonymous). Used to populate the DHI browser's category filter so it stays in sync with Docker's catalog."
+      }
+    },
+    "/api/registry/dhi/included": {
+      "get": {
+        "operationId": "get_api_registry_dhi_included",
+        "tags": [
+          "registry"
+        ],
+        "summary": "The supply-chain \"What's included\" summary for one Docker Hardened Image tag",
+        "parameters": [
+          {
+            "name": "registry",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "ID of a configured dhi.io registry"
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The dhi.io repo (bare name, e.g. `python`)"
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The image tag (e.g. `3.13`)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "cves": {
+                      "type": "object",
+                      "properties": {
+                        "critical": {
+                          "type": "integer"
+                        },
+                        "high": {
+                          "type": "integer"
+                        },
+                        "medium": {
+                          "type": "integer"
+                        },
+                        "low": {
+                          "type": "integer"
+                        },
+                        "unknown": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "critical",
+                        "high",
+                        "medium",
+                        "low",
+                        "unknown",
+                        "total"
+                      ]
+                    },
+                    "vex": {
+                      "type": "object",
+                      "properties": {
+                        "affected": {
+                          "type": "integer"
+                        },
+                        "fixed": {
+                          "type": "integer"
+                        },
+                        "notAffected": {
+                          "type": "integer"
+                        },
+                        "underInvestigation": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "affected",
+                        "fixed",
+                        "notAffected",
+                        "underInvestigation"
+                      ]
+                    },
+                    "sbom": {
+                      "type": "object",
+                      "properties": {
+                        "cyclonedx": {
+                          "type": "boolean"
+                        },
+                        "spdx": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "cyclonedx",
+                        "spdx"
+                      ]
+                    },
+                    "slsaLevel": {
+                      "type": "integer"
+                    },
+                    "scans": {
+                      "type": "object",
+                      "properties": {
+                        "secrets": {
+                          "type": "boolean"
+                        },
+                        "virus": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "secrets",
+                        "virus"
+                      ]
+                    },
+                    "changelog": {
+                      "type": "boolean"
+                    },
+                    "sources": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "cves",
+                    "vex",
+                    "sbom",
+                    "slsaLevel",
+                    "scans",
+                    "changelog",
+                    "sources"
+                  ]
+                },
+                "example": {
+                  "cves": {
+                    "critical": 0,
+                    "high": 0,
+                    "medium": 0,
+                    "low": 0,
+                    "unknown": 0,
+                    "total": 0
+                  },
+                  "vex": {
+                    "affected": 0,
+                    "fixed": 0,
+                    "notAffected": 0,
+                    "underInvestigation": 0
+                  },
+                  "sbom": {
+                    "cyclonedx": true,
+                    "spdx": true
+                  },
+                  "slsaLevel": 0,
+                  "scans": {
+                    "secrets": true,
+                    "virus": true
+                  },
+                  "changelog": true,
+                  "sources": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing parameter, or the registry is not a Docker Hardened Images (dhi.io) registry"
+          },
+          "403": {
+            "description": "Permission denied (requires registries:view)"
+          },
+          "404": {
+            "description": "Registry not found, or the image/tag does not exist"
+          },
+          "502": {
+            "description": "dhi.io could not be reached"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "description": "Fetches the image's OCI referrers and in-toto attestation blobs from dhi.io using the registry's stored credentials (server-side only - the token never reaches the client), and returns the raw scanner CVE buckets by severity, a separate VEX status tally, and SBOM/SLSA/scan flags. Cached per platform digest."
+      }
+    },
     "/api/registry/image": {
       "delete": {
         "operationId": "delete_api_registry_image",
@@ -23596,7 +24340,7 @@
             }
           },
           "400": {
-            "description": "The term query parameter is missing"
+            "description": "The term query parameter is missing, or the registry is a Docker Hardened Images (dhi.io) registry, which is browsed through GET /api/registry/dhi/catalog"
           },
           "403": {
             "description": "Permission denied (requires registries:view)"
@@ -26576,6 +27320,9 @@
                   "showGitCommitHash": {
                     "type": "boolean"
                   },
+                  "reviewGitDeploys": {
+                    "type": "boolean"
+                  },
                   "showImageChangelogLinks": {
                     "type": "boolean"
                   },
@@ -26661,6 +27408,7 @@
                 "scheduleRetentionDays": 0,
                 "showExposedPorts": true,
                 "showGitCommitHash": true,
+                "reviewGitDeploys": true,
                 "showImageChangelogLinks": true,
                 "showStoppedContainers": true,
                 "showWhatsNew": true,
@@ -29292,6 +30040,12 @@
                     },
                     "noEnvFile": {
                       "type": "boolean"
+                    },
+                    "additionalName": {
+                      "type": "string"
+                    },
+                    "additionalContent": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -29321,7 +30075,8 @@
           {
             "bearerAuth": []
           }
-        ]
+        ],
+        "description": "For a git stack with an additional env file that is not SOPS-encrypted, `additionalName` and `additionalContent` carry that file as the deploy placed it in the stack directory; the deploy applies it after `content` and before the stack's overrides."
       },
       "put": {
         "operationId": "put_api_stacks_name_env_raw",

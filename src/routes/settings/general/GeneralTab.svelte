@@ -41,6 +41,7 @@
 	let compactPorts = $derived($appSettings.compactPorts);
 	let showExposedPorts = $derived($appSettings.showExposedPorts);
 	let showGitCommitHash = $derived($appSettings.showGitCommitHash);
+	let reviewGitDeploys = $derived($appSettings.reviewGitDeploys);
 	let honorProxyLabels = $derived($appSettings.honorProxyLabels);
 	let showImageChangelogLinks = $derived($appSettings.showImageChangelogLinks);
 	let useSelfhstIcons = $derived($appSettings.useSelfhstIcons);
@@ -705,6 +706,28 @@ services:
 									/>
 								</div>
 								<p class="text-xs text-muted-foreground">{m.settings_general_git_commit_hash_hint()}</p>
+							</div>
+							<div class="space-y-1">
+								<div class="flex items-center gap-3">
+									<Label>{m.settings_general_review_git_deploys()}</Label>
+									<Tooltip.Root>
+										<Tooltip.Trigger>
+											<HelpCircle class="w-3.5 h-3.5 text-muted-foreground" />
+										</Tooltip.Trigger>
+										<Tooltip.Content side="top" class="w-96 max-w-[90vw]">
+											<p>{m.settings_general_review_git_deploys_help()}</p>
+										</Tooltip.Content>
+									</Tooltip.Root>
+									<TogglePill
+										checked={reviewGitDeploys}
+										onchange={(checked) => {
+											appSettings.setReviewGitDeploys(checked);
+											toast.success(checked ? m.settings_general_toast_review_git_deploys_on() : m.settings_general_toast_review_git_deploys_off());
+										}}
+										disabled={!$canAccess('settings', 'edit')}
+									/>
+								</div>
+								<p class="text-xs text-muted-foreground">{m.settings_general_review_git_deploys_hint()}</p>
 							</div>
 							<div class="space-y-1">
 								<div class="flex items-center gap-3">

@@ -1,6 +1,8 @@
 import { json } from '@sveltejs/kit';
 import { isValidStackName } from '$lib/server/stack-name-guard';
 import { findStackDir, getStackDir } from '$lib/server/stacks';
+import { gitStackEnvFileRelPath } from '$lib/server/git-stack-env-path';
+import { isSopsDotenv } from '$lib/server/secretproviders/sops-core';
 import { getStackSource } from '$lib/server/db';
 import { authorize } from '$lib/server/authorize';
 import { existsSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
@@ -14,10 +16,11 @@ import { deniesEnvScope } from '$lib/server/env-scope';
  *
  * @openapi
  * summary: Get the raw .env file content as-is (comments and formatting preserved) for a stack
+ * description: For a git stack with an additional env file that is not SOPS-encrypted, `additionalName` and `additionalContent` carry that file as the deploy placed it in the stack directory; the deploy applies it after `content` and before the stack's overrides.
  * path: name:string! Stack name (from GET /api/stacks)
  * query: env:integer Environment ID the stack belongs to (from GET /api/environments)
  * resp-400: Invalid stack name (or malformed request body)
- * resp-200: {content:string!, noEnvFile:boolean}
+ * resp-200: {content:string!, noEnvFile:boolean, additionalName:string, additionalContent:string}
  * resp-200-example: {"content":"FOO=bar\n# comment\nBAZ=qux\n"}
  * resp-403: Permission denied (requires stacks:view, or environment access denied on enterprise), or the env file path is a protected location
  * resp-500: Failed to get environment file
@@ -83,6 +86,21 @@ export const GET: RequestHandler = async ({ params, url, cookies }) => {
 				content = readFileSync(envFilePath, 'utf-8');
 			} catch {
 				// File read failed
+			}
+		}
+
+		// A git stack's configured env file, which the deploy applies on top of the .env.
+		const rel = source?.gitStack ? gitStackEnvFileRelPath(source.gitStack) : null;
+		if (rel) {
+			const additionalPath = join(await getStackDir(stackName, envIdNum), rel);
+			if (additionalPath !== envFilePath && existsSync(additionalPath) && !isForbiddenStackPath(additionalPath) && !isProtectedPath(additionalPath)) {
+				try {
+					const additionalContent = readFileSync(additionalPath, 'utf-8');
+					// A SOPS file holds ciphertext and metadata, not the values the deploy applies.
+					if (!isSopsDotenv(additionalContent)) return json({ content, additionalName: rel, additionalContent });
+				} catch {
+					// Unreadable: show the .env alone
+				}
 			}
 		}
 

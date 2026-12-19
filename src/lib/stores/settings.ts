@@ -9,6 +9,7 @@ import { browser } from '$app/environment';
 import {
 	buildFormatters,
 	formatDatePartWith,
+	formatCalendarDate as formatCalendarDatePart,
 	formatTimePartWith,
 	parseTimestamp,
 	type DateTimeFormatters
@@ -30,6 +31,7 @@ export interface AppSettings {
 	showStoppedContainers: boolean;
 	highlightUpdates: boolean;
 	showGitCommitHash: boolean;
+	reviewGitDeploys: boolean;
 	timeFormat: TimeFormat;
 	dateFormat: DateFormat;
 	downloadFormat: DownloadFormat;
@@ -84,6 +86,7 @@ const DEFAULT_SETTINGS: AppSettings = {
 	showStoppedContainers: true,
 	highlightUpdates: true,
 	showGitCommitHash: false,
+	reviewGitDeploys: false,
 	timeFormat: '24h',
 	dateFormat: 'DD.MM.YYYY',
 	downloadFormat: 'tar',
@@ -183,6 +186,7 @@ function createSettingsStore() {
 					showStoppedContainers: settings.showStoppedContainers ?? DEFAULT_SETTINGS.showStoppedContainers,
 					highlightUpdates: settings.highlightUpdates ?? DEFAULT_SETTINGS.highlightUpdates,
 					showGitCommitHash: settings.showGitCommitHash ?? DEFAULT_SETTINGS.showGitCommitHash,
+					reviewGitDeploys: settings.reviewGitDeploys ?? DEFAULT_SETTINGS.reviewGitDeploys,
 					timeFormat: settings.timeFormat ?? DEFAULT_SETTINGS.timeFormat,
 					dateFormat: settings.dateFormat ?? DEFAULT_SETTINGS.dateFormat,
 					downloadFormat: settings.downloadFormat ?? DEFAULT_SETTINGS.downloadFormat,
@@ -252,6 +256,7 @@ function createSettingsStore() {
 					showStoppedContainers: updatedSettings.showStoppedContainers ?? DEFAULT_SETTINGS.showStoppedContainers,
 					highlightUpdates: updatedSettings.highlightUpdates ?? DEFAULT_SETTINGS.highlightUpdates,
 					showGitCommitHash: updatedSettings.showGitCommitHash ?? DEFAULT_SETTINGS.showGitCommitHash,
+					reviewGitDeploys: updatedSettings.reviewGitDeploys ?? DEFAULT_SETTINGS.reviewGitDeploys,
 					timeFormat: updatedSettings.timeFormat ?? DEFAULT_SETTINGS.timeFormat,
 					dateFormat: updatedSettings.dateFormat ?? DEFAULT_SETTINGS.dateFormat,
 					downloadFormat: updatedSettings.downloadFormat ?? DEFAULT_SETTINGS.downloadFormat,
@@ -362,6 +367,13 @@ function createSettingsStore() {
 			update((current) => {
 				const newSettings = { ...current, showGitCommitHash: value };
 				saveSettings({ showGitCommitHash: value });
+				return newSettings;
+			});
+		},
+		setReviewGitDeploys: (value: boolean) => {
+			update((current) => {
+				const newSettings = { ...current, reviewGitDeploys: value };
+				saveSettings({ reviewGitDeploys: value });
 				return newSettings;
 			});
 		},
@@ -758,6 +770,15 @@ export function formatDateTime(date: Date | string | number, includeSeconds = fa
 export function formatDate(date: Date | string | number): string {
 	const d = parseTimestamp(date);
 	return formatDatePart(d);
+}
+
+/**
+ * Format a bare `YYYY-MM-DD` CALENDAR date (no wall-clock, no timezone) per the user's
+ * dateFormat preference. Use this for dates that are a day on a calendar - a DHI
+ * end-of-life/release date - never routing them through a timezone-shifting Date instant.
+ */
+export function formatCalendarDate(ymd: string | undefined | null): string {
+	return formatCalendarDatePart(ymd, cachedDateFormat);
 }
 
 /**
