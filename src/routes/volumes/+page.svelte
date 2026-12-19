@@ -703,7 +703,7 @@
 			data={filteredVolumes}
 			keyField={multi ? 'rowKey' : 'name'}
 			gridId="volumes"
-			virtualizeAbove={100}
+			virtualizeAbove={200}
 			loading={loading}
 			selectable
 			bind:selectedKeys={selectedVolumes}
