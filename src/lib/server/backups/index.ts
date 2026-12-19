@@ -37,6 +37,32 @@ import { volumeBind } from './discovery-core';
 import { resolveBindFromMetadata } from './restore-core';
 import { parseSnapshotLsEntries } from './browse-core';
 
+/**
+ * Register a restored stack's files. A git stack stays bound to its repository when
+ * keepGitLink is set (its schedule and webhook keep working, the next deploy from git
+ * updates the files); otherwise it is unlinked like a conversion to local, and the stack
+ * becomes an internal stack.
+ */
+async function registerRestoredStack(stackName: string, envId: number | null, dir: string, composeFileName: string, keepGitLink: boolean): Promise<'git' | 'internal'> {
+	const { join } = await import('path');
+	const { existsSync } = await import('fs');
+	const { upsertStackSource, getGitStackByName } = await import('../db');
+	const composePath = join(dir, composeFileName);
+	const gitStack = await getGitStackByName(stackName, envId);
+	if (gitStack && keepGitLink) {
+		await upsertStackSource({ stackName, environmentId: envId, sourceType: 'git', gitRepositoryId: gitStack.repositoryId, gitStackId: gitStack.id, composePath });
+		return 'git';
+	}
+	if (gitStack) {
+		const { unlinkGitStack } = await import('../git-stack-unlink');
+		await unlinkGitStack(gitStack, composePath);
+		return 'internal';
+	}
+	const envPath = existsSync(join(dir, '.env')) ? join(dir, '.env') : null;
+	await upsertStackSource({ stackName, environmentId: envId, sourceType: 'internal', composePath, envPath });
+	return 'internal';
+}
+
 // --- shared singletons (in-memory locks live for the process lifetime) -------
 const restic = new Restic();
 const liveLocks = new LiveTargetLocks();
@@ -950,11 +976,10 @@ function restorePorts(destination: any, access: { isEnterprise: boolean; canAcce
 		// override files, and sibling configs referenced by relative paths resolve, and the
 		// file keeps its real name (e.g. immich.yaml). The backup always captures the full dir
 		// plus the recorded compose filename, so there is no normalized-compose.yaml fallback.
-		redeployStack: async (name, envId, destId, snapId, restoreSecrets, restoredBinds) => {
+		redeployStack: async (name, envId, destId, snapId, restoreSecrets, restoredBinds, keepGitLink = true) => {
 			const { redeployStackFromDir, getStackDir } = await import('../stacks');
 			const { existsSync } = await import('fs');
 			const { join } = await import('path');
-			const { upsertStackSource } = await import('../db');
 			const { runRedeployStack } = await import('./redeploy-stack-core');
 
 			const log = (msg: string) => console.log(`[Restore:redeploy ${name}] ${msg}`);
@@ -970,7 +995,7 @@ function restorePorts(destination: any, access: { isEnterprise: boolean; canAcce
 			const destination = await loadDest(destId);
 			const composePath = join(stackDir, composeFileName);
 
-			// Order matters: materialise -> register(internal) -> deploy. Registration happens
+			// Order matters: materialise -> register -> deploy. Registration happens
 			// BEFORE the deploy so a failed `docker compose up` still leaves an editable managed
 			// stack. See redeploy-stack-core.ts for the invariant + the reasoning.
 			await runRedeployStack({
@@ -1000,9 +1025,8 @@ function restorePorts(destination: any, access: { isEnterprise: boolean; canAcce
 					return wrote && existsSync(composePath);
 				},
 				register: async () => {
-					const envPath = existsSync(join(stackDir, '.env')) ? join(stackDir, '.env') : null;
-					await upsertStackSource({ stackName: name, environmentId: envId ?? null, sourceType: 'internal', composePath, envPath });
-					log(`registered: composePath=${composePath} envPath=${envPath ?? '(none)'}`);
+					const sourceType = await registerRestoredStack(name, envId ?? null, stackDir, composeFileName, keepGitLink);
+					log(`registered as ${sourceType}: composePath=${composePath}`);
 				},
 				deploy: async () => {
 					// Deliberately does NOT create a stack_deploy run record: this call goes
@@ -1028,10 +1052,10 @@ function restorePorts(destination: any, access: { isEnterprise: boolean; canAcce
 		// dir (targetPath) so Dockhand can manage/redeploy the restored stack. The stack
 		// dir is always at /volumes/__dockhand_stackdir__ in the snapshot; materialise
 		// reads it from there and swaps it into targetPath.
-		writeLocalStackFiles: async (destId, snapId, stackName, targetPath, overwrite, envId) => {
+		writeLocalStackFiles: async (destId, snapId, stackName, targetPath, overwrite, envId, keepGitLink = true) => {
 			const destination = await loadDest(destId);
 			const wrote = await materialiseStackFiles(destination, snapId, stackName, targetPath, overwrite);
-			// Register the materialised stack as managed (internal) so the UI can EDIT and
+			// Register the materialised stack as managed (internal, or git while still linked) so the UI can EDIT and
 			// redeploy it. Without this the restored stack is EXTERNAL - compose sits on disk
 			// but the UI offers only start/stop/remove, so "update the compose file... then
 			// redeploy" is impossible. Only when we know the canonical dir + compose name.
@@ -1039,11 +1063,9 @@ function restorePorts(destination: any, access: { isEnterprise: boolean; canAcce
 				try {
 					const { join } = await import('path');
 					const { existsSync } = await import('fs');
-					const { upsertStackSource } = await import('../db');
 					const composeFileName = (await getSnapshotMetadata(destId, snapId))?.stack?.composeFileName;
 					if (composeFileName && existsSync(join(targetPath, composeFileName))) {
-						const envPath = existsSync(join(targetPath, '.env')) ? join(targetPath, '.env') : null;
-						await upsertStackSource({ stackName, environmentId: envId ?? null, sourceType: 'internal', composePath: join(targetPath, composeFileName), envPath });
+						await registerRestoredStack(stackName, envId ?? null, targetPath, composeFileName, keepGitLink);
 					}
 				} catch (e) {
 					console.log(`[Restore] register-managed failed for "${stackName}": ${e instanceof Error ? e.message : String(e)}`);

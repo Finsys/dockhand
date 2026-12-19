@@ -301,6 +301,14 @@ describe('RestoreService — in-place STACK restore', () => {
 		expect(rec.redeployed).toEqual(['mystack']); // redeploy is the stack post-action
 		expect(rec.started).toHaveLength(0);          // NOT the container 'start' action
 	});
+	it('keeps a git stack linked by default and unlinks it only when asked', async () => {
+		for (const [keepGitLink, expected] of [[undefined, true], [true, true], [false, false]] as const) {
+			const seen: (boolean | undefined)[] = [];
+			const svc = new RestoreService(makePorts({ redeployStack: async (_n, _e, _d, _s, _r, _b, keep) => { seen.push(keep); } }, base()));
+			await svc.run({ ...inPlaceStack, keepGitLink });
+			expect(seen).toEqual([expected]);
+		}
+	});
 	it('a failed swap is a hard error (live data left intact)', async () => {
 		const rec = base();
 		const svc = new RestoreService(makePorts({ runInHelper: async () => ({ exitCode: undefined, stdout: '', stderr: 'killed' }) }, rec));

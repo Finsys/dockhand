@@ -1,5 +1,5 @@
 // Restore-redeploy orchestration, extracted so the STEP ORDER is unit-testable without the
-// real port's IO. Invariant: register(internal) runs BEFORE deploy and is NOT gated on the
+// real port's IO. Invariant: register runs BEFORE deploy and is NOT gated on the
 // deploy succeeding - a failed `docker compose up` must still leave an editable managed stack.
 
 export interface RedeployStackSteps {
@@ -14,7 +14,7 @@ export interface RedeployStackSteps {
 	log?(msg: string): void;
 }
 
-/** Order: restoreSecrets -> materialise -> register(internal) -> deploy. materialise false is a
+/** Order: restoreSecrets -> materialise -> register -> deploy. materialise false is a
  *  hard error; a deploy throw propagates but only AFTER register(), so it never costs the stack. */
 export async function runRedeployStack(steps: RedeployStackSteps): Promise<void> {
 	const log = steps.log ?? (() => {});

@@ -1,21 +1,10 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { authorize } from '$lib/server/authorize';
-import {
-	getGitStack,
-	deleteGitStack,
-	upsertStackSource,
-	getStackEnvVars
-} from '$lib/server/db';
-import { deleteGitStackFiles } from '$lib/server/git';
-import { unregisterSchedule } from '$lib/server/scheduler';
+import { getGitStack } from '$lib/server/db';
 import { auditGitStack } from '$lib/server/audit';
-import { getStackComposeFile, getStackDir, writeStackEnvFile } from '$lib/server/stacks';
-import { parseEnvVars } from '$lib/server/env-parser';
-import { mergeGitStackEnvVars } from '$lib/env-merge';
-import { repoFilePath } from '$lib/server/git-url-safety';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { getStackComposeFile } from '$lib/server/stacks';
+import { unlinkGitStack } from '$lib/server/git-stack-unlink';
 
 /**
  * @openapi
@@ -65,65 +54,7 @@ export const POST: RequestHandler = async (event) => {
 			return json({ error: 'No deployed compose file is available. Deploy the Git stack successfully before converting it to a local source.' }, { status: 409 });
 		}
 
-		const envVars = await getStackEnvVars(gitStack.stackName, gitStack.environmentId ?? null, false);
-
-		// Internal stacks use the on-disk env file as their non-secret source of truth.
-		// Materialize the last-deployed repo env plus DB overrides before switching.
-		const targetEnvPath = join(dirname(composeResult.composePath), '.env');
-		const baseExists = existsSync(targetEnvPath);
-		const baseVars = baseExists
-			? parseEnvVars(readFileSync(targetEnvPath, 'utf-8'))
-			: {};
-		let overlayExists = false;
-		let overlayVars: Record<string, string> = {};
-
-		if (gitStack.envFilePath) {
-			const repoRoot = resolve('/repo');
-			const repoComposePath = repoFilePath(repoRoot, gitStack.composePath, 'Compose path');
-			const repoEnvPath = repoFilePath(repoRoot, gitStack.envFilePath, 'Env file path');
-			const deployedEnvPath = resolve(
-				dirname(composeResult.composePath),
-				relative(dirname(repoComposePath), repoEnvPath)
-			);
-			const deployedStackDir = resolve(await getStackDir(gitStack.stackName, gitStack.environmentId));
-			const isInsideDeployedStack =
-				deployedEnvPath === deployedStackDir || deployedEnvPath.startsWith(deployedStackDir + sep);
-			if (
-				isInsideDeployedStack &&
-				deployedEnvPath !== targetEnvPath &&
-				existsSync(deployedEnvPath)
-			) {
-				overlayExists = true;
-				overlayVars = parseEnvVars(readFileSync(deployedEnvPath, 'utf-8'));
-			}
-		}
-
-		const effectiveVars = mergeGitStackEnvVars({ ...baseVars, ...overlayVars }, envVars);
-		const nonSecretVars = effectiveVars.filter((variable) => !variable.isSecret);
-		const shouldWriteEnv = baseExists || overlayExists || nonSecretVars.length > 0;
-
-		if (shouldWriteEnv) {
-			await writeStackEnvFile(
-				gitStack.stackName,
-				nonSecretVars,
-				gitStack.environmentId ?? null,
-				targetEnvPath
-			);
-		}
-
-		await upsertStackSource({
-			stackName: gitStack.stackName,
-			environmentId: gitStack.environmentId ?? null,
-			sourceType: 'internal',
-			gitRepositoryId: null,
-			gitStackId: null,
-			composePath: composeResult.composePath,
-			envPath: shouldWriteEnv ? targetEnvPath : null
-		});
-
-		unregisterSchedule(id, 'git_stack_sync');
-		await deleteGitStack(id);
-		await deleteGitStackFiles(id, gitStack.stackName, gitStack.environmentId);
+		await unlinkGitStack(gitStack, composeResult.composePath);
 
 		await auditGitStack(event, 'update', gitStack.id, gitStack.stackName, gitStack.environmentId, {
 			action: 'convert_to_internal'

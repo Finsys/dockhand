@@ -105,15 +105,16 @@ export interface RestorePorts {
 	 *  restoreSecrets (opt-in, default on): write the stack's secrets carried in the
 	 *  snapshot into the target env's DB before redeploy so the stack comes up complete.
 	 *  restoredBinds: target and host source of each bind volume an in-place restore just
-	 *  wrote on the host; the redeploy leaves those binds alone. */
-	redeployStack(name: string, envId: number | null | undefined, destinationId: number, snapshotId: string, restoreSecrets?: boolean, restoredBinds?: { target: string; source: string }[]): Promise<void>;
+	 *  wrote on the host; the redeploy leaves those binds alone.
+	 *  keepGitLink (default on): a git stack stays bound to its repository; off unlinks it. */
+	redeployStack(name: string, envId: number | null | undefined, destinationId: number, snapshotId: string, restoreSecrets?: boolean, restoredBinds?: { target: string; source: string }[], keepGitLink?: boolean): Promise<void>;
 	/** Read the snapshot's stored restore metadata (typed SnapshotLayout), or null. */
 	readSnapshotMetadata(destinationId: number, snapshotId: string): Promise<SnapshotLayout | null>;
 	/** Write the snapshot's captured stack files (/volumes/__dockhand_stackdir__) into
 	 * Dockhand's LOCAL data dir at stacks/<envName>/<stackName>/ so Dockhand can
 	 * manage/redeploy the restored stack, even when the volume data restored to a
 	 * remote env. No-op (returns false) if the snapshot has no stack files. */
-	writeLocalStackFiles(destinationId: number, snapshotId: string, stackName: string, targetPath: string, overwrite: boolean, envId?: number | null): Promise<boolean>;
+	writeLocalStackFiles(destinationId: number, snapshotId: string, stackName: string, targetPath: string, overwrite: boolean, envId?: number | null, keepGitLink?: boolean): Promise<boolean>;
 	/** Resolve the canonical LOCAL managed stack dir (stacks/<envName>/<stackName>/) for a
 	 * target - where a clone's compose/.env is materialised so the restored stack is a normal
 	 * managed (internal) stack the UI can edit + redeploy. */
@@ -170,6 +171,9 @@ export interface RestoreJob {
 	 * false = bring the stack up without secrets (the operator re-enters them). Only
 	 * meaningful for a stack redeploy. */
 	restoreSecrets?: boolean;
+	/** Whether a restored git stack stays bound to its repository (default true). false
+	 * unlinks it, like a conversion to local. */
+	keepGitLink?: boolean;
 	/** New-location STACK restore only. When true, the snapshot's captured stack dir
 	 * (/volumes/__dockhand_stackdir__: compose/.env/config) is NOT restored - only the
 	 * volume data lands at targetPath. A data-only restore for when the operator already
@@ -322,7 +326,7 @@ export class RestoreService {
 			try {
 				const overwrite = job.mergeStackFiles !== true;
 				const stackTargetPath = await this.ports.stackDirFor(job.targetName, job.environmentId);
-				await this.ports.writeLocalStackFiles(job.destinationId, job.snapshotId, job.targetName, stackTargetPath, overwrite, job.environmentId);
+				await this.ports.writeLocalStackFiles(job.destinationId, job.snapshotId, job.targetName, stackTargetPath, overwrite, job.environmentId, job.keepGitLink ?? true);
 			} catch (e) {
 				console.log(`[restore] ${new Date().toISOString()} materialise stack files threw for "${job.targetName}": ${e instanceof Error ? e.message : String(e)}`);
 			}
@@ -381,7 +385,7 @@ export class RestoreService {
 					try {
 						const overwrite = job.mergeStackFiles !== true;
 						const stackTargetPath = await this.ports.stackDirFor(job.targetName, job.environmentId);
-						await this.ports.writeLocalStackFiles(job.destinationId, job.snapshotId, job.targetName, stackTargetPath, overwrite, job.environmentId);
+						await this.ports.writeLocalStackFiles(job.destinationId, job.snapshotId, job.targetName, stackTargetPath, overwrite, job.environmentId, job.keepGitLink ?? true);
 					} catch (e) {
 						console.log(`[restore] ${new Date().toISOString()} clone 'none' writeLocalStackFiles threw for "${job.targetName}": ${e instanceof Error ? e.message : String(e)}`);
 					}
@@ -790,7 +794,7 @@ export class RestoreService {
 					const restoredBinds = meta.volumes
 						.filter((v) => v.type === 'bind' && swapped.has(v.key ?? v.name) && typeof v.source === 'string')
 						.map((v) => ({ target: v.name, source: v.source as string }));
-					await this.ports.redeployStack(name, envId, job.destinationId, job.snapshotId, job.restoreSecrets ?? true, restoredBinds);
+					await this.ports.redeployStack(name, envId, job.destinationId, job.snapshotId, job.restoreSecrets ?? true, restoredBinds, job.keepGitLink ?? true);
 					return { action, ok: true };
 				}
 			}

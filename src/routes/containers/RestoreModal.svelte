@@ -7,7 +7,7 @@
 	import { countTargetsWithData, overwriteAckReachable, renamedVolumeBreaksRecreate } from '$lib/utils/restore-gate-core';
 	import { Label } from '$lib/components/ui/label';
 	import { Badge } from '$lib/components/ui/badge';
-	import { RotateCcw, AlertTriangle, Loader2, HardDrive, Folder, Clock, Play, CheckCircle2, XCircle, Server, PackagePlus, Ban, Rocket, Box, Layers, HelpCircle, Info, KeyRound, FileX } from 'lucide-svelte';
+	import { RotateCcw, AlertTriangle, Loader2, HardDrive, Folder, Clock, Play, CheckCircle2, XCircle, Server, PackagePlus, Ban, Rocket, Box, Layers, HelpCircle, Info, KeyRound, FileX, GitBranch } from 'lucide-svelte';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { toast } from 'svelte-sonner';
 	import { watchJob, readJobResponse } from '$lib/utils/sse-fetch';
@@ -103,6 +103,9 @@
 	// reproduce a working stack. Off = bring it up without secrets (re-enter by hand).
 	let sourceSecretKeys = $state<string[]>([]);
 	let restoreSecrets = $state(true);
+	// In-place restore of a git stack: keep it bound to its repository (default) or unlink it.
+	let isGitTarget = $state(false);
+	let keepGitLink = $state(true);
 	// New-location STACK restore option. skipStackFiles: restore only the volume DATA, not the
 	// captured compose/.env (the operator already has the compose). When NOT set, the stack files
 	// are restored AND materialised into Dockhand's managed stack dir so it can edit/redeploy.
@@ -145,6 +148,7 @@
 	// Offer the "restore secrets from this backup" toggle whenever this is a stack
 	// snapshot that actually carries secrets — same UI for in-place and cross-env.
 	const showSecretRestore = $derived(targetIsStack && sourceSecretKeys.length > 0);
+	const showGitLink = $derived(mode === 'in-place' && targetIsStack && isGitTarget);
 	// The chosen action as it reads inside a sentence ("..., then recreate container.").
 	// A message of its own, not the lowercased label: German nouns keep their capitals.
 	const postRestorePhrase = $derived(postRestoreOptions.find((o) => o.value === postRestore)?.phrase ?? '');
@@ -403,6 +407,12 @@
 				if (sourceEnvId == null) sourceEnvId = data.sourceEnvironmentId;
 			}
 			sourceSecretKeys = Array.isArray(data.sourceSecretKeys) ? data.sourceSecretKeys : [];
+			isGitTarget = false;
+			if (hasStackFiles && sourceEnvId != null) {
+				const gitRes = await fetch(`/api/git/stacks?env=${sourceEnvId}`);
+				const gitStacks = gitRes.ok ? await gitRes.json() : [];
+				isGitTarget = Array.isArray(gitStacks) && gitStacks.some((g: { stackName?: string }) => g.stackName === containerName);
+			}
 		} catch {
 			error = m.containers_restore_read_snapshot_failed();
 		} finally {
@@ -504,6 +514,7 @@
 					// when the toggle is shown and the user turned it off; otherwise the
 					// server default (restore them) applies.
 					restoreSecrets: showSecretRestore ? restoreSecrets : undefined,
+					keepGitLink: showGitLink ? keepGitLink : undefined,
 					confirmOverwrite: mode === 'in-place' ? confirmOverwrite : undefined,
 					// postRestore is sent for BOTH modes now (clone brings the target up).
 					postRestore,
@@ -712,8 +723,8 @@
 						</div>
 					{#if volumes.length === 0}
 						<p class="text-sm text-muted-foreground">{targetIsStack ? m.containers_restore_no_volumes_stack() : m.containers_restore_no_volumes_container()}</p>
-						{#if showSecretRestore || (mode === 'new-location' && targetIsStack && hasStackFiles)}
-							<div class="rounded border p-2">{@render secretRestoreBlock()}{@render stackRestoreOptions()}</div>
+						{#if showSecretRestore || showGitLink || (mode === 'new-location' && targetIsStack && hasStackFiles)}
+							<div class="rounded border p-2">{@render secretRestoreBlock()}{@render gitLinkBlock()}{@render stackRestoreOptions()}</div>
 						{/if}
 					{:else if mode === 'new-location'}
 						<!-- Clone mode: each selected volume maps to an editable DESTINATION on
@@ -764,7 +775,7 @@
 									<span>{m.containers_restore_recreate_rename_blocked()}</span>
 								</p>
 							{/if}
-							{@render secretRestoreBlock()}
+							{@render secretRestoreBlock()}{@render gitLinkBlock()}
 							{@render stackRestoreOptions()}
 						</div>
 					{:else}
@@ -788,7 +799,7 @@
 									</span>
 								</label>
 							{/each}
-							{@render secretRestoreBlock()}
+							{@render secretRestoreBlock()}{@render gitLinkBlock()}
 							{@render stackRestoreOptions()}
 						</div>
 					{/if}
@@ -957,6 +968,23 @@
 									</span>
 								</div>
 							{/if}
+						</div>
+					{/if}
+				{/snippet}
+				<!-- In-place restore of a git stack: keep it linked to its repository, or unlink it. -->
+				{#snippet gitLinkBlock()}
+					{#if showGitLink}
+						<div class={volumes.length > 0 || showSecretRestore ? 'mt-1.5 border-t pt-2' : ''}>
+							<label class="flex cursor-pointer items-start gap-2 text-sm">
+								<Checkbox bind:checked={keepGitLink} class="mt-0.5" />
+								<GitBranch class="h-4 w-4 shrink-0 translate-y-0.5 text-violet-500" />
+								<span>
+									{m.containers_restore_keep_git_link()}
+									<span class="block text-xs text-muted-foreground">
+										{keepGitLink ? m.containers_restore_keep_git_link_on() : m.containers_restore_keep_git_link_off()}
+									</span>
+								</span>
+							</label>
 						</div>
 					{/if}
 				{/snippet}
