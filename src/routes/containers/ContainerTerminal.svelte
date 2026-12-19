@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { onMount, onDestroy } from 'svelte';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import * as Select from '$lib/components/ui/select';
@@ -106,7 +107,7 @@
 
 		error = null;
 		const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-		let wsUrl = `${protocol}//${window.location.host}/api/containers/${containerId}/exec?shell=${encodeURIComponent(selectedShell)}&user=${encodeURIComponent(selectedUser)}`;
+		let wsUrl = `${protocol}//${window.location.host}${base}/api/containers/${containerId}/exec?shell=${encodeURIComponent(selectedShell)}&user=${encodeURIComponent(selectedUser)}`;
 		if (envId) {
 			wsUrl += `&envId=${envId}`;
 		}
@@ -177,7 +178,7 @@
 			user: selectedUser,
 			name: containerName
 		});
-		const url = `/terminal?container=${containerId}`;
+		const url = `${base}/terminal?container=${containerId}`;
 		window.open(url, `terminal_${containerId}`, 'width=900,height=600,resizable=yes,scrollbars=no');
 		handleClose();
 	}

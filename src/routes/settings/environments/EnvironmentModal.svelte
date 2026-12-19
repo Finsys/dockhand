@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { DEFAULT_GRYPE_IMAGE, DEFAULT_TRIVY_IMAGE, imageRepo } from '$lib/utils/scanner-images';
 	import { toast } from 'svelte-sonner';
 	import { readJobResponse } from '$lib/utils/sse-fetch';
@@ -1825,7 +1826,7 @@
 	function getConnectionUrl() {
 		const protocol = typeof window !== 'undefined' ? window.location.protocol : 'https:';
 		const host = typeof window !== 'undefined' ? window.location.host : 'your-dockhand-server';
-		return `${protocol === 'https:' ? 'wss' : 'ws'}://${host}/api/hawser/connect`;
+		return `${protocol === 'https:' ? 'wss' : 'ws'}://${host}${base}/api/hawser/connect`;
 	}
 
 </script>
@@ -3306,7 +3307,7 @@
 								<div class="p-3 rounded-md bg-muted/30 text-xs text-muted-foreground flex items-start gap-2 flex-shrink-0 mt-4">
 									<Info class="w-3.5 h-3.5 mt-0.5 shrink-0" />
 									{#if !$licenseStore.isEnterprise || $canAccess('notifications', 'create')}
-										<span>{m.envmodal_no_channels_created_before()} <a href="/settings?tab=notifications" class="text-primary hover:underline" onclick={onClose}>{m.envmodal_no_channels_created_link()}</a> {m.envmodal_no_channels_created_after()}</span>
+										<span>{m.envmodal_no_channels_created_before()} <a href="{base}/settings?tab=notifications" class="text-primary hover:underline" onclick={onClose}>{m.envmodal_no_channels_created_link()}</a> {m.envmodal_no_channels_created_after()}</span>
 									{:else}
 										<span>{m.envmodal_no_channels_created_contact_admin()}</span>
 									{/if}

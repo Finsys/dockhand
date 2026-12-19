@@ -10,6 +10,7 @@
  * The decision itself lives in `makeLocaleGetter` so it can be tested; this file
  * is only the wiring.
  */
+import { base } from '$app/paths';
 import { overwriteGetLocale } from '$lib/paraglide/runtime';
 import { LOCALE_STORAGE_KEY, makeLocaleGetter, restoreServerLocale } from '$lib/i18n/locale-preference';
 
@@ -19,6 +20,22 @@ const getLocale = makeLocaleGetter(
 );
 
 overwriteGetLocale(getLocale as never);
+
+// shortcut: prefixes root-relative fetch/EventSource URLs with the base path instead of editing ~390 call sites; Request objects and absolute URLs pass through unchanged.
+if (base) {
+	const withBase = <T>(url: T): T =>
+		typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') && !url.startsWith(base + '/')
+			? ((base + url) as T)
+			: url;
+	const nativeFetch = window.fetch;
+	window.fetch = (input, init) => nativeFetch(withBase(input), init);
+	const NativeEventSource = window.EventSource;
+	window.EventSource = class extends NativeEventSource {
+		constructor(url: string | URL, init?: EventSourceInit) {
+			super(withBase(url), init);
+		}
+	};
+}
 
 /** Before the app starts: bring back the language the server keeps for this user or install. */
 export async function init() {

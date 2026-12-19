@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { page } from '$app/stores';
+	import { base } from '$app/paths';
 	import { m } from '$lib/paraglide/messages.js';
 
-	let currentPath = $derived($page.url.pathname);
+	let currentPath = $derived($page.url.pathname.slice(base.length) || '/');
 
 	function isActive(path: string): boolean {
 		return currentPath === path;
@@ -13,7 +14,7 @@
 	<ul class="space-y-0.5 px-2">
 		<li>
 			<a
-				href="/"
+				href="{base}/"
 				class="flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-all duration-150 {isActive('/')
 					? 'bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-400 font-medium'
 					: 'text-gray-600 hover:bg-gray-50 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800/50 dark:hover:text-gray-200'}"
@@ -29,7 +30,7 @@
 		</li>
 		<li>
 			<a
-				href="/containers"
+				href="{base}/containers"
 				class="flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-all duration-150 {isActive(
 					'/containers'
 				)
@@ -47,7 +48,7 @@
 		</li>
 		<li>
 			<a
-				href="/stacks"
+				href="{base}/stacks"
 				class="flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-all duration-150 {isActive('/stacks')
 					? 'bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-400 font-medium'
 					: 'text-gray-600 hover:bg-gray-50 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800/50 dark:hover:text-gray-200'}"
@@ -69,7 +70,7 @@
 		</li>
 		<li>
 			<a
-				href="/images"
+				href="{base}/images"
 				class="flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-all duration-150 {isActive('/images')
 					? 'bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-400 font-medium'
 					: 'text-gray-600 hover:bg-gray-50 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800/50 dark:hover:text-gray-200'}"
@@ -89,7 +90,7 @@
 		</li>
 		<li>
 			<a
-				href="/logs"
+				href="{base}/logs"
 				class="flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-all duration-150 {isActive('/logs')
 					? 'bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-400 font-medium'
 					: 'text-gray-600 hover:bg-gray-50 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800/50 dark:hover:text-gray-200'}"

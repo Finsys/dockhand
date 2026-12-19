@@ -19,6 +19,7 @@ import { rmSync, readdirSync, existsSync } from 'fs';
 import { join } from 'path';
 import type { HandleServerError, Handle } from '@sveltejs/kit';
 import { redirect } from '@sveltejs/kit';
+import { base } from '$app/paths';
 import { sequence } from '@sveltejs/kit/hooks';
 import { startRssTracker, stopRssTracker, rssBeforeOp, rssAfterOp } from '$lib/server/rss-tracker';
 import { getClientIp } from '$lib/server/client-ip';
@@ -275,6 +276,10 @@ function isBearerRateLimited(ip: string): boolean {
 // True only for real static files. API routes are never static, even when a path
 // ends in an asset-like extension (a route parameter can), so they always go through
 // the normal request handling below.
+function appPath(pathname: string): string {
+	return base && pathname.startsWith(base) ? pathname.slice(base.length) || '/' : pathname;
+}
+
 function isStaticAsset(pathname: string): boolean {
 	if (pathname.startsWith('/api/')) return false;
 	return pathname.startsWith('/_app/') ||
@@ -289,8 +294,9 @@ function isStaticAsset(pathname: string): boolean {
 }
 
 const authHandle: Handle = async ({ event, resolve }) => {
+	const path = appPath(event.url.pathname);
 	// Skip auth for static assets
-	if (isStaticAsset(event.url.pathname)) {
+	if (isStaticAsset(path)) {
 		return resolve(event);
 	}
 
@@ -299,7 +305,7 @@ const authHandle: Handle = async ({ event, resolve }) => {
 	// endpoint 404 as if they don't exist. Single chokepoint so no endpoint can
 	// leak; delete this block to remove the gate.
 	if (!BACKUPS_ENABLED) {
-		const p = event.url.pathname;
+		const p = path;
 		if (p === '/backups' || p.startsWith('/backups/') || p.startsWith('/api/backup/')) {
 			return new Response('Not found', { status: 404 });
 		}
@@ -310,7 +316,7 @@ const authHandle: Handle = async ({ event, resolve }) => {
 	// never fires on a cold server render. Single chokepoint covers the spec
 	// endpoint and the Scalar viewer.
 	if (!API_DOCS_ENABLED) {
-		const p = event.url.pathname.replace(/\/$/, '');
+		const p = path.replace(/\/$/, '');
 		if (p === '/api/docs' || p === '/api/docs/ui') {
 			return new Response('Not found', { status: 404 });
 		}
@@ -335,7 +341,7 @@ const authHandle: Handle = async ({ event, resolve }) => {
 
 		// If no session, try Bearer token on API routes (and /metrics, which
 		// Prometheus scrapes with a Bearer token when app auth is enabled).
-		if (!user && (event.url.pathname.startsWith('/api/') || event.url.pathname === '/metrics')) {
+		if (!user && (path.startsWith('/api/') || path === '/metrics')) {
 			const authHeader = event.request.headers.get('authorization');
 			if (authHeader && authHeader.startsWith('Bearer dh_') && authHeader.length <= 207) {
 				const clientIp = getClientIp(event);
@@ -365,7 +371,7 @@ const authHandle: Handle = async ({ event, resolve }) => {
 		const ctx = { user, authEnabled: true, authMethod };
 
 		// Public paths don't require authentication
-		if (isPublicPath(event.url.pathname, METRICS_PUBLIC)) {
+		if (isPublicPath(path, METRICS_PUBLIC)) {
 			return requestContext.run(ctx, async () => compressResponse(event.request, await resolve(event)));
 		}
 
@@ -376,12 +382,12 @@ const authHandle: Handle = async ({ event, resolve }) => {
 			// goes through the normal authenticated path. Bounding this on any-user (not the
 			// Admin role) keeps it from reopening when accounts exist but no admin does.
 			const firstRunSetup = !(await hasAnyUser());
-			if (firstRunSetup && event.url.pathname === '/api/users' && event.request.method === 'POST') {
+			if (firstRunSetup && path === '/api/users' && event.request.method === 'POST') {
 				return requestContext.run(ctx, async () => compressResponse(event.request, await resolve(event)));
 			}
 
 			// /metrics returns a plain 401 (Prometheus scrape) — never a login redirect.
-			if (event.url.pathname === '/metrics') {
+			if (path === '/metrics') {
 				return new Response('Unauthorized', {
 					status: 401,
 					headers: { 'WWW-Authenticate': 'Bearer' }
@@ -389,7 +395,7 @@ const authHandle: Handle = async ({ event, resolve }) => {
 			}
 
 			// API routes return 401
-			if (event.url.pathname.startsWith('/api/')) {
+			if (path.startsWith('/api/')) {
 				return new Response(
 					JSON.stringify({ error: 'Unauthorized', message: 'Authentication required' }),
 					{
@@ -401,7 +407,7 @@ const authHandle: Handle = async ({ event, resolve }) => {
 
 			// UI routes redirect to login
 			const redirectUrl = encodeURIComponent(event.url.pathname + event.url.search);
-			redirect(307, `/login?redirect=${redirectUrl}`);
+			redirect(307, `${base}/login?redirect=${redirectUrl}`);
 		}
 
 		return requestContext.run(ctx, async () => compressResponse(event.request, await resolve(event)));
@@ -450,7 +456,7 @@ const csrfHandle: Handle = async ({ event, resolve }) => {
 			origin: headers.get('origin'),
 			secFetchSite: headers.get('sec-fetch-site'),
 			host: headers.get('host'),
-			isExemptPath: isCsrfExemptPath(event.url.pathname),
+			isExemptPath: isCsrfExemptPath(appPath(event.url.pathname)),
 			hasSessionCookie: !!event.cookies.get(SESSION_COOKIE),
 			hasBearerToken: /^bearer\s/i.test(headers.get('authorization') ?? ''),
 			trustedOrigins: CSRF_TRUSTED_ORIGINS,

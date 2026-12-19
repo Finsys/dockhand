@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { onMount } from 'svelte';
@@ -41,7 +42,10 @@
 	let passkeysOffered = $state(false);
 
 	// Get redirect URL from query params (validated path-relative only)
-	const redirectUrl = $derived(safeRedirectOrRoot($page.url.searchParams.get('redirect')));
+	const redirectUrl = $derived.by(() => {
+		const r = safeRedirectOrRoot($page.url.searchParams.get('redirect'));
+		return r === '/' ? `${base}/` : r;
+	});
 
 	// Get error from query params (from OIDC callback)
 	const urlError = $derived($page.url.searchParams.get('error'));
@@ -120,7 +124,7 @@
 			localRequested: $page.url.searchParams.get('local') === '1'
 		});
 		if (target) {
-			window.location.href = `${target}?redirect=${encodeURIComponent(redirectUrl)}`;
+			window.location.href = `${base}${target}?redirect=${encodeURIComponent(redirectUrl)}`;
 		}
 	});
 
@@ -162,7 +166,7 @@
 
 		try {
 			// Redirect to OIDC initiate endpoint with redirect URL
-			const initiateUrl = `${provider.initiateUrl}?redirect=${encodeURIComponent(redirectUrl)}`;
+			const initiateUrl = `${base}${provider.initiateUrl}?redirect=${encodeURIComponent(redirectUrl)}`;
 			window.location.href = initiateUrl;
 		} catch (e) {
 			error = m.login_error_sso_initiate();
@@ -216,7 +220,7 @@
 		<Card.Header class="space-y-1 text-center">
 			<div class="flex justify-center mb-4">
 				<img
-					src="/logo.svg"
+					src="{base}/logo.svg"
 					alt={m.sidebar_logo_alt()}
 					class="h-16 w-auto object-contain"
 				/>
