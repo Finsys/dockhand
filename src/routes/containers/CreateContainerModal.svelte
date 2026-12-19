@@ -5,6 +5,7 @@
 	import { Button } from '$lib/components/ui/button';
 	import { ArrowBigRight, Settings2, Shield, Loader2, Download, CheckCircle2, XCircle, ShieldCheck, ShieldAlert, ShieldX, AlertTriangle, X, Play } from 'lucide-svelte';
 	import { toast } from 'svelte-sonner';
+	import { primaryAddressFields } from '$lib/utils/primary-network-core';
 	import { environments } from '$lib/stores/environment';
 	import { fallbackEnv } from '$lib/stores/environment-scope';
 	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
@@ -104,6 +105,7 @@
 	// Networks
 	let selectedNetworks = $state<string[]>([]);
 	let networkConfigs = $state<Record<string, { ipv4Address: string; ipv6Address: string; aliases: string }>>({});
+	let primaryStaticIp = $state(false);
 	let macAddress = $state('');
 
 	// Auto-update settings
@@ -444,6 +446,7 @@
 					return selectedNetworks.length > 0 ? selectedNetworks : undefined;
 				})(),
 				networkConfigs: Object.keys(netConfigs).length > 0 ? netConfigs : undefined,
+				...primaryAddressFields('create', primaryStaticIp, networkConfigs[networkMode]),
 				macAddress: macAddress.trim() || undefined,
 				startAfterCreate,
 				user: containerUser.trim() || undefined,
@@ -745,6 +748,7 @@
 				bind:labels
 				bind:selectedNetworks
 				bind:networkConfigs
+				bind:primaryStaticIp
 				bind:macAddress
 				bind:containerUser
 				bind:privilegedMode

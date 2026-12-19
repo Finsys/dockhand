@@ -15,10 +15,10 @@ import type { RequestHandler } from './$types';
  *
  * @openapi
  * summary: Recreate a container with updated create-options (optionally re-pulling the image first), preserving its configuration (requires the 'create' permission)
- * description: The body carries the container create-options (image, name, env, ports, volumes, …) alongside the two control flags below; `repullImage` pulls the image before recreation and `startAfterUpdate` starts the new container once created.
+ * description: The body carries the container create-options (image, name, env, ports, volumes, …) alongside the two control flags below; `repullImage` pulls the image before recreation and `startAfterUpdate` starts the new container once created. A field left out keeps its current value; `null` clears it, so `networkIpv4Address: null` drops a static address on the primary network.
  * path: id:string! Container ID or name (from GET /api/containers)
  * query: env:integer! The target environment ID the container lives in (from GET /api/environments)
- * body: {image:string, name:string, repullImage:boolean, startAfterUpdate:boolean}
+ * body: {image:string, name:string, repullImage:boolean, startAfterUpdate:boolean, networkIpv4Address:string, networkIpv6Address:string}
  * body-example: {"image":"nginx:latest","name":"web","repullImage":true,"startAfterUpdate":true}
  * resp-200: {success:boolean!, id:string!, warnings:array<{status:string!, message:string!}>}
  * resp-200-example: {"success":true,"id":"3f4a1c2b9d8e"}

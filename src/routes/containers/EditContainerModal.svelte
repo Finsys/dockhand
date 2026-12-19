@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
+	import { primaryAddressFields } from '$lib/utils/primary-network-core';
 	import { trackedImageReference } from '$lib/utils/tracked-image';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
@@ -158,6 +159,7 @@
 	// Networks
 	let selectedNetworks = $state<string[]>([]);
 	let networkConfigs = $state<Record<string, { ipv4Address: string; ipv6Address: string; aliases: string }>>({});
+	let primaryStaticIp = $state(false);
 	let macAddress = $state('');
 
 	// User/Group
@@ -1120,6 +1122,7 @@
 						return selectedNetworks.length > 0 ? selectedNetworks : null;
 					})(),
 					networkConfigs: Object.keys(netConfigs).length > 0 ? netConfigs : null,
+				...primaryAddressFields('edit', primaryStaticIp, networkConfigs[networkMode]),
 					macAddress: macAddress.trim() || null,
 					startAfterUpdate,
 					repullImage,
@@ -1420,6 +1423,7 @@
 					bind:labels
 					bind:selectedNetworks
 					bind:networkConfigs
+					bind:primaryStaticIp
 					bind:macAddress
 					bind:containerUser
 					bind:privilegedMode
