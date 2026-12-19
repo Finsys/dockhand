@@ -13,6 +13,7 @@
 	import { parseEnvFileForForm } from '$lib/utils/env-file-values';
 	import { classifyMarker, isInlineProviderRef, resolvedRefVarNames } from '$lib/utils/invault-markers';
 	import { applyQuickFix, findingKey } from '$lib/utils/compose-quick-fix';
+	import { classifyComposeLoad } from '$lib/utils/stack-compose-load-core';
 	import { Layers, Save, Play, Code, GitGraph, GitBranch, GitCommitHorizontal, Github, Loader2, AlertCircle, X, Sun, Moon, TriangleAlert, GripVertical, GripHorizontal, FolderOpen, Copy, Check, XCircle, MapPin, ArrowRight, ArrowDown, Info, Box, FolderSync, Archive, ListChecks, History, ChevronDown, EllipsisVertical } from 'lucide-svelte';
 	import ComposeValidatePanel from './ComposeValidatePanel.svelte';
 	import BackupPanel from '../containers/BackupPanel.svelte';
@@ -52,6 +53,7 @@
 	import RedeployPopover from './RedeployPopover.svelte';
 	import { hasBuildSection as detectBuildSection } from '$lib/utils/compose-build-detect';
 	import { m } from '$lib/paraglide/messages.js';
+	import { gitStackDeployedEnvVars } from '$lib/env-merge';
 
 
 	// localStorage key for persisted split ratio
@@ -182,6 +184,8 @@
 	let savingWithRestart = $state(false); // Track which save action is in progress
 	let error = $state<string | null>(null);
 	let loadError = $state<string | null>(null);
+	// The stored compose path whose file could not be read, shown with the load error.
+	let loadErrorPath = $state<string | null>(null);
 	let errors = $state<{ stackName?: string; compose?: string }>({});
 	let composeContent = $state('');
 	// Whether the current compose content declares a build: section for any service --
@@ -1454,6 +1458,7 @@
 
 		loading = true;
 		loadError = null;
+		loadErrorPath = null;
 		error = null;
 		needsFileLocation = false;
 
@@ -1462,15 +1467,17 @@
 
 			// Load compose file
 			const response = await fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(stackName)}/compose`, envId));
-			const data = await response.json();
+			// An error body that is not JSON (a proxy's HTML page) falls to the generic message.
+			const data = response.ok ? await response.json() : await response.json().catch(() => null);
 
-			if (!response.ok) {
+			const load = classifyComposeLoad(response.ok, data);
+			if (load.kind !== 'loaded') {
 				// Check if this stack needs file location selection
-				if (data.needsFileLocation) {
+				if (load.kind === 'needsLocation') {
 					needsFileLocation = true;
 					// Initialize paths from response (may have suggested paths)
-					workingComposePath = data.composePath || '';
-					workingEnvPath = data.envPath || '';
+					workingComposePath = load.composePath;
+					workingEnvPath = load.envPath;
 					// Show empty editors - user can browse for files
 					composeContent = '';
 					rawEnvContent = '';
@@ -1529,7 +1536,8 @@
 					}
 					return;
 				}
-				throw new Error((typeof data.error === 'string' ? data.error : data.message) || 'Failed to load compose file');
+				loadErrorPath = load.composePath;
+				throw new Error(load.message || m.stacks_modal_load_compose_failed());
 			}
 
 			composeContent = data.content;
@@ -1584,6 +1592,11 @@
 			if (rawEnvResponse.ok) {
 				const rawEnvData = await rawEnvResponse.json();
 				loadedRawContent = rawEnvData.content || '';
+				// A git stack's additional env file: show what the deploy applies, in its order.
+				if (readonly && rawEnvData.additionalContent) {
+					loadedVars = gitStackDeployedEnvVars(loadedRawContent, rawEnvData.additionalContent, loadedVars);
+					loadedRawContent = '';
+				}
 			}
 
 			// Pass data directly to syncAfterLoad - no tick() needed
@@ -2068,6 +2081,7 @@
 		newStackName = '';
 		error = null;
 		loadError = null;
+		loadErrorPath = null;
 		rawEnvContent = '';
 		errors = {};
 		formIcon = null;
@@ -2440,6 +2454,19 @@
 					<div class="flex items-center gap-3 text-zinc-400 dark:text-zinc-500">
 						<Loader2 class="w-5 h-5 animate-spin" />
 						<span>{m.stacks_modal_loading_compose()}</span>
+					</div>
+				</div>
+			{:else if mode === 'edit' && loadError && (activeTab === 'editor' || activeTab === 'graph')}
+				<div class="flex-1 flex items-center justify-center p-6" data-testid="stack-compose-load-error">
+					<div class="text-center max-w-xl">
+						<div class="w-12 h-12 rounded-full bg-amber-500/10 flex items-center justify-center mx-auto mb-4">
+							<AlertCircle class="w-6 h-6 text-amber-500" />
+						</div>
+						<h3 class="text-lg font-medium mb-2">{m.stacks_modal_load_compose_failed()}</h3>
+						<p class="text-sm text-zinc-500 dark:text-zinc-400 break-words">{loadError}</p>
+						{#if loadErrorPath && !loadError.includes(loadErrorPath)}
+							<code class="mt-2 block text-xs text-zinc-500 break-all">{loadErrorPath}</code>
+						{/if}
 					</div>
 				</div>
 			{:else}
@@ -2912,7 +2939,7 @@
 					</div>
 				{:else if !readonly}
 					<!-- Edit mode buttons -->
-					<Button variant="outline" class="min-w-24" onclick={() => handleSave(false)} disabled={saving || loading || (needsFileLocation && !workingComposePath.trim())}>
+					<Button variant="outline" class="min-w-24" onclick={() => handleSave(false)} disabled={saving || loading || (needsFileLocation && !workingComposePath.trim()) || !!loadError}>
 						{#if saving && !savingWithRestart}
 							<Loader2 class="w-4 h-4 animate-spin" />
 							{m.stacks_modal_saving()}
@@ -2926,7 +2953,7 @@
 						<Button
 							class="min-w-36 rounded-r-none"
 							onclick={() => handleSave(true, undefined, false, saveRedeployDefaults)}
-							disabled={ownStack || saving || loading || (needsFileLocation && !workingComposePath.trim())}
+							disabled={ownStack || saving || loading || (needsFileLocation && !workingComposePath.trim()) || !!loadError}
 						>
 							{#if saving && savingWithRestart}
 								<Loader2 class="w-4 h-4 animate-spin" />
@@ -2939,7 +2966,7 @@
 						<RedeployPopover
 							{stackName}
 							envId={activeEnvId}
-							disabled={ownStack || saving || loading || (needsFileLocation && !workingComposePath.trim())}
+							disabled={ownStack || saving || loading || (needsFileLocation && !workingComposePath.trim()) || !!loadError}
 							triggerVariant="chevron"
 							defaultPull={saveRedeployDefaults.pull}
 							defaultBuild={saveRedeployDefaults.build}
