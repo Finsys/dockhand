@@ -30,4 +30,14 @@ describe('stripRefs (RSS plain-text)', () => {
 	test('strips a bare inline #N mid-sentence', () => {
 		expect(stripRefs('fixes the #876 regression in tag listing')).toBe('fixes the regression in tag listing');
 	});
+
+	test('strips a trailing docs#section link', () => {
+		expect(stripRefs('browse the Docker Hardened Images catalog docs#docker-hardened-images'))
+			.toBe('browse the Docker Hardened Images catalog');
+	});
+
+	test('strips docs# alongside a GitHub ref', () => {
+		expect(stripRefs('new hardened image status filter (docs#docker-hardened-images, #1942)'))
+			.toBe('new hardened image status filter');
+	});
 });

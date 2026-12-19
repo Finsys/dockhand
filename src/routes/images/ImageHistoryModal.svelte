@@ -4,8 +4,10 @@
 	import { Button } from '$lib/components/ui/button';
 	import { Layers } from 'lucide-svelte';
 	import ImageLayersView from './ImageLayersView.svelte';
+	import DhiInfoPanel from '$lib/components/DhiInfoPanel.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { splitAtName } from '$lib/i18n/split';
+	import type { DhiInfo } from '$lib/utils/dhi-core';
 
 	interface Props {
 		open: boolean;
@@ -13,9 +15,11 @@
 		imageName?: string;
 		/** The environment the image lives in; falls back to the current one. */
 		envId?: number | null;
+		/** Docker Hardened Image metadata for this image, when it is a DHI (else null). */
+		dhi?: DhiInfo | null;
 	}
 
-	let { open = $bindable(), imageId, imageName, envId = null }: Props = $props();
+	let { open = $bindable(), imageId, imageName, envId = null, dhi = null }: Props = $props();
 </script>
 
 <Dialog.Root bind:open>
@@ -29,6 +33,9 @@
 		</Dialog.Header>
 
 		<div class="flex-1 overflow-auto space-y-4 pr-2">
+			{#if dhi}
+				<DhiInfoPanel info={dhi} />
+			{/if}
 			<ImageLayersView
 				imageId={imageId}
 				imageName={imageName}

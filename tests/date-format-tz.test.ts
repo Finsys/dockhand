@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { currentDateInTimezone, dayBoundaryToUtcISO, parseTimestamp, buildFormatters, formatDatePartWith, formatTimePartWith } from '../src/lib/utils/date-format';
+import { currentDateInTimezone, dayBoundaryToUtcISO, parseTimestamp, buildFormatters, formatDatePartWith, formatTimePartWith, formatCalendarDate } from '../src/lib/utils/date-format';
 
 // Activity/audit date filters treat 'YYYY-MM-DD' as a calendar day in the
 // configured display timezone; these helpers turn that into UTC instants
@@ -148,6 +148,34 @@ describe('parseTimestamp', () => {
 
 // A single unparseable timestamp must degrade to a placeholder, not throw
 // RangeError out of Intl.formatToParts and blank the whole list (#1183 follow-up).
+// A bare YYYY-MM-DD calendar date (e.g. a DHI end-of-life date) must render the SAME day in
+// every timezone - it has no wall-clock instant. formatCalendarDate reorders the raw parts
+// per the user's dateFormat and NEVER builds a Date, so there is no instant to re-zone and
+// the shown day cannot shift (the bug it replaces anchored the string to midnight and re-zoned).
+describe('formatCalendarDate - timezone-free calendar date', () => {
+	test('reorders the parts per each dateFormat without touching the day', () => {
+		expect(formatCalendarDate('2026-01-15', 'DD.MM.YYYY')).toBe('15.01.2026');
+		expect(formatCalendarDate('2026-01-15', 'MM/DD/YYYY')).toBe('01/15/2026');
+		expect(formatCalendarDate('2026-01-15', 'DD/MM/YYYY')).toBe('15/01/2026');
+		expect(formatCalendarDate('2026-01-15', 'YYYY-MM-DD')).toBe('2026-01-15');
+	});
+
+	test('the day never shifts - the 15th stays the 15th (no UTC re-zone off-by-one)', () => {
+		// This is the whole point of the fix: no Date instant, so no timezone can move the day.
+		for (const fmt of ['DD.MM.YYYY', 'MM/DD/YYYY', 'DD/MM/YYYY', 'YYYY-MM-DD'] as const) {
+			expect(formatCalendarDate('2026-01-15', fmt)).toContain('15');
+			expect(formatCalendarDate('2026-12-31', fmt)).toContain('31');
+			expect(formatCalendarDate('2026-01-01', fmt)).toContain('01');
+		}
+	});
+
+	test('returns empty string for a blank, malformed, or non-date value', () => {
+		for (const bad of ['', '   ', 'soon', '2026/01/15', '20260115', '2026-1-5', null, undefined]) {
+			expect(formatCalendarDate(bad, 'DD.MM.YYYY')).toBe('');
+		}
+	});
+});
+
 describe('formatters survive Invalid Date', () => {
 	const { date, time } = buildFormatters('UTC');
 	for (const junk of [null, undefined, '', 'not-a-date', '2026-13-99', NaN]) {

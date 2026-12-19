@@ -163,6 +163,15 @@ const LABELS: Record<GridId, Record<string, Text>> = {
 		duration: () => m.gridcol_duration(),
 		trigger: () => m.gridcol_trigger(),
 		summary: () => m.gridcol_summary()
+	},
+	dhiCatalog: {
+		image: () => m.dhi_col_image(),
+		description: () => m.dhi_col_description(),
+		// FIPS / STIG / ELS are acronyms, not translated.
+		fips: () => 'FIPS',
+		stig: () => 'STIG',
+		els: () => 'ELS',
+		pulls: () => m.dhi_col_pulls()
 	}
 };
 

@@ -100,6 +100,29 @@ export function formatDatePartWith(d: Date, dateFormatter: Intl.DateTimeFormat, 
 	}
 }
 
+/**
+ * Format a bare `YYYY-MM-DD` CALENDAR date per the user's dateFormat, WITHOUT a Date or a
+ * timezone. A calendar date (e.g. an end-of-life date) has no wall-clock instant, so routing
+ * it through a Date + timezone formatter shifts the day whenever the system and configured
+ * timezones differ. This reorders the raw parts instead. Returns '' for a non-YYYY-MM-DD input.
+ */
+export function formatCalendarDate(ymd: string | undefined | null, dateFormat: DateFormat): string {
+	const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd ?? '');
+	if (!m) return '';
+	const [, year, month, day] = m;
+	switch (dateFormat) {
+		case 'MM/DD/YYYY':
+			return `${month}/${day}/${year}`;
+		case 'DD/MM/YYYY':
+			return `${day}/${month}/${year}`;
+		case 'YYYY-MM-DD':
+			return `${year}-${month}-${day}`;
+		case 'DD.MM.YYYY':
+		default:
+			return `${day}.${month}.${year}`;
+	}
+}
+
 export function formatTimePartWith(
 	d: Date,
 	timeFormatter: Intl.DateTimeFormat,

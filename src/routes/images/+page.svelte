@@ -27,7 +27,7 @@
 	import * as Dialog from '$lib/components/ui/dialog';
 	import * as Select from '$lib/components/ui/select';
 	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import { Trash2, Upload, RefreshCw, Play, Layers, Server, ShieldCheck, ShieldAlert, Shield, ShieldQuestion, CheckSquare, SquareMinus, Square, Tag, Check, XCircle, Icon, AlertTriangle, X, Images, Copy, Download, ChevronRight, ChevronDown, Loader2, ArrowUp, ArrowDown, ArrowUpDown, CircleDashed, CircleDot, Circle, Filter, FileJson, FileSpreadsheet, ShieldPlus } from 'lucide-svelte';
+	import { Trash2, Upload, RefreshCw, Play, Layers, Server, ShieldCheck, ShieldAlert, ShieldX, Shield, ShieldQuestion, CheckSquare, SquareMinus, Square, Tag, Check, XCircle, Icon, AlertTriangle, X, Images, Copy, Download, ChevronRight, ChevronDown, Loader2, ArrowUp, ArrowDown, ArrowUpDown, CircleDashed, CircleDot, Circle, Filter, FileJson, FileSpreadsheet, ShieldPlus } from 'lucide-svelte';
 	import { broom, whale } from '@lucide/lab';
 	import { formatBytes } from '$lib/utils/format';
 	import { prunedImageCount } from '$lib/utils/pruned-image-count';
@@ -42,6 +42,8 @@
 	import PruneBuildCachePopover from './PruneBuildCachePopover.svelte';
 	import ImagePullModal from '$lib/components/ImagePullModal.svelte';
 	import EnvironmentIcon from '$lib/components/EnvironmentIcon.svelte';
+	import DhiStatusBadge from '$lib/components/DhiStatusBadge.svelte';
+	import { dhiInfo as readDhiInfo, worstDhiStatus, pickDhiInfoForStatus, matchesDhiFilter, type DhiInfo, type DhiStatus, type DhiFilter } from '$lib/utils/dhi-core';
 	import type { ImageInfo } from '$lib/types';
 	import { batchItemKey, type BatchItem } from '$lib/utils/batch-groups-core';
 	import { currentEnvironment, environments, appendEnvParam, clearStaleEnvironment } from '$lib/stores/environment';
@@ -56,7 +58,7 @@
 	import CreateContainerModal from '../containers/CreateContainerModal.svelte';
 	import { onDockerEvent, onScopedDockerEvents, isImageListChange } from '$lib/stores/events';
 	import { canAccess } from '$lib/stores/auth';
-	import { formatDate, appSettings } from '$lib/stores/settings';
+	import { formatDate, formatCalendarDate, appSettings } from '$lib/stores/settings';
 	import { readJobResponse } from '$lib/utils/sse-fetch';
 	import { EmptyState, NoEnvironment } from '$lib/components/ui/empty-state';
 	import TabbedPageHeader from '$lib/components/TabbedPageHeader.svelte';
@@ -97,12 +99,22 @@
 			size: number;
 			created: number;
 			containers: number;
+			/** Docker Hardened Image status for this tag's image, and the info behind it. */
+			dhiStatus: DhiStatus;
+			dhiInfo: DhiInfo | null;
 		}>;
 		totalSize: number;
 		latestCreated: number;
 		/** Selection keys of the group's images: the image id, env-qualified in the multi view. */
 		imageIds: Set<string>;
 		containers: number;
+		/** Docker Hardened Image info per contributing image (null when not hardened), used to
+		 * derive the row's worst status + the badge tooltip. */
+		dhiInfos: Array<DhiInfo | null>;
+		/** The worst DHI status across the group's tags (finalized after the group is built). */
+		dhiStatus: DhiStatus;
+		/** The DHI info backing dhiStatus (the most serious tag), for the badge tooltip. */
+		dhiInfo: DhiInfo | null;
 	}
 
 	// Check if a registry is Docker Hub
@@ -233,6 +245,7 @@
 	let showHistoryModal = $state(false);
 	let historyImageId = $state('');
 	let historyImageName = $state('');
+	let historyDhi = $state<DhiInfo | null>(null);
 
 	// Scan modal state
 	let showScanModal = $state(false);
@@ -396,6 +409,10 @@
 	type UsageFilter = 'all' | 'in-use' | 'unused' | 'some-unused';
 	let usageFilter = $state<UsageFilter>('all');
 
+	// Docker Hardened Image filter: 'all' plus the four DHI states (a row matches by its
+	// worst-across-tags status).
+	let dhiFilter = $state<DhiFilter>('all');
+
 	// Expanded rows state
 	let expandedRepos = $state<Set<string>>(new Set());
 
@@ -518,10 +535,16 @@
 			totalSize: 0,
 			latestCreated: 0,
 			imageIds: new Set(),
-			containers: 0
+			containers: 0,
+			dhiInfos: [],
+			dhiStatus: 'not_hardened',
+			dhiInfo: null
 		});
 
 		for (const image of images) {
+			// DHI status for this image, computed once and shared by the group + every tag it owns.
+			const imgDhi = readDhiInfo(image.labels, new Date());
+			const imgDhiStatus = worstDhiStatus([imgDhi]);
 			if (image.tags.length === 0) {
 				// Handle untagged images - try to extract repo name from RepoDigests
 				let repoName = '<none>';
@@ -547,10 +570,13 @@
 					digestShort: shortDigest(repoName, image.repoDigests),
 					size: image.size,
 					created: image.created,
-					containers: image.containers
+					containers: image.containers,
+					dhiStatus: imgDhiStatus,
+					dhiInfo: imgDhi
 				});
 				group.totalSize = Math.max(group.totalSize, image.size);
 				group.latestCreated = Math.max(group.latestCreated, image.created);
+				group.dhiInfos.push(imgDhi);
 				group.imageIds.add(imgKey(image));
 				group.containers += image.containers;
 			} else {
@@ -575,14 +601,17 @@
 							digestShort: shortDigest(fullTag, image.repoDigests),
 							size: image.size,
 							created: image.created,
-							containers: image.containers
+							containers: image.containers,
+							dhiStatus: imgDhiStatus,
+							dhiInfo: imgDhi
 						});
 					}
 					group.totalSize = Math.max(group.totalSize, image.size);
 					group.latestCreated = Math.max(group.latestCreated, image.created);
-					// Only add containers count once per unique image ID
+					// Only add containers count + DHI info once per unique image ID
 					if (!group.imageIds.has(imgKey(image))) {
 						group.containers += image.containers;
+						group.dhiInfos.push(imgDhi);
 					}
 					group.imageIds.add(imgKey(image));
 				}
@@ -595,6 +624,9 @@
 				const cmp = b.created - a.created;
 				return cmp !== 0 ? cmp : a.tag.localeCompare(b.tag);
 			});
+			// Finalize the row's DHI status: the worst across its tags, and the info backing it.
+			group.dhiStatus = worstDhiStatus(group.dhiInfos);
+			group.dhiInfo = pickDhiInfoForStatus(group.dhiInfos, group.dhiStatus);
 		}
 
 		return Array.from(groups.values());
@@ -621,6 +653,11 @@
 				const someUnused = group.tags.length > 1 && group.tags.some(t => t.containers === 0);
 				return fullyUnused || someUnused;
 			});
+		}
+
+		// Apply Docker Hardened Image filter (by the row's worst-across-tags status).
+		if (dhiFilter !== 'all') {
+			filtered = filtered.filter(group => matchesDhiFilter(group.dhiStatus, dhiFilter));
 		}
 
 		// Apply search filter
@@ -1092,9 +1129,10 @@
 		showRunModal = true;
 	}
 
-	function openHistoryModal(imageId: string, imageName: string, env: number | null = multi ? null : envId) {
+	function openHistoryModal(imageId: string, imageName: string, env: number | null = multi ? null : envId, dhi: DhiInfo | null = null) {
 		historyImageId = imageId;
 		historyImageName = imageName;
+		historyDhi = dhi;
 		actionEnvId = env;
 		showHistoryModal = true;
 	}
@@ -1188,7 +1226,7 @@
 					label: m.nav_images(),
 					icon: Images,
 					count: activeTab === 'images' ? sortedGroups.length : groupedImages.length,
-					total: activeTab === 'images' && (searchQuery || usageFilter !== 'all') && sortedGroups.length !== groupedImages.length ? groupedImages.length : undefined,
+					total: activeTab === 'images' && (searchQuery || usageFilter !== 'all' || dhiFilter !== 'all') && sortedGroups.length !== groupedImages.length ? groupedImages.length : undefined,
 					showConnection: true
 				},
 				{
@@ -1238,6 +1276,48 @@
 					<Select.Item value="unused">
 						<Circle class="w-4 h-4 mr-2 text-muted-foreground" />
 						{m.images_list_unused()}
+					</Select.Item>
+				</Select.Content>
+			</Select.Root>
+			<Select.Root type="single" bind:value={dhiFilter}>
+				<Select.Trigger size="sm" class="w-44 text-sm whitespace-nowrap">
+					{#if dhiFilter === 'hardened'}
+						<ShieldCheck class="w-3.5 h-3.5 mr-1.5 text-emerald-500 shrink-0" />
+						<span class="truncate">{m.dhi_hardened()}</span>
+					{:else if dhiFilter === 'ending_soon'}
+						<ShieldAlert class="w-3.5 h-3.5 mr-1.5 text-amber-500 shrink-0" />
+						<span class="truncate">{m.dhi_ending_soon()}</span>
+					{:else if dhiFilter === 'end_of_life'}
+						<ShieldX class="w-3.5 h-3.5 mr-1.5 text-red-500 shrink-0" />
+						<span class="truncate">{m.dhi_end_of_life()}</span>
+					{:else if dhiFilter === 'not_hardened'}
+						<Shield class="w-3.5 h-3.5 mr-1.5 text-muted-foreground shrink-0" />
+						<span class="truncate">{m.dhi_not_hardened()}</span>
+					{:else}
+						<Shield class="w-3.5 h-3.5 mr-1.5 text-muted-foreground shrink-0" />
+						<span class="truncate text-muted-foreground">{m.dhi_filter_trigger()}</span>
+					{/if}
+				</Select.Trigger>
+				<Select.Content>
+					<Select.Item value="all">
+						<Shield class="w-4 h-4 mr-2 text-muted-foreground" />
+						{m.dhi_filter_all()}
+					</Select.Item>
+					<Select.Item value="hardened">
+						<ShieldCheck class="w-4 h-4 mr-2 text-emerald-500" />
+						{m.dhi_hardened()}
+					</Select.Item>
+					<Select.Item value="ending_soon">
+						<ShieldAlert class="w-4 h-4 mr-2 text-amber-500" />
+						{m.dhi_ending_soon()}
+					</Select.Item>
+					<Select.Item value="end_of_life">
+						<ShieldX class="w-4 h-4 mr-2 text-red-500" />
+						{m.dhi_end_of_life()}
+					</Select.Item>
+					<Select.Item value="not_hardened">
+						<Shield class="w-4 h-4 mr-2 text-muted-foreground" />
+						{m.dhi_not_hardened()}
 					</Select.Item>
 				</Select.Content>
 			</Select.Root>
@@ -1446,7 +1526,7 @@
 			data={sortedGroups}
 			keyField={multi ? 'rowKey' : 'repoName'}
 			gridId="images"
-			virtualizeAbove={100}
+			virtualizeAbove={200}
 			loading={loading}
 			expandable
 			bind:expandedKeys={expandedRepos}
@@ -1548,6 +1628,7 @@
 						<span class="text-xs truncate" title={group.repoName}>
 							{group.repoName === '<none>' ? m.images_list_untagged_repo() : group.repoName}
 						</span>
+						<DhiStatusBadge status={group.dhiStatus} info={group.dhiInfo} />
 						{#if group.tags.length === 1}
 							<span class="text-2xs px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground font-medium">
 								{group.tags[0].tag}
@@ -1667,6 +1748,24 @@
 								<span class="text-muted-foreground">{formatSize(tagInfo.size)}</span>
 							{:else if column.id === 'created'}
 								<span class="text-muted-foreground">{formatImageDate(tagInfo.created)}</span>
+							{:else if column.id === 'dhi'}
+								{#if tagInfo.dhiStatus === 'not_hardened'}
+									<span class="text-muted-foreground/50">—</span>
+								{:else}
+									<div class="flex items-center gap-1.5">
+										<DhiStatusBadge status={tagInfo.dhiStatus} info={tagInfo.dhiInfo} />
+										<span class="text-2xs text-muted-foreground">
+											{tagInfo.dhiStatus === 'end_of_life' ? m.dhi_end_of_life() : tagInfo.dhiStatus === 'ending_soon' ? m.dhi_ending_soon() : m.dhi_hardened()}
+										</span>
+									</div>
+								{/if}
+							{:else if column.id === 'dhiEol'}
+								{@const eolText = formatCalendarDate(tagInfo.dhiInfo?.endOfLifeDate)}
+								{#if eolText}
+									<span class="text-2xs {tagInfo.dhiStatus === 'end_of_life' ? 'text-red-500' : 'text-muted-foreground'}">{eolText}</span>
+								{:else}
+									<span class="text-muted-foreground/50">—</span>
+								{/if}
 							{:else if column.id === 'used'}
 								{#if tagInfo.containers > 0}
 									<a
@@ -1688,7 +1787,7 @@
 									{#if $canAccess('images', 'inspect')}
 									<button
 										type="button"
-										onclick={() => openHistoryModal(tagInfo.imageId, tagInfo.fullRef, envOfGroup(group))}
+										onclick={() => openHistoryModal(tagInfo.imageId, tagInfo.fullRef, envOfGroup(group), tagInfo.dhiInfo)}
 										title={m.images_list_view_layers()}
 										class="p-1 rounded hover:bg-muted transition-colors cursor-pointer"
 									>
@@ -1834,6 +1933,7 @@
 	imageId={historyImageId}
 	imageName={historyImageName}
 	envId={multi ? actionEnvId : envId}
+	dhi={historyDhi}
 />
 
 <!-- Create Container Modal -->

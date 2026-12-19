@@ -24,6 +24,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
+import { shouldSeedDhiRegistry, DHI_REGISTRY_NAME, DHI_REGISTRY_URL } from '../../utils/dhi-registry';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -707,6 +708,17 @@ async function seedDatabase(): Promise<void> {
 			isDefault: true
 		});
 		logStep('Created Docker Hub registry');
+	}
+
+	// Docker Hardened Images: offered once, on new and existing installs.
+	const dhiOffered = (await db.select().from(schema.settings).where(eq(schema.settings.key, 'dhi_registry_offered'))).length > 0;
+	if (shouldSeedDhiRegistry(dhiOffered, await db.select().from(schema.registries))) {
+		// Several instances on one database may start together; the loser's insert is a no-op.
+		await db.insert(schema.registries).values({ name: DHI_REGISTRY_NAME, url: DHI_REGISTRY_URL }).onConflictDoNothing();
+		logStep('Created Docker Hardened Images registry');
+	}
+	if (!dhiOffered) {
+		await db.insert(schema.settings).values({ key: 'dhi_registry_offered', value: 'true' }).onConflictDoNothing();
 	}
 
 	// Create default auth settings if none exist

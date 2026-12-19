@@ -58,6 +58,9 @@ export const imageTagColumns: ColumnConfig[] = [
 	{ id: 'id', label: 'ID', width: 120, minWidth: 80 },
 	{ id: 'size', label: 'Size', width: 80, minWidth: 60 },
 	{ id: 'created', label: 'Created', width: 140, minWidth: 100 },
+	// Docker Hardened Image status + end-of-life date; blank for non-hardened tags.
+	{ id: 'dhi', label: 'Hardened', width: 120, minWidth: 90 },
+	{ id: 'dhiEol', label: 'Support ends', width: 130, minWidth: 100 },
 	{ id: 'used', label: 'Used by', width: 100, minWidth: 70 },
 	{ id: 'actions', label: '', fixed: 'end', width: 200, minWidth: 120, resizable: true }
 ];
@@ -238,6 +241,17 @@ export const deployColumns: ColumnConfig[] = [
 ];
 
 // Map of grid ID to column definitions
+// Docker Hardened Images catalog grid (the DHI browser in the Registry view).
+export const dhiCatalogColumns: ColumnConfig[] = [
+	{ id: 'expand', label: '', fixed: 'start', width: 24, resizable: false },
+	{ id: 'image', label: 'Image', sortable: true, sortField: 'name', width: 340, minWidth: 110 },
+	{ id: 'description', label: 'Description', width: 300, minWidth: 160, grow: true },
+	{ id: 'fips', label: 'FIPS', sortable: true, sortField: 'fips', width: 70, minWidth: 56, align: 'center' },
+	{ id: 'stig', label: 'STIG', sortable: true, sortField: 'stig', width: 70, minWidth: 56, align: 'center' },
+	{ id: 'els', label: 'ELS', sortable: true, sortField: 'els', width: 70, minWidth: 56, align: 'center' },
+	{ id: 'pulls', label: 'Pulls', sortable: true, sortField: 'pulls', width: 90, minWidth: 70, align: 'right' }
+];
+
 export const gridColumnConfigs: Record<GridId, ColumnConfig[]> = {
 	containers: containerColumns,
 	images: imageColumns,
@@ -253,7 +267,8 @@ export const gridColumnConfigs: Record<GridId, ColumnConfig[]> = {
 	backups: backupColumns,
 	repoSnapshots: repoSnapshotColumns,
 	vulnerabilities: vulnerabilityColumns,
-	deploys: deployColumns
+	deploys: deployColumns,
+	dhiCatalog: dhiCatalogColumns
 };
 
 // Get configurable columns (not fixed)
