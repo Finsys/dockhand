@@ -6,6 +6,7 @@
  */
 
 import type { SecretProviderConfig, SecretProviderType } from './secretproviders/shared';
+import { userPreferenceWhere, type UserPreferenceIdentifier } from './user-preference-where';
 import { normalizeColor, type Tag, type TagColor } from '$lib/utils/tags-core';
 import { passkeysEnabledFromSetting } from '$lib/utils/passkey-availability';
 import { pinnedDigestReportEnabledFromSetting } from '$lib/utils/pinned-digest-report';
@@ -4431,11 +4432,7 @@ export interface GridItem {
 // USER PREFERENCES OPERATIONS (unified key-value store)
 // =============================================================================
 
-export interface UserPreferenceIdentifier {
-	userId?: number | null; // NULL = shared (free edition)
-	environmentId?: number | null; // NULL = global preference
-	key: string;
-}
+export type { UserPreferenceIdentifier } from './user-preference-where';
 
 /**
  * Get a user preference value
@@ -4443,23 +4440,7 @@ export interface UserPreferenceIdentifier {
 export async function getUserPreference<T>(
 	identifier: UserPreferenceIdentifier
 ): Promise<T | null> {
-	const { userId, environmentId, key } = identifier;
-
-	let query = db.select().from(userPreferences).where(eq(userPreferences.key, key));
-
-	if (userId) {
-		query = query.where(eq(userPreferences.userId, userId));
-	} else {
-		query = query.where(isNull(userPreferences.userId));
-	}
-
-	if (environmentId) {
-		query = query.where(eq(userPreferences.environmentId, environmentId));
-	} else {
-		query = query.where(isNull(userPreferences.environmentId));
-	}
-
-	const results = await query;
+	const results = await db.select().from(userPreferences).where(userPreferenceWhere(userPreferences, identifier));
 	if (!results[0]) return null;
 
 	try {
@@ -4485,23 +4466,9 @@ export async function setUserPreference<T>(
 
 	if (existing !== null) {
 		// Update
-		let updateQuery = db.update(userPreferences)
+		await db.update(userPreferences)
 			.set({ value: jsonValue, updatedAt: now })
-			.where(eq(userPreferences.key, key));
-
-		if (userId) {
-			updateQuery = updateQuery.where(eq(userPreferences.userId, userId));
-		} else {
-			updateQuery = updateQuery.where(isNull(userPreferences.userId));
-		}
-
-		if (environmentId) {
-			updateQuery = updateQuery.where(eq(userPreferences.environmentId, environmentId));
-		} else {
-			updateQuery = updateQuery.where(isNull(userPreferences.environmentId));
-		}
-
-		await updateQuery;
+			.where(userPreferenceWhere(userPreferences, identifier));
 	} else {
 		// Insert
 		await db.insert(userPreferences).values({
@@ -4519,23 +4486,7 @@ export async function setUserPreference<T>(
 export async function deleteUserPreference(
 	identifier: UserPreferenceIdentifier
 ): Promise<void> {
-	const { userId, environmentId, key } = identifier;
-
-	let query = db.delete(userPreferences).where(eq(userPreferences.key, key));
-
-	if (userId) {
-		query = query.where(eq(userPreferences.userId, userId));
-	} else {
-		query = query.where(isNull(userPreferences.userId));
-	}
-
-	if (environmentId) {
-		query = query.where(eq(userPreferences.environmentId, environmentId));
-	} else {
-		query = query.where(isNull(userPreferences.environmentId));
-	}
-
-	await query;
+	await db.delete(userPreferences).where(userPreferenceWhere(userPreferences, identifier));
 }
 
 // =============================================================================

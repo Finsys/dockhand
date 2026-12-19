@@ -2,8 +2,7 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { getUserPreference, setUserPreference } from '$lib/server/db';
 import { authorize } from '$lib/server/authorize';
 
-// Store all dashboard prefs as a single JSON blob to avoid the chained .where() bug
-// in getUserPreference/setUserPreference (chained .where() replaces instead of ANDing)
+// All dashboard prefs of a user, as one JSON value under one key.
 const DASHBOARD_PREFS_KEY = 'dashboard_prefs';
 
 interface StoredDashboardPrefs {
