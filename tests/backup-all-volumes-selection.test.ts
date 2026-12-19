@@ -1,7 +1,6 @@
 /**
- * A config saved with allVolumes=true and an empty selectedVolumes array (possible via
- * the API) backs up every volume, but the edit form used to read it as "0 volumes
- * selected" and save allVolumes=false, so later backups silently held no volumes.
+ * allVolumes=true backs up every volume even when the stored selection is an empty array
+ * (possible via the API): the edit form must read it as all volumes and save it as such.
  */
 import { describe, test, expect } from 'bun:test';
 import { configBacksUpAllVolumes, buildBackupConfigBody } from '../src/lib/utils/backup';
@@ -23,6 +22,12 @@ describe('selectedVolumesToStore', () => {
 		expect(selectedVolumesToStore(undefined, undefined)).toBeUndefined();
 		expect(selectedVolumesToStore(undefined, null)).toBeNull();
 		expect(selectedVolumesToStore(undefined, ['data'])).toBe('["data"]');
+	});
+
+	test('a selection that is not an array stores no selection', () => {
+		expect(selectedVolumesToStore(false, '' as any)).toBeNull();
+		expect(selectedVolumesToStore(false, 'data' as any)).toBeNull();
+		expect(selectedVolumesToStore(false, 0 as any)).toBeNull();
 	});
 });
 

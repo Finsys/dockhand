@@ -111,12 +111,14 @@ export function serializeBackupFlags(f: BackupFlags): string | null {
 /**
  * `selected_volumes` to store for a create/update body. allVolumes=true stores null, so a
  * client sending `allVolumes: true, selectedVolumes: []` can't leave a row that reads as
- * "no volumes selected". Otherwise the selection is kept as sent (an empty array with
- * allVolumes=false is a valid "stack dir only" config).
+ * "no volumes selected". Otherwise an array is kept as sent (an empty one with
+ * allVolumes=false is a stack's "stack dir only" config), undefined leaves the stored
+ * value alone and anything else stores null.
  */
 export function selectedVolumesToStore(allVolumes: boolean | undefined, selectedVolumes: string[] | null | undefined): string | null | undefined {
 	if (allVolumes === true) return null;
-	return selectedVolumes ? JSON.stringify(selectedVolumes) : selectedVolumes;
+	if (selectedVolumes === undefined) return undefined;
+	return Array.isArray(selectedVolumes) ? JSON.stringify(selectedVolumes) : null;
 }
 
 /**
