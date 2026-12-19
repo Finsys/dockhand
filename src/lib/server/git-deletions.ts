@@ -60,6 +60,8 @@ export interface SyncManifest {
 	commit: string | null;
 	/** relative path → sha256 hex of written content */
 	files: Record<string, string>;
+	/** Repo-relative directory the files were copied from ('' = repo root). Absent in older manifests. */
+	sourceDir?: string;
 }
 
 export interface SyncFileChange {
@@ -144,7 +146,9 @@ export function parseManifest(raw: string | null | undefined): SyncManifest {
 			for (const [k, v] of Object.entries(parsed.files)) {
 				if (typeof v === 'string') files[k] = v;
 			}
-			return { commit: typeof parsed.commit === 'string' ? parsed.commit : null, files };
+			const manifest: SyncManifest = { commit: typeof parsed.commit === 'string' ? parsed.commit : null, files };
+			if (typeof parsed.sourceDir === 'string') manifest.sourceDir = parsed.sourceDir;
+			return manifest;
 		}
 	} catch {
 		// Corrupt manifest → behave like a fresh bootstrap (fail closed: no deletions)
@@ -385,8 +389,25 @@ export function applyFileDeletions(stackDir: string, files: FileToDelete[]): Del
  * sync, at this sync's commit. Skipped deletions are FINAL (see note above) —
  * the affected files drop out of the manifest and become unmanaged residue.
  */
-export function buildNextManifest(newCommit: string, newFiles: Record<string, string>): SyncManifest {
-	return { commit: newCommit, files: { ...newFiles } };
+export function buildNextManifest(newCommit: string, newFiles: Record<string, string>, sourceDir?: string): SyncManifest {
+	const manifest: SyncManifest = { commit: newCommit, files: { ...newFiles } };
+	if (sourceDir !== undefined) manifest.sourceDir = sourceDir;
+	return manifest;
+}
+
+/**
+ * Whether the manifest was built from the directory a deploy copies now. A different (or
+ * unrecorded) one means the stack's context changed: its files must be re-hashed so the
+ * ones the old directory wrote are planned for deletion.
+ */
+export function sameSourceDir(manifest: SyncManifest, sourceDir: string): boolean {
+	return manifest.sourceDir !== undefined && manifest.sourceDir === sourceDir;
+}
+
+/** Same paths with the same hashes. */
+export function sameFiles(a: Record<string, string>, b: Record<string, string>): boolean {
+	const keys = Object.keys(a);
+	return keys.length === Object.keys(b).length && keys.every((k) => b[k] === a[k]);
 }
 
 /** Compare two commit refs by their 7-char short form (the DB stores 7-char,

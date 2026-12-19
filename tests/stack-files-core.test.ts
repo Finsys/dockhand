@@ -2,7 +2,7 @@ import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { readDirFilesAsMap, reportSkippedStackFiles, StackPayloadTooLargeError } from '../src/lib/server/stack-files-core';
+import { readDirFilesAsMap, reportSkippedStackFiles, StackPayloadTooLargeError, transferLimitBytes, fitStackFilesForHawser } from '../src/lib/server/stack-files-core';
 
 // Pins the exec-bit mode-capture plumbing: a stack dir is scanned into a files map
 // plus a SPARSE modes map that must carry 0o755 for every executable file and nothing
@@ -142,6 +142,10 @@ describe('readDirFilesAsMap - exceeding the total cap throws', () => {
 		await expect(readDirFilesAsMap(dir, 5 * 1024 * 1024)).rejects.toThrow(/5 MB transfer limit/);
 	});
 
+	test('a limit that is not a whole number of MB is shown rounded down', async () => {
+		await expect(readDirFilesAsMap(dir, 5 * 1024 * 1024 + 1)).rejects.toThrow(/exceeds the 5 MB transfer limit/);
+	});
+
 	test('a stack within the cap returns normally with an empty skipped list', async () => {
 		const { files, skipped } = await readDirFilesAsMap(dir, 64 * 1024 * 1024);
 		expect('a.bin' in files).toBe(true);
@@ -225,5 +229,61 @@ describe('reportSkippedStackFiles - emits each skipped file as a deploy-log warn
 
 	test('does not throw when there is no forward sink (undefined consumer)', () => {
 		expect(() => reportSkippedStackFiles(['big.bin'], undefined)).not.toThrow();
+	});
+});
+
+// A Hawser request holds the payload in the heap several times, so its cap follows the heap
+// Node really has. A 1 GB container gets a ~560 MB heap; a 256 MB payload
+// there kills the process mid-deploy.
+describe('transferLimitBytes - the cap follows the heap size', () => {
+	const MB = 1024 * 1024;
+
+	test('a 560 MB heap (1 GB container) caps the payload at a fifth of it', () => {
+		expect(transferLimitBytes(560 * MB)).toBe(112 * MB);
+	});
+
+	test('a heap that is not a multiple of five rounds down to whole bytes', () => {
+		expect(transferLimitBytes(560 * MB + 3)).toBe(112 * MB);
+	});
+
+	test('a large heap never raises the cap above 256 MB', () => {
+		expect(transferLimitBytes(4096 * MB)).toBe(256 * MB);
+	});
+});
+
+// Over the Hawser cap, operations that build from the tree fail before anything is sent;
+// the ones that act on running containers go without the tree. The local path never runs
+// this check, so a local deploy keeps the 256 MB scan cap.
+describe('fitStackFilesForHawser - what a Hawser operation sends over the limit', () => {
+	const files = { 'compose.yml': 'x'.repeat(60), 'big.bin': 'y'.repeat(50) };
+
+	test('files within the limit are sent unchanged', () => {
+		expect(fitStackFilesForHawser(files, 'up', 110)).toEqual({ files });
+	});
+
+	for (const op of ['up', 'build', 'pull']) {
+		test(`${op} over the limit fails with the actionable message and sends nothing`, () => {
+			const r = fitStackFilesForHawser(files, op, 109);
+			expect(r.files).toBeUndefined();
+			expect(r.error).toMatch(/too large to deploy to a remote agent/);
+			expect(r.error).toMatch(/give the Dockhand container more memory/);
+		});
+	}
+
+	for (const op of ['stop', 'start', 'down', 'restart']) {
+		test(`${op} over the limit runs without the files instead of failing`, () => {
+			expect(fitStackFilesForHawser(files, op, 109)).toEqual({ files: undefined });
+		});
+	}
+
+	test('no files is passed through', () => {
+		expect(fitStackFilesForHawser(undefined, 'up', 0)).toEqual({ files: undefined });
+	});
+
+	test('at the full 256 MB ceiling the message does not blame memory', () => {
+		const big = { 'a.bin': 'z'.repeat(256 * 1024 * 1024 + 1) };
+		const r = fitStackFilesForHawser(big, 'up', 256 * 1024 * 1024);
+		expect(r.error).toMatch(/256 MB transfer limit/);
+		expect(r.error).not.toMatch(/memory/);
 	});
 });
