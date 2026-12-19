@@ -6,7 +6,7 @@ import { getBackupDestination, decryptBackupDestination, updateBackupDestination
 import { spawn } from 'child_process';
 import { buildResticEnv, cleanErrorMsg, isRepoNotInitializedError, RESTIC_EXIT_REPO_NOT_FOUND, validateRepositoryForSave, validateSftpCredentials } from '$lib/server/backups/helpers';
 import { withGcsCredFile, withTlsCertFiles } from '$lib/server/backups/restic';
-import { buildSftpResticOptionArgs, validateSftpPrivateKey, withSftpCredentialFiles, type SftpCredentials } from '$lib/server/backups/sftp';
+import { applyNssWrapperForSftp, buildSftpResticOptionArgs, validateSftpPrivateKey, withSftpCredentialFiles, type SftpCredentials } from '$lib/server/backups/sftp';
 import { classifyRepoFailure } from '$lib/server/backups/repo';
 
 /**
@@ -106,7 +106,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 						...buildSftpResticOptionArgs(repository, sftpFiles),
 						'snapshots', '--json', '--no-lock', '--latest', '1'
 					];
-					const proc = spawn('restic', args, { env: runEnv, timeout: 30000 });
+					const proc = spawn('restic', args, { env: applyNssWrapperForSftp(repository, runEnv), timeout: 30000 });
 					let stdout = '';
 					let stderr = '';
 					proc.stdout.on('data', (d) => { stdout += d; });

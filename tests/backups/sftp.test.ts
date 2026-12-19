@@ -14,6 +14,7 @@ import {
 } from '../../src/lib/shared/sftp-repository';
 import { validateRepositoryForSave } from '../../src/lib/server/backups/helpers';
 import {
+	applyNssWrapperForSftp,
 	buildSftpCredentialEntries,
 	buildSftpResticOptionArgs,
 	classifySftpKeygenExecutionError,
@@ -379,6 +380,59 @@ describe('SFTP runtime credential materialization', () => {
 			's3:https://s3.example.com/bucket',
 			{ privateKey: null, knownHosts: null }
 		), []);
+	});
+});
+
+// restic spawns `ssh` for the sftp backend, which aborts with "No user exists for uid X"
+// when the host process UID has no /etc/passwd entry (TrueNAS apps run as UID 568).
+// buildResticEnv drops LD_PRELOAD from its allowlist, so the libnss_wrapper shim has to be
+// re-applied to a LOCAL restic run's env - but only for SFTP (no other backend forks ssh).
+describe('the SFTP ssh-subprocess passwd shim', () => {
+	const WRAP = { LD_PRELOAD: '/usr/lib/libnss_wrapper.so', NSS_WRAPPER_PASSWD: '/tmp/p', NSS_WRAPPER_GROUP: '/tmp/g' };
+	// Stands in for applyNssWrapperEnv: records that it ran and merges the shim vars.
+	const makeApply = (calls: number[]) => (env: Record<string, string>) => {
+		calls.push(1);
+		return { ...env, ...WRAP };
+	};
+
+	it('applies the shim to a local SFTP run so the ssh it spawns can resolve the UID', () => {
+		const calls: number[] = [];
+		const out = applyNssWrapperForSftp(REPOSITORY, { PATH: '/usr/bin', RESTIC_REPOSITORY: REPOSITORY }, makeApply(calls));
+		assert.equal(calls.length, 1);
+		assert.equal(out.LD_PRELOAD, WRAP.LD_PRELOAD);
+		assert.equal(out.NSS_WRAPPER_PASSWD, WRAP.NSS_WRAPPER_PASSWD);
+		assert.equal(out.NSS_WRAPPER_GROUP, WRAP.NSS_WRAPPER_GROUP);
+		assert.equal(out.PATH, '/usr/bin');
+	});
+
+	it('also matches the restic traditional SFTP syntax (no scheme slashes)', () => {
+		const calls: number[] = [];
+		applyNssWrapperForSftp('sftp:backup@host:/srv/restic', { PATH: '/usr/bin' }, makeApply(calls));
+		assert.equal(calls.length, 1);
+	});
+
+	// No other backend forks ssh, so the shim (and its LD_PRELOAD) must not touch their env.
+	it('never runs for a non-SFTP backend', () => {
+		for (const repo of [
+			's3:https://s3.example.com/bucket',
+			'b2:bucket:/restic',
+			'/var/lib/dockhand/local-repo',
+			'rest:https://restic.example.com/',
+		]) {
+			const calls: number[] = [];
+			const out = applyNssWrapperForSftp(repo, { PATH: '/usr/bin' }, makeApply(calls));
+			assert.equal(calls.length, 0, `${repo} must not invoke the shim`);
+			assert.equal('LD_PRELOAD' in out, false, `${repo} env must stay free of LD_PRELOAD`);
+		}
+	});
+
+	// With the real applyNssWrapperEnv the test image resolves its own UID, so the shim is a
+	// no-op: the env must pass through unchanged, never crash, for an SFTP repo on a normal host.
+	it('passes the env through unchanged when the UID already resolves (default apply)', () => {
+		const env = { PATH: '/usr/bin', RESTIC_REPOSITORY: REPOSITORY };
+		const out = applyNssWrapperForSftp(REPOSITORY, { ...env });
+		assert.equal(out.PATH, '/usr/bin');
+		assert.equal(out.RESTIC_REPOSITORY, REPOSITORY);
 	});
 });
 

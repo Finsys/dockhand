@@ -147,6 +147,27 @@ function buildSshArgs(files: SftpCredentialFiles): string {
 	return args.map(shellQuote).join(' ');
 }
 
+/** Merge env vars into `env` that make the current UID resolvable for a spawned OpenSSH
+ * tool. Injectable so a test needs no libnss_wrapper present. */
+export type ApplyNssWrapper = (env: Record<string, string>) => Record<string, string>;
+
+/**
+ * For a LOCAL restic run of an SFTP repo, restic spawns `ssh`, which calls getpwuid() and
+ * aborts with "No user exists for uid XXXX" when the process UID has no /etc/passwd entry
+ * (Docker --user, TrueNAS apps run as UID 568). buildResticEnv drops LD_PRELOAD from its
+ * allowlist, so the libnss_wrapper shim has to be re-applied here, from the trusted process
+ * side (never destination env vars). A no-op for every non-SFTP backend (none spawn ssh)
+ * and when the UID already resolves. Mutates and returns `env`.
+ */
+export function applyNssWrapperForSftp(
+	repository: string,
+	env: Record<string, string>,
+	apply: ApplyNssWrapper = applyNssWrapperEnv
+): Record<string, string> {
+	if (!isSftpRepository(repository)) return env;
+	return apply(env);
+}
+
 export function buildSftpResticOptionArgs(
 	repository: string,
 	files: SftpCredentialFiles | null

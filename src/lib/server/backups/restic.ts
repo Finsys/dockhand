@@ -36,6 +36,7 @@ import { withTimeout, parseBackupFlags } from './helpers';
 import { resticCommand, finishScript, readExitMarker, buildHelperEnv, buildHelperBinds, localRepoGuard, localRepoChown, classifyProcClose, classifyProcError, gcsCredentialPreamble, tlsCertPreamble } from './restic-script';
 import { translateContainerPathViaMount } from '../host-path';
 import {
+	applyNssWrapperForSftp,
 	buildSftpCredentialEntries,
 	buildSftpResticOptionArgs,
 	SFTP_HELPER_KNOWN_HOSTS_FILE,
@@ -193,7 +194,7 @@ export class Restic {
 					...args,
 					...backupFlagsForCommand(destination, args[0])
 				];
-				return withTlsCertFiles({ cacert: decrypted.decryptedCacert, clientCert: decrypted.decryptedTlsClientCert }, env, (tlsEnv) => withGcsCredFile(tlsEnv, (runEnv) => runProcess('restic', fullArgs, { env: runEnv, timeout: TIMEOUTS[tier], signal }, stream)));
+				return withTlsCertFiles({ cacert: decrypted.decryptedCacert, clientCert: decrypted.decryptedTlsClientCert }, env, (tlsEnv) => withGcsCredFile(tlsEnv, (runEnv) => runProcess('restic', fullArgs, { env: applyNssWrapperForSftp(destination.repository, runEnv), timeout: TIMEOUTS[tier], signal }, stream)));
 			}
 		);
 	}
@@ -233,7 +234,7 @@ export class Restic {
 						if (!settled) { settled = true; resolve(run); }
 					};
 
-					const proc = spawn('restic', fullArgs, { env: runEnv, timeout: TIMEOUTS[tier] });
+					const proc = spawn('restic', fullArgs, { env: applyNssWrapperForSftp(destination.repository, runEnv), timeout: TIMEOUTS[tier] });
 					proc.stdout.on('data', (d: Buffer) => { chunks.push(Buffer.from(d)); });
 					proc.stderr.on('data', (d) => { stderr += d; });
 					proc.on('close', (code, signal) => {
