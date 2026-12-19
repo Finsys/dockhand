@@ -61,3 +61,17 @@ export function buildSelfUpdateCreateConfig(inspectData: any, newImage: string):
 
 	return createConfig;
 }
+
+/**
+ * The SELinux label options from a container's SecurityOpt, for the updater sidecar to
+ * reuse. On an SELinux host a `label:...` option (e.g. `label:disable`) is what lets a
+ * container reach the bind-mounted Docker socket; the sidecar bind-mounts the same socket,
+ * so without the same label it is confined and cannot talk to the daemon, and the swap
+ * silently never happens. Only `label:*` is carried: the other SecurityOpt families
+ * (seccomp, apparmor, no-new-privileges, systempaths) confine the process and must not be
+ * copied onto a different image. Returns [] when there is nothing to propagate.
+ */
+export function selinuxLabelSecurityOpts(securityOpt: unknown): string[] {
+	if (!Array.isArray(securityOpt)) return [];
+	return securityOpt.filter((opt): opt is string => typeof opt === 'string' && opt.startsWith('label:'));
+}

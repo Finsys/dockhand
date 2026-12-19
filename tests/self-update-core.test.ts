@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { buildSelfUpdateCreateConfig } from '../src/lib/server/self-update-core';
+import { buildSelfUpdateCreateConfig, selinuxLabelSecurityOpts } from '../src/lib/server/self-update-core';
 
 // Pins the self-update wiring: the create config must carry the Podman HostConfig
 // fixups, not just the pure strip function in isolation. A Podman inspect reports
@@ -73,5 +73,35 @@ describe('buildSelfUpdateCreateConfig', () => {
 		assert.equal('Cmd' in cfg, false);
 		assert.equal('Hostname' in cfg, false);
 		assert.equal('MacAddress' in cfg, false);
+	});
+});
+
+// The updater sidecar bind-mounts the Docker socket; on an SELinux host it needs the
+// same label option the Dockhand container runs with, or it is confined and the swap
+// never happens while the UI still claims success.
+describe('selinuxLabelSecurityOpts', () => {
+	it('carries label:disable', () => {
+		assert.deepEqual(selinuxLabelSecurityOpts(['label:disable']), ['label:disable']);
+	});
+
+	it('carries any label: form, not just disable', () => {
+		assert.deepEqual(
+			selinuxLabelSecurityOpts(['label:type:container_runtime_t', 'label:user:system_u']),
+			['label:type:container_runtime_t', 'label:user:system_u']
+		);
+	});
+
+	it('drops non-label confinement options', () => {
+		assert.deepEqual(
+			selinuxLabelSecurityOpts(['seccomp=unconfined', 'apparmor=docker-default', 'no-new-privileges', 'label:disable']),
+			['label:disable']
+		);
+	});
+
+	it('returns [] for no SecurityOpt, empty, or non-array', () => {
+		assert.deepEqual(selinuxLabelSecurityOpts(undefined), []);
+		assert.deepEqual(selinuxLabelSecurityOpts([]), []);
+		assert.deepEqual(selinuxLabelSecurityOpts(['seccomp=unconfined']), []);
+		assert.deepEqual(selinuxLabelSecurityOpts('label:disable'), []);
 	});
 });

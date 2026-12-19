@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { authorize } from '$lib/server/authorize';
 import { applySelfUpdateNetworks } from '$lib/server/self-update-network-core';
-import { buildSelfUpdateCreateConfig } from '$lib/server/self-update-core';
+import { buildSelfUpdateCreateConfig, selinuxLabelSecurityOpts } from '$lib/server/self-update-core';
 import {
 	getOwnContainerId,
 	getHostDockerSocket,
@@ -325,6 +325,13 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 				const tcpHost = getDockerTcpHost();
 				const updaterHostConfig: Record<string, unknown> = { AutoRemove: true };
 				const updaterExtraHosts = getOwnExtraHosts() ?? undefined;
+
+				// On an SELinux host the sidecar needs the same label option as Dockhand to reach
+				// the Docker socket it bind-mounts; without it the swap silently never runs.
+				const updaterLabelOpts = selinuxLabelSecurityOpts(inspectData.HostConfig?.SecurityOpt);
+				if (updaterLabelOpts.length) {
+					updaterHostConfig.SecurityOpt = updaterLabelOpts;
+				}
 
 				if (updaterExtraHosts?.length) {
 					updaterHostConfig.ExtraHosts = updaterExtraHosts;
