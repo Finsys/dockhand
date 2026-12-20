@@ -1,8 +1,8 @@
 [
   {
     "version": "1.0.62",
-    "date": "",
-    "comingSoon": true,
+    "date": "2026-12-20",
+    "comingSoon": false,
     "changes": [
       { "type": "feature", "text": "images list shows and filters Docker Hardened Image status (hardened, ending soon, end of life)", "docs": "docker-hardened-images" },
       { "type": "feature", "text": "dedicated Docker Hardened Images browser, with catalog filters and per-image supply-chain details", "docs": "docker-hardened-images" },
@@ -11,6 +11,7 @@
       { "type": "feature", "text": "an in-place backup restore of a git stack keeps it linked to its repository (optional, on by default)", "docs": "backups-git-stacks" },
       { "type": "feature", "text": "set a static IP address on a container's primary network (#1170)", "docs": "containers-static-ip" },
       { "type": "feature", "text": "stack containers get the same edit and actions as in the Containers view (#1989, PR#2026, @MagnanGG)" },
+      { "type": "feature", "text": "Vaultwarden as a secret provider: bulk pull of a folder or collection and bwv:// references (#2005, PR#2035, @jkoehler11)", "docs": "secrets-provider-vaultwarden" },
       { "type": "fix", "text": "self-update works on hosts that keep the Docker store under a subvolume, such as UGREEN NAS (#2002)" },
       { "type": "fix", "text": "self-update works on SELinux hosts that run with a label security option (#2003)" },
       { "type": "fix", "text": "git stacks too large for a Hawser agent now fail with a clear message (#2008)" },
@@ -28,7 +29,8 @@
       { "type": "fix", "text": "copy buttons work over HTTP when other hidden dialogs are on the page (#2023, PR#2024, @golden-willow)" },
       { "type": "fix", "text": "editing a backup created via the API with all volumes and an empty selection no longer turns off volume backups (#2027, PR#2028, @rmarinchev)" },
       { "type": "fix", "text": "the stack editor shows why a compose file could not be loaded and blocks saving, instead of opening empty (#2022)" },
-      { "type": "feature", "text": "set a container's default terminal shell with a dockhand.shell label (#2036)", "docs": "container-labels" }
+      { "type": "feature", "text": "set a container's default terminal shell with a dockhand.shell label (#2036)", "docs": "container-labels" },
+      { "type": "fix", "text": "relative volume binds in a compose file with Windows line endings are now translated to host paths properly (#2041)" }
     ],
     "imageTag": "fnsys/dockhand:v1.0.62"
   },
