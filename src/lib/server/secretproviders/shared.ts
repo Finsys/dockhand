@@ -327,9 +327,25 @@ export function destinationOverridesStored(
 		const inVal = incoming[key];
 		if (typeof inVal !== 'string') continue;
 		if (inVal.trim() === '') continue; // a cleared field isn't a redirect
-		if (inVal !== stored[key]) return true;
+		// Surrounding whitespace names the same host; the edit form trims what it sends.
+		const storedVal = typeof stored[key] === 'string' ? (stored[key] as string).trim() : stored[key];
+		if (inVal.trim() !== storedVal) return true;
 	}
 	return false;
+}
+
+/**
+ * The stored secrets an update would carry to a different server: when the incoming config
+ * changes a destination, every secret the stored config holds must be typed again, so a
+ * user who can edit a provider but not read its secrets cannot point them at their own host.
+ */
+export function storedSecretsForNewDestination(
+	incoming: Record<string, unknown>,
+	stored: Record<string, unknown>
+): string[] {
+	if (!destinationOverridesStored(incoming, stored)) return [];
+	const typed = (v: unknown) => typeof v === 'string' && v.trim() !== '';
+	return [...SECRET_CONFIG_KEYS].filter((k) => typed(stored[k]) && !typed(incoming[k]));
 }
 
 /**

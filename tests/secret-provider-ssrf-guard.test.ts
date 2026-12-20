@@ -10,7 +10,7 @@
  * legitimate deployment).
  */
 import { describe, test, expect } from 'bun:test';
-import { assertSafeProviderHost, sanitizeSelectorPath, parseProviderError } from '../src/lib/server/secretproviders/shared';
+import { assertSafeProviderHost, sanitizeSelectorPath, parseProviderError, storedSecretsForNewDestination } from '../src/lib/server/secretproviders/shared';
 
 describe('assertSafeProviderHost', () => {
 	test('blocks cloud-metadata address', () => {
@@ -122,4 +122,29 @@ describe('every REST provider wires the SSRF guard', () => {
 			expect(src).toContain('assertSafeProviderHost(');
 		});
 	}
+});
+
+describe('storedSecretsForNewDestination', () => {
+	const stored = { serverUrl: 'https://vault.example.com', email: 'a@example.com', masterPassword: 'pw', clientId: 'user.x', clientSecret: 'cs' };
+
+	test('the same server keeps the stored secrets', () => {
+		expect(storedSecretsForNewDestination({ serverUrl: 'https://vault.example.com', masterPassword: '' }, stored)).toEqual([]);
+		expect(storedSecretsForNewDestination({ email: 'b@example.com' }, stored)).toEqual([]);
+	});
+
+	test('a new server lists every stored secret not typed again', () => {
+		expect(storedSecretsForNewDestination({ serverUrl: 'https://evil.example', masterPassword: '' }, stored).sort()).toEqual(['clientSecret', 'masterPassword']);
+		expect(storedSecretsForNewDestination({ serverUrl: 'https://evil.example', masterPassword: 'new' }, stored)).toEqual(['clientSecret']);
+		expect(storedSecretsForNewDestination({ serverUrl: 'https://evil.example', masterPassword: 'new', clientSecret: 'new' }, stored)).toEqual([]);
+	});
+
+	test('surrounding whitespace on either side is the same server', () => {
+		expect(storedSecretsForNewDestination({ serverUrl: 'https://vault.example.com' }, { ...stored, serverUrl: 'https://vault.example.com ' })).toEqual([]);
+		expect(storedSecretsForNewDestination({ serverUrl: ' https://vault.example.com' }, stored)).toEqual([]);
+	});
+
+	test('a near miss on the host still counts as a new server, a cleared field does not', () => {
+		expect(storedSecretsForNewDestination({ address: 'https://vault.example.com.evil' }, { address: 'https://vault.example.com', token: 't' })).toEqual(['token']);
+		expect(storedSecretsForNewDestination({ address: '' }, { address: 'https://vault.example.com', token: 't' })).toEqual([]);
+	});
 });

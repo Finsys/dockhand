@@ -9,7 +9,7 @@ import {
 	getStacksUsingSecretProvider
 } from '$lib/server/db';
 import { hasProvider } from '$lib/server/secretproviders';
-import { redactProviderConfig } from '$lib/server/secretproviders/shared';
+import { redactProviderConfig, storedSecretsForNewDestination } from '$lib/server/secretproviders/shared';
 import { authorize } from '$lib/server/authorize';
 import { auditSecretProvider } from '$lib/server/audit';
 
@@ -58,7 +58,7 @@ export const GET: RequestHandler = async ({ params, cookies }) => {
  * path: id:integer The secret provider id
  * body: {name:string, type:string, config:object}
  * resp-200: {id:integer!, name:string!, type:string!}
- * resp-400: Invalid ID, empty name, unknown type, config not an object, or the name already exists
+ * resp-400: Invalid ID, empty name, unknown type, config not an object, the name already exists, or the server changed without its credentials typed again
  * resp-403: Permission denied (needs secrets:edit)
  * resp-404: Secret provider not found
  * resp-500: Failed to update secret provider
@@ -101,6 +101,13 @@ export const PUT: RequestHandler = async (event) => {
 			if (all.some((p) => p.id !== id && p.name.trim() === name)) {
 				return json({ error: 'A secret provider with this name already exists' }, { status: 400 });
 			}
+		}
+
+		// A changed server never inherits the stored secrets: they would be sent to it on the
+		// next login, by a user who may edit the provider without being able to read them.
+		const sameType = type === undefined || type === existing.type;
+		if (config !== undefined && sameType && storedSecretsForNewDestination(config, existing.config as unknown as Record<string, unknown>).length > 0) {
+			return json({ error: 'You changed the host or address, so enter its credentials again - the saved ones are not reused for a different server.' }, { status: 400 });
 		}
 
 		const updated = await updateSecretProvider(id, { name, type, config });
