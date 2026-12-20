@@ -392,6 +392,13 @@
 	// Original paths: loaded from server (for dirty/change detection in edit mode)
 	let originalComposePath = $state<string | null>(null);
 	let originalEnvPath = $state<string | null>(null);
+	// Hashes of the compose and .env files as last read or written, sent back as
+	// expectedHash so a save never overwrites a change made on disk meanwhile.
+	let loadedComposeHash: string | null = null;
+	let loadedEnvHash: string | null = null;
+	let savedRawEnv: string | null = null;
+	let fileConflict = $state<'compose' | 'env' | null>(null);
+	let fileConflictProceed: (() => void) | null = null;
 
 	// Auto-computed path from API (for create mode - tracks what the default would be)
 	let autoComputedComposePath = $state('');
@@ -793,6 +800,18 @@
 		workingComposePath = newComposePath;
 		workingEnvPath = newEnvPath;
 		isDirty = true;
+	}
+
+	function confirmFileConflict() {
+		const go = fileConflictProceed;
+		fileConflict = null;
+		fileConflictProceed = null;
+		go?.();
+	}
+
+	function cancelFileConflict() {
+		fileConflict = null;
+		fileConflictProceed = null;
 	}
 
 	// "Use it anyway". A continuation (create/save) runs first; otherwise this is the
@@ -1541,6 +1560,7 @@
 			}
 
 			composeContent = data.content;
+			loadedComposeHash = typeof data.hash === 'string' ? data.hash : null;
 			// Set working paths
 			workingComposePath = data.composePath || '';
 			workingEnvPath = data.envPath || '';
@@ -1568,47 +1588,76 @@
 				console.error('Failed to load stack volumes:', e);
 			}
 
-			// Load both env endpoints in parallel, then process results together
-			const [envResponse, rawEnvResponse] = await Promise.all([
-				fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(stackName)}/env`, envId)),
-				fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(stackName)}/env/raw`, envId))
-			]);
-
-			// Process env vars from DB
-			let loadedVars: EnvVar[] = [];
-			if (envResponse.ok) {
-				const envData = await envResponse.json();
-				loadedVars = envData.variables || [];
-				hadExistingDbVars = loadedVars.length > 0;
-				existingSecretKeys = new Set(
-					loadedVars.filter(v => v.isSecret && v.key.trim()).map(v => v.key.trim())
-				);
-				// Provider-injected key names from the last deploy (banner)
-				injectedSecretKeys = envData.injectedSecretKeys ?? [];
-			}
-
-			// Process raw .env file content
-			let loadedRawContent = '';
-			if (rawEnvResponse.ok) {
-				const rawEnvData = await rawEnvResponse.json();
-				loadedRawContent = rawEnvData.content || '';
-				// A git stack's additional env file: show what the deploy applies, in its order.
-				if (readonly && rawEnvData.additionalContent) {
-					loadedVars = gitStackDeployedEnvVars(loadedRawContent, rawEnvData.additionalContent, loadedVars);
-					loadedRawContent = '';
-				}
-			}
+			const { loadedVars, loadedRawContent } = await fetchEnvState(envId);
 
 			// Pass data directly to syncAfterLoad - no tick() needed
 			// This sets both envVars and rawEnvContent synchronously via the panel
 			loading = false;
 			await tick(); // Wait for panel ref to be available
-			envVarsPanelRef?.syncAfterLoad(loadedVars, loadedRawContent);
+			savedRawEnv = envVarsPanelRef?.syncAfterLoad(loadedVars, loadedRawContent) ?? null;
 			isDirty = false;
 
 		} catch (e: any) {
 			loadError = e.message;
 			loading = false;
+		}
+	}
+
+	// The stack's env vars (DB) and raw .env (disk), as the editor loads them.
+	async function fetchEnvState(envId: number | null | undefined) {
+		// Load both env endpoints in parallel, then process results together
+		const [envResponse, rawEnvResponse] = await Promise.all([
+			fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(stackName)}/env`, envId)),
+			fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(stackName)}/env/raw`, envId))
+		]);
+
+		// Process env vars from DB
+		let loadedVars: EnvVar[] = [];
+		if (envResponse.ok) {
+			const envData = await envResponse.json();
+			loadedVars = envData.variables || [];
+			hadExistingDbVars = loadedVars.length > 0;
+			existingSecretKeys = new Set(
+				loadedVars.filter(v => v.isSecret && v.key.trim()).map(v => v.key.trim())
+			);
+			// Provider-injected key names from the last deploy (banner)
+			injectedSecretKeys = envData.injectedSecretKeys ?? [];
+		}
+
+		// Process raw .env file content
+		let loadedRawContent = '';
+		if (rawEnvResponse.ok) {
+			const rawEnvData = await rawEnvResponse.json();
+			loadedRawContent = rawEnvData.content || '';
+			loadedEnvHash = typeof rawEnvData.hash === 'string' ? rawEnvData.hash : null;
+			// A git stack's additional env file: show what the deploy applies, in its order.
+			if (readonly && rawEnvData.additionalContent) {
+				loadedVars = gitStackDeployedEnvVars(loadedRawContent, rawEnvData.additionalContent, loadedVars);
+				loadedRawContent = '';
+			}
+		}
+		return { loadedVars, loadedRawContent };
+	}
+
+	// "Reload from disk" in the conflict dialog: replace the editor's copy of the file
+	// that changed with what is on disk now, keeping the other file's edits.
+	async function reloadConflictedFile() {
+		const which = fileConflict;
+		cancelFileConflict();
+		const envId = activeEnvId;
+		try {
+			if (which === 'compose') {
+				const res = await fetch(appendEnvParam(`/api/stacks/${encodeURIComponent(stackName)}/compose`, envId));
+				const data = await res.json();
+				if (!res.ok) throw new Error(data?.error || m.stacks_modal_load_compose_failed());
+				composeContent = data.content;
+				loadedComposeHash = typeof data.hash === 'string' ? data.hash : null;
+			} else if (which === 'env') {
+				const { loadedVars, loadedRawContent } = await fetchEnvState(envId);
+				savedRawEnv = envVarsPanelRef?.syncAfterLoad(loadedVars, loadedRawContent) ?? null;
+			}
+		} catch (e: any) {
+			operationError = { title: m.stacks_modal_save_failed(), message: e.message || m.stacks_modal_save_error() };
 		}
 	}
 
@@ -1819,7 +1868,7 @@
 		}
 	}
 
-	async function handleSave(restart = false, moveFromDir: string | null | undefined = undefined, persistenceAcked = false, deployOptions?: DeployOptions) {
+	async function handleSave(restart = false, moveFromDir: string | null | undefined = undefined, persistenceAcked = false, deployOptions?: DeployOptions, overwrite: { env?: boolean; compose?: boolean } = {}) {
 		errors = {};
 
 		// Validate compose content (unless file location is needed and we have a path)
@@ -1931,20 +1980,37 @@
 				requestBody.forceRecreate = deployOptions.forceRecreate;
 			}
 
-			// Save env files BEFORE compose to ensure deploy reads fresh values
-			// Save raw content to .env file (non-secrets only, comments preserved)
-			const rawEnvResponse = await fetch(
-				appendEnvParam(`/api/stacks/${encodeURIComponent(stackName)}/env/raw`, envId),
-				{
-					method: 'PUT',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ content: prepared.rawContent })
-				}
-			);
+			const conflictRetry = (file: 'env' | 'compose') => () => handleSave(restart, moveFromDir, true, deployOptions, { ...overwrite, [file]: true });
 
-			if (!rawEnvResponse.ok) {
-				const rawEnvError = await rawEnvResponse.json().catch(() => ({ error: m.stacks_modal_save_env_file_failed() }));
-				throw new Error((typeof rawEnvError.error === 'string' ? rawEnvError.error : rawEnvError.message) || m.stacks_modal_save_env_file_failed());
+			// Save env files BEFORE compose to ensure deploy reads fresh values.
+			// An .env the editor did not change is not written, so an edit made on disk stays.
+			if (savedRawEnv === null || prepared.rawContent !== savedRawEnv) {
+				const rawEnvResponse = await fetch(
+					appendEnvParam(`/api/stacks/${encodeURIComponent(stackName)}/env/raw`, envId),
+					{
+						method: 'PUT',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({
+							content: prepared.rawContent,
+							expectedHash: overwrite.env ? undefined : (loadedEnvHash ?? undefined)
+						})
+					}
+				);
+
+				if (rawEnvResponse.status === 409) {
+					fileConflict = 'env';
+					fileConflictProceed = conflictRetry('env');
+					return;
+				}
+				if (!rawEnvResponse.ok) {
+					const rawEnvError = await rawEnvResponse.json().catch(() => ({ error: m.stacks_modal_save_env_file_failed() }));
+					throw new Error((typeof rawEnvError.error === 'string' ? rawEnvError.error : rawEnvError.message) || m.stacks_modal_save_env_file_failed());
+				}
+				// No hash means nothing was written (no env file, or no path yet): send it again next time.
+				const rawEnvData = await rawEnvResponse.json().catch(() => null);
+				const writtenHash = typeof rawEnvData?.hash === 'string' ? rawEnvData.hash : null;
+				loadedEnvHash = writtenHash;
+				savedRawEnv = writtenHash === null ? null : prepared.rawContent;
 			}
 
 			// Save secrets to DB (non-secrets live in the .env file written above). Run this
@@ -1978,7 +2044,7 @@
 				secretVars.filter(v => v.key.trim()).map(v => v.key.trim())
 			);
 
-			if (restart) startOutput(m.stacks_modal_output_redeploying({ name: stackName }));
+			if (!overwrite.compose && loadedComposeHash) requestBody.expectedHash = loadedComposeHash;
 
 			// Save compose file (with optional paths) - after env so deploy reads fresh .env
 			const response = await fetch(
@@ -1989,6 +2055,12 @@
 					body: JSON.stringify(requestBody)
 				}
 			);
+			if (response.status === 409) {
+				fileConflict = 'compose';
+				fileConflictProceed = conflictRetry('compose');
+				return;
+			}
+			if (restart) startOutput(m.stacks_modal_output_redeploying({ name: stackName }));
 
 			// When restart=true, response is a job or JSON; when restart=false, it's plain JSON
 			const data = restart
@@ -2003,6 +2075,7 @@
 			if (!response.ok && !data.success) {
 				throw new Error((typeof data.error === 'string' ? data.error : data.message) || m.stacks_modal_save_compose_failed());
 			}
+			if (typeof data.hash === 'string') loadedComposeHash = data.hash;
 			if (data.success === false) {
 				// On the restart path the server persists the compose+env BEFORE deploying,
 				// so a success:false here is a failed DEPLOY, not a failed save -- the content
@@ -2101,6 +2174,11 @@
 		workingEnvPath = '';
 		originalComposePath = null;
 		originalEnvPath = null;
+		loadedComposeHash = null;
+		loadedEnvHash = null;
+		savedRawEnv = null;
+		fileConflict = null;
+		fileConflictProceed = null;
 		autoComputedComposePath = '';
 		pathSource = null;
 		browsedBaseDirectory = null;
@@ -3099,6 +3177,32 @@
 			</Button>
 			<Button variant="outline" size="sm" onclick={confirmPersistenceWarn}>
 				{m.stacks_modal_persistence_use_anyway()}
+			</Button>
+		</div>
+	</Dialog.Content>
+</Dialog.Root>
+
+<!-- A file changed on disk after the stack was opened; saving would overwrite it -->
+<Dialog.Root open={fileConflict !== null} onOpenChange={(open) => { if (!open) cancelFileConflict(); }}>
+	<Dialog.Content class="max-w-lg" data-testid="stack-file-conflict">
+		<Dialog.Header>
+			<Dialog.Title class="flex items-center gap-2">
+				<TriangleAlert class="w-5 h-5 text-amber-500 shrink-0" />
+				{m.stacks_modal_file_conflict_title()}
+			</Dialog.Title>
+		</Dialog.Header>
+		<p class="text-sm text-muted-foreground mt-1">
+			{fileConflict === 'env' ? m.stacks_modal_file_conflict_env() : m.stacks_modal_file_conflict_compose()}
+		</p>
+		<div class="flex justify-end gap-1.5 mt-4">
+			<Button variant="ghost" size="sm" onclick={cancelFileConflict}>
+				{m.stacks_modal_file_conflict_cancel()}
+			</Button>
+			<Button variant="default" size="sm" onclick={reloadConflictedFile}>
+				{m.stacks_modal_file_conflict_reload()}
+			</Button>
+			<Button variant="outline" size="sm" onclick={confirmFileConflict}>
+				{m.stacks_modal_file_conflict_overwrite()}
 			</Button>
 		</div>
 	</Dialog.Content>

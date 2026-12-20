@@ -2804,6 +2804,12 @@
 	"stacks_modal_persistence_title": "Dieser Speicherort ist nicht persistent",
 	"stacks_modal_persistence_pick_another": "Anderen Speicherort wählen",
 	"stacks_modal_persistence_use_anyway": "Trotzdem verwenden",
+	"stacks_modal_file_conflict_title": "Datei auf dem Datenträger geändert",
+	"stacks_modal_file_conflict_env": "Die .env-Datei wurde außerhalb von Dockhand geändert, nachdem dieser Stack geöffnet wurde. Überschreibe sie mit der Version aus dem Editor oder lade sie neu vom Datenträger und verwirf deine Änderungen daran.",
+	"stacks_modal_file_conflict_compose": "Die Compose-Datei wurde außerhalb von Dockhand geändert, nachdem dieser Stack geöffnet wurde. Überschreibe sie mit der Version aus dem Editor oder lade sie neu vom Datenträger und verwirf deine Änderungen daran.",
+	"stacks_modal_file_conflict_cancel": "Abbrechen",
+	"stacks_modal_file_conflict_reload": "Vom Datenträger neu laden",
+	"stacks_modal_file_conflict_overwrite": "Überschreiben",
 	"stacks_modal_relocate_title": "Stack verschieben?",
 	"stacks_modal_relocate_description": [
 		{

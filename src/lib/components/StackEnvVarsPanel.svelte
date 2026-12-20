@@ -9,7 +9,7 @@
 	import { getProviderIcon } from '$lib/components/provider-icons';
 	import { providerTypeLabel } from '../../routes/settings/secrets/ProviderModal.svelte';
 	import { effectiveMissing, isInlineProviderRef } from '$lib/utils/invault-markers';
-	import { parseRawContent, generateRawContent, keysInRawContent, mergeParsedIntoVariables, mergeVariablesIntoRawContent, textEditorContent as deriveTextEditorContent, injectedKeysNeedCollapse } from '$lib/utils/env-panel-core';
+	import { parseRawContent, keysInRawContent, mergeParsedIntoVariables, rawContentForSave, textEditorContent as deriveTextEditorContent, injectedKeysNeedCollapse } from '$lib/utils/env-panel-core';
 	import { m } from '$lib/paraglide/messages.js';
 
 	interface Props {
@@ -128,13 +128,14 @@
 	 * Sync variables with rawContent after initial load.
 	 * Pass the loaded data directly to avoid timing issues with bindable props.
 	 * Merges: secrets from loadedVars (DB) + non-secrets from loadedRaw (file).
+	 * Returns the text a save of this untouched state would write, to tell edits apart.
 	 */
-	export function syncAfterLoad(loadedVars: EnvVar[], loadedRaw: string) {
+	export function syncAfterLoad(loadedVars: EnvVar[], loadedRaw: string): string {
 		if (!loadedRaw.trim()) {
 			// No raw content from file - just set variables; text view renders them as text
 			variables = loadedVars;
 			rawContent = '';
-			return;
+			return rawContentForSave(rawContent, variables);
 		}
 
 		const { vars: rawVars } = parseRawContent(loadedRaw);
@@ -149,6 +150,7 @@
 		// Set both at once to avoid any intermediate states
 		variables = [...rawVars, ...newNonSecrets, ...secrets];
 		rawContent = loadedRaw;
+		return rawContentForSave(rawContent, variables);
 	}
 
 
@@ -157,17 +159,7 @@
 	 * Preserves comments and formatting. Secrets are excluded.
 	 */
 	function syncVariablesToRaw() {
-		const nonSecretVars = variables.filter(v => v.key.trim() && !v.isSecret);
-
-		// If no raw content exists, generate fresh
-		if (!rawContent.trim()) {
-			if (nonSecretVars.length > 0) {
-				rawContent = generateRawContent(nonSecretVars);
-			}
-			return;
-		}
-
-		rawContent = mergeVariablesIntoRawContent(rawContent, variables);
+		rawContent = rawContentForSave(rawContent, variables);
 	}
 
 	/**

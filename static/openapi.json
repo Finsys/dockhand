@@ -29027,7 +29027,46 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful response"
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "content": {
+                      "type": "string"
+                    },
+                    "hash": {
+                      "type": "string"
+                    },
+                    "stackDir": {
+                      "type": "string"
+                    },
+                    "composePath": {
+                      "type": "string"
+                    },
+                    "envPath": {
+                      "type": "string"
+                    },
+                    "suggestedEnvPath": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "content",
+                    "hash"
+                  ]
+                },
+                "example": {
+                  "content": "string",
+                  "hash": "string",
+                  "stackDir": "string",
+                  "composePath": "string",
+                  "envPath": "string",
+                  "suggestedEnvPath": "string"
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid stack name"
@@ -29049,7 +29088,8 @@
           {
             "bearerAuth": []
           }
-        ]
+        ],
+        "description": "`hash` identifies the compose file as read; send it back as `expectedHash` on PUT to refuse a write over a file changed since."
       },
       "put": {
         "operationId": "put_api_stacks_name_compose",
@@ -29079,13 +29119,38 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful response"
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "hash": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "success"
+                  ]
+                },
+                "example": {
+                  "success": true,
+                  "hash": "string"
+                }
+              }
+            }
           },
           "400": {
-            "description": "Invalid request (e.g. missing content, or secretProviderId wrong type)"
+            "description": "Invalid request (e.g. missing content, expectedHash or secretProviderId of the wrong type)"
           },
           "403": {
             "description": "Permission denied (needs stacks:edit; binding a secret provider also needs secrets:view), or the environment is missing or out of scope (Enterprise non-admin)"
+          },
+          "409": {
+            "description": "The compose file changed on disk since it was read (expectedHash does not match); the body carries the current `hash`"
           },
           "500": {
             "description": "Failed to save or deploy the compose file"
@@ -29099,7 +29164,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Every accepted PUT persists the compose content; with restart it also redeploys. Supports moving the compose/env to a new path and binding a secret provider.",
+        "description": "Every accepted PUT persists the compose content; with restart it also redeploys. Supports moving the compose/env to a new path and binding a secret provider. With `expectedHash` (the `hash` from GET) nothing is written and the answer is 409 when the compose file on disk no longer matches it; without it the file is written as before. The answer (or the job result with restart) carries the `hash` of the saved file.",
         "requestBody": {
           "required": true,
           "content": {
@@ -29108,6 +29173,9 @@
                 "type": "object",
                 "properties": {
                   "content": {
+                    "type": "string"
+                  },
+                  "expectedHash": {
                     "type": "string"
                   },
                   "composePath": {
@@ -29153,6 +29221,7 @@
               },
               "example": {
                 "content": "string",
+                "expectedHash": "string",
                 "composePath": "string",
                 "envPath": "string",
                 "oldComposePath": "string",
@@ -30038,6 +30107,9 @@
                     "content": {
                       "type": "string"
                     },
+                    "hash": {
+                      "type": "string"
+                    },
                     "noEnvFile": {
                       "type": "boolean"
                     },
@@ -30053,7 +30125,8 @@
                   ]
                 },
                 "example": {
-                  "content": "FOO=bar\n# comment\nBAZ=qux\n"
+                  "content": "FOO=bar\n# comment\nBAZ=qux\n",
+                  "hash": "3f2a..."
                 }
               }
             }
@@ -30076,7 +30149,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "For a git stack with an additional env file that is not SOPS-encrypted, `additionalName` and `additionalContent` carry that file as the deploy placed it in the stack directory; the deploy applies it after `content` and before the stack's overrides."
+        "description": "For a git stack with an additional env file that is not SOPS-encrypted, `additionalName` and `additionalContent` carry that file as the deploy placed it in the stack directory; the deploy applies it after `content` and before the stack's overrides. `hash` identifies the .env as read; send it back as `expectedHash` on PUT to refuse a write over a file changed since."
       },
       "put": {
         "operationId": "put_api_stacks_name_env_raw",
@@ -30115,6 +30188,9 @@
                     "success": {
                       "type": "boolean"
                     },
+                    "hash": {
+                      "type": "string"
+                    },
                     "noEnvFile": {
                       "type": "boolean"
                     },
@@ -30127,16 +30203,20 @@
                   ]
                 },
                 "example": {
-                  "success": true
+                  "success": true,
+                  "hash": "9c1e..."
                 }
               }
             }
           },
           "400": {
-            "description": "Invalid body (content string required) or refusal to write a masked \"***\" placeholder"
+            "description": "Invalid body (content string required, expectedHash must be a string) or refusal to write a masked \"***\" placeholder"
           },
           "403": {
             "description": "Permission denied (requires stacks:edit, or environment access denied on enterprise), or the env file path is a protected location, or the environment is missing or out of scope (Enterprise non-admin)"
+          },
+          "409": {
+            "description": "The .env file changed on disk since it was read (expectedHash does not match); the body carries the current `hash`"
           },
           "500": {
             "description": "Failed to save environment file"
@@ -30150,6 +30230,7 @@
             "bearerAuth": []
           }
         ],
+        "description": "With `expectedHash` (the `hash` from GET) the write is refused with 409 when the .env on disk no longer matches it, so a change made outside Dockhand is not overwritten. Without it the file is written as before.",
         "requestBody": {
           "required": true,
           "content": {
@@ -30159,6 +30240,9 @@
                 "properties": {
                   "content": {
                     "type": "string"
+                  },
+                  "expectedHash": {
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -30166,7 +30250,8 @@
                 ]
               },
               "example": {
-                "content": "FOO=bar\nBAZ=qux\n"
+                "content": "FOO=bar\nBAZ=qux\n",
+                "expectedHash": "3f2a..."
               }
             }
           }

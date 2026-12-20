@@ -8,13 +8,16 @@ import { createJobResponse } from '$lib/server/sse';
 import { createRunRecorder } from '$lib/server/deploy-run-record';
 import { hashComposeContent, hashEnvFingerprint } from '$lib/server/deploy-run-record-core';
 import { deniesEnvScope } from '$lib/server/env-scope';
+import { checkExpectedHash, stackFileHash } from '$lib/server/stack-file-conflict-core';
 
 // GET /api/stacks/[name]/compose - Get compose file content
 /**
  * @openapi
  * summary: Get a stack's compose file content plus its resolved compose/env paths
+ * description: `hash` identifies the compose file as read; send it back as `expectedHash` on PUT to refuse a write over a file changed since.
  * path: name:string The stack name
  * query: env:integer Environment id the stack belongs to
+ * resp-200: {content:string!, hash:string!, stackDir:string, composePath:string, envPath:string, suggestedEnvPath:string}
  * resp-400: Invalid stack name
  * resp-403: Permission denied (needs stacks:view)
  * resp-404: Stack or compose file not found
@@ -51,6 +54,7 @@ export const GET: RequestHandler = async ({ params, url, cookies }) => {
 
 		return json({
 			content: result.content,
+			hash: stackFileHash(result.content ?? ''),
 			stackDir: result.stackDir,
 			composePath: result.composePath,
 			envPath: result.envPath,
@@ -66,12 +70,14 @@ export const GET: RequestHandler = async ({ params, url, cookies }) => {
 /**
  * @openapi
  * summary: Save a stack's compose file (and optionally relocate it, bind a secret provider, and redeploy)
- * description: Every accepted PUT persists the compose content; with restart it also redeploys. Supports moving the compose/env to a new path and binding a secret provider.
+ * description: Every accepted PUT persists the compose content; with restart it also redeploys. Supports moving the compose/env to a new path and binding a secret provider. With `expectedHash` (the `hash` from GET) nothing is written and the answer is 409 when the compose file on disk no longer matches it; without it the file is written as before. The answer (or the job result with restart) carries the `hash` of the saved file.
  * path: name:string The stack name
  * query: env:integer Environment id the stack belongs to
- * body: {content:string!, composePath:string, envPath:string, oldComposePath:string, oldEnvPath:string, moveFromDir:string, restart:boolean, secretProviderId:integer, pull:boolean, respectPullPolicy:boolean, build:boolean, pullBase:boolean, forceRecreate:boolean}
- * resp-400: Invalid request (e.g. missing content, or secretProviderId wrong type)
+ * body: {content:string!, expectedHash:string, composePath:string, envPath:string, oldComposePath:string, oldEnvPath:string, moveFromDir:string, restart:boolean, secretProviderId:integer, pull:boolean, respectPullPolicy:boolean, build:boolean, pullBase:boolean, forceRecreate:boolean}
+ * resp-200: {success:boolean!, hash:string}
+ * resp-400: Invalid request (e.g. missing content, expectedHash or secretProviderId of the wrong type)
  * resp-403: Permission denied (needs stacks:edit; binding a secret provider also needs secrets:view), or the environment is missing or out of scope (Enterprise non-admin)
+ * resp-409: The compose file changed on disk since it was read (expectedHash does not match); the body carries the current `hash`
  * resp-500: Failed to save or deploy the compose file
  */
 export const PUT: RequestHandler = async ({ params, request, url, cookies }) => {
@@ -96,7 +102,7 @@ export const PUT: RequestHandler = async ({ params, request, url, cookies }) => 
 
 	try {
 		const body = await request.json();
-		const { content, restart = false, composePath, envPath, moveFromDir, oldComposePath, oldEnvPath, secretProviderId, pull, respectPullPolicy, build, pullBase, forceRecreate } = body;
+		const { content, expectedHash, restart = false, composePath, envPath, moveFromDir, oldComposePath, oldEnvPath, secretProviderId, pull, respectPullPolicy, build, pullBase, forceRecreate } = body;
 
 		if (!content || typeof content !== 'string') {
 			return json({ error: 'Compose file content is required' }, { status: 400 });
@@ -120,6 +126,19 @@ export const PUT: RequestHandler = async ({ params, request, url, cookies }) => 
 		) {
 			return json({ error: 'Permission denied: binding a secret provider requires the secrets permission' }, { status: 403 });
 		}
+
+		if (expectedHash !== undefined && expectedHash !== null) {
+			const current = await getStackComposeFile(name, envIdNum);
+			const currentContent = current.success ? (current.content ?? '') : '';
+			const check = checkExpectedHash(expectedHash, currentContent);
+			if (check === 'invalid') {
+				return json({ error: 'expectedHash must be a string' }, { status: 400 });
+			}
+			if (check === 'conflict') {
+				return json({ error: 'The compose file changed on disk since it was opened', conflict: 'compose', hash: stackFileHash(currentContent) }, { status: 409 });
+			}
+		}
+		const savedHash = stackFileHash(content);
 
 		// Build options object for custom paths, move operation, file renames, and secret provider binding
 		const pathOptions = (composePath || envPath !== undefined || moveFromDir || oldComposePath || oldEnvPath || secretProviderId !== undefined)
@@ -218,19 +237,19 @@ export const PUT: RequestHandler = async ({ params, request, url, cookies }) => 
 					recorder?.addSecrets(result.resolvedSecrets ?? []);
 
 					if (!result.success) {
-						send('result', { success: false, error: result.error });
+						send('result', { success: false, error: result.error, hash: savedHash });
 						return;
 					}
-					send('result', { success: true });
+					send('result', { success: true, hash: savedHash });
 				} catch (error: any) {
 					console.error(`Error deploying stack ${name}:`, error);
-					send('result', { success: false, error: error.message || 'Failed to deploy stack' });
+					send('result', { success: false, error: error.message || 'Failed to deploy stack', hash: savedHash });
 				}
 			}, request, recorder);
 		}
 
 		// No restart: the content is already persisted above.
-		return json({ success: true });
+		return json({ success: true, hash: savedHash });
 	} catch (error: any) {
 		console.error(`Error updating compose file for stack ${name}:`, error);
 		return json({ error: error.message || 'Failed to update compose file' }, { status: 500 });

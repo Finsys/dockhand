@@ -2635,6 +2635,12 @@
 	"stacks_modal_persistence_title": "Deze locatie is niet persistent",
 	"stacks_modal_persistence_pick_another": "Kies een andere locatie",
 	"stacks_modal_persistence_use_anyway": "Toch gebruiken",
+	"stacks_modal_file_conflict_title": "Bestand gewijzigd op schijf",
+	"stacks_modal_file_conflict_env": "Het .env-bestand is buiten Dockhand gewijzigd nadat deze stack werd geopend. Overschrijf het met de versie uit de editor, of laad het opnieuw van schijf en verwerp je wijzigingen eraan.",
+	"stacks_modal_file_conflict_compose": "Het compose-bestand is buiten Dockhand gewijzigd nadat deze stack werd geopend. Overschrijf het met de versie uit de editor, of laad het opnieuw van schijf en verwerp je wijzigingen eraan.",
+	"stacks_modal_file_conflict_cancel": "Annuleren",
+	"stacks_modal_file_conflict_reload": "Opnieuw laden van schijf",
+	"stacks_modal_file_conflict_overwrite": "Overschrijven",
 	"stacks_modal_relocate_title": "Stack verplaatsen?",
 	"stacks_modal_relocate_description": [
 		{

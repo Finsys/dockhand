@@ -116,6 +116,12 @@ export function mergeVariablesIntoRawContent(
 	return joined && !joined.endsWith('\n') ? `${joined}\n` : joined;
 }
 
+/** The .env text a save writes for these rows: the file updated in place, or fresh text when there is none. */
+export function rawContentForSave(rawContent: string, variables: EnvVarLike[]): string {
+	if (!rawContent.trim()) return generateRawContent(variables) || rawContent;
+	return mergeVariablesIntoRawContent(rawContent, variables);
+}
+
 /**
  * The text the editor shows, and so the text to parse back when saving or leaving text
  * view: the file when it has content, otherwise the rows rendered as text.

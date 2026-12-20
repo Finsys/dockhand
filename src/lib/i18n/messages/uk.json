@@ -2947,6 +2947,12 @@
 	"stacks_modal_persistence_title": "Дані в цьому розташуванні не зберігатимуться постійно",
 	"stacks_modal_persistence_pick_another": "Вибрати інше розташування",
 	"stacks_modal_persistence_use_anyway": "Усе одно використати",
+	"stacks_modal_file_conflict_title": "Файл змінено на диску",
+	"stacks_modal_file_conflict_env": "Файл .env було змінено поза Dockhand після відкриття цього стека. Перезапишіть його версією з редактора або завантажте знову з диска, відмовившись від своїх змін у ньому.",
+	"stacks_modal_file_conflict_compose": "Файл compose було змінено поза Dockhand після відкриття цього стека. Перезапишіть його версією з редактора або завантажте знову з диска, відмовившись від своїх змін у ньому.",
+	"stacks_modal_file_conflict_cancel": "Скасувати",
+	"stacks_modal_file_conflict_reload": "Завантажити з диска",
+	"stacks_modal_file_conflict_overwrite": "Перезаписати",
 	"stacks_modal_relocate_title": "Перемістити стек?",
 	"stacks_modal_relocate_description": [
 		{

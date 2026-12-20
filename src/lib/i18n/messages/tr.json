@@ -2635,6 +2635,12 @@
 	"stacks_modal_persistence_title": "Bu konum kalıcı değil",
 	"stacks_modal_persistence_pick_another": "Başka bir konum seçin",
 	"stacks_modal_persistence_use_anyway": "Yine de kullan",
+	"stacks_modal_file_conflict_title": "Dosya diskte değişti",
+	"stacks_modal_file_conflict_env": ".env dosyası bu stack açıldıktan sonra Dockhand dışında değiştirildi. Düzenleyicideki sürümle üzerine yazın veya diskten yeniden yükleyip bu dosyadaki düzenlemelerinizi bırakın.",
+	"stacks_modal_file_conflict_compose": "Compose dosyası bu stack açıldıktan sonra Dockhand dışında değiştirildi. Düzenleyicideki sürümle üzerine yazın veya diskten yeniden yükleyip bu dosyadaki düzenlemelerinizi bırakın.",
+	"stacks_modal_file_conflict_cancel": "İptal",
+	"stacks_modal_file_conflict_reload": "Diskten yeniden yükle",
+	"stacks_modal_file_conflict_overwrite": "Üzerine yaz",
 	"stacks_modal_relocate_title": "Stack taşınsın mı?",
 	"stacks_modal_relocate_description": [
 		{

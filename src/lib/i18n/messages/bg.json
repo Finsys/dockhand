@@ -2986,6 +2986,12 @@
 	"stacks_modal_persistence_title": "Това местоположение не се запазва трайно",
 	"stacks_modal_persistence_pick_another": "Изберете друго местоположение",
 	"stacks_modal_persistence_use_anyway": "Използвай въпреки това",
+	"stacks_modal_file_conflict_title": "Файлът е променен на диска",
+	"stacks_modal_file_conflict_env": "Файлът .env е променен извън Dockhand, след като този стек беше отворен. Презапишете го с версията от редактора или го заредете отново от диска и откажете промените си в него.",
+	"stacks_modal_file_conflict_compose": "Файлът compose е променен извън Dockhand, след като този стек беше отворен. Презапишете го с версията от редактора или го заредете отново от диска и откажете промените си в него.",
+	"stacks_modal_file_conflict_cancel": "Отказ",
+	"stacks_modal_file_conflict_reload": "Зареди от диска",
+	"stacks_modal_file_conflict_overwrite": "Презапиши",
 	"stacks_modal_relocate_title": "Да се премести ли стекът?",
 	"stacks_modal_relocate_description": [
 		{

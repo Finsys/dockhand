@@ -2687,6 +2687,12 @@
 	"stacks_modal_persistence_title": "Este local não é persistido",
 	"stacks_modal_persistence_pick_another": "Escolha outro local",
 	"stacks_modal_persistence_use_anyway": "Use-o de qualquer maneira",
+	"stacks_modal_file_conflict_title": "Arquivo alterado no disco",
+	"stacks_modal_file_conflict_env": "O arquivo .env foi alterado fora do Dockhand depois que esta stack foi aberta. Substitua-o pela versão do editor ou recarregue-o do disco e descarte suas alterações nele.",
+	"stacks_modal_file_conflict_compose": "O arquivo compose foi alterado fora do Dockhand depois que esta stack foi aberta. Substitua-o pela versão do editor ou recarregue-o do disco e descarte suas alterações nele.",
+	"stacks_modal_file_conflict_cancel": "Cancelar",
+	"stacks_modal_file_conflict_reload": "Recarregar do disco",
+	"stacks_modal_file_conflict_overwrite": "Substituir",
 	"stacks_modal_relocate_title": "Realocar stack?",
 	"stacks_modal_relocate_description": [
 		{

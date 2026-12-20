@@ -2635,6 +2635,12 @@
 	"stacks_modal_persistence_title": "此位置未持久化",
 	"stacks_modal_persistence_pick_another": "选择其他位置",
 	"stacks_modal_persistence_use_anyway": "仍然使用",
+	"stacks_modal_file_conflict_title": "磁盘上的文件已更改",
+	"stacks_modal_file_conflict_env": "打开此堆栈后，.env 文件在 Dockhand 之外被修改。用编辑器中的版本覆盖它，或者从磁盘重新加载并放弃你对它的修改。",
+	"stacks_modal_file_conflict_compose": "打开此堆栈后，compose 文件在 Dockhand 之外被修改。用编辑器中的版本覆盖它，或者从磁盘重新加载并放弃你对它的修改。",
+	"stacks_modal_file_conflict_cancel": "取消",
+	"stacks_modal_file_conflict_reload": "从磁盘重新加载",
+	"stacks_modal_file_conflict_overwrite": "覆盖",
 	"stacks_modal_relocate_title": "迁移堆栈?",
 	"stacks_modal_relocate_description": [
 		{

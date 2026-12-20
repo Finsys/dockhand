@@ -2635,6 +2635,12 @@
 	"stacks_modal_persistence_title": "이 위치는 영구 저장되지 않아요",
 	"stacks_modal_persistence_pick_another": "다른 위치 선택",
 	"stacks_modal_persistence_use_anyway": "그대로 사용",
+	"stacks_modal_file_conflict_title": "디스크의 파일이 변경됨",
+	"stacks_modal_file_conflict_env": ".env 파일이 이 스택을 연 후 Dockhand 외부에서 변경되었습니다. 편집기의 버전으로 덮어쓰거나, 디스크에서 다시 불러와 이 파일에 대한 편집 내용을 버리세요.",
+	"stacks_modal_file_conflict_compose": "compose 파일이 이 스택을 연 후 Dockhand 외부에서 변경되었습니다. 편집기의 버전으로 덮어쓰거나, 디스크에서 다시 불러와 이 파일에 대한 편집 내용을 버리세요.",
+	"stacks_modal_file_conflict_cancel": "취소",
+	"stacks_modal_file_conflict_reload": "디스크에서 다시 불러오기",
+	"stacks_modal_file_conflict_overwrite": "덮어쓰기",
 	"stacks_modal_relocate_title": "스택 위치를 이동할까요?",
 	"stacks_modal_relocate_description": [
 		{

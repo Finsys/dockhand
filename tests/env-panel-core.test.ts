@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { parseRawContent, generateRawContent, textEditorContent, keysInRawContent, mergeParsedIntoVariables, type EnvVarLike, mergeVariablesIntoRawContent, injectedKeysNeedCollapse } from '../src/lib/utils/env-panel-core';
+import { parseRawContent, generateRawContent, textEditorContent, keysInRawContent, mergeParsedIntoVariables, type EnvVarLike, mergeVariablesIntoRawContent, injectedKeysNeedCollapse, rawContentForSave } from '../src/lib/utils/env-panel-core';
 import { envValueToText, envValueToTextPreserving } from '../src/lib/utils/env-file-values';
 
 /**
@@ -326,5 +326,28 @@ describe('injectedKeysNeedCollapse (provider banner collapse threshold)', () => 
 	test('the threshold is overridable', () => {
 		expect(injectedKeysNeedCollapse(2, 3)).toBe(false);
 		expect(injectedKeysNeedCollapse(3, 3)).toBe(true);
+	});
+});
+
+describe('rawContentForSave', () => {
+	const roundTrip = (raw: string) => rawContentForSave(raw, parseRawContent(raw).vars);
+
+	// So "not edited" has to be judged against this text, not against the file as read.
+	test('an untouched file can come back different from the file on disk', () => {
+		expect(roundTrip('A=1\r\nB=2\r\n')).toBe('A=1\nB=2\n');
+		expect(roundTrip('FOO=bar')).toBe('FOO=bar\n');
+		expect(roundTrip('# c\nFOO=1\n')).toBe('# c\nFOO=1\n');
+	});
+
+	test('an edited value gives different text from the untouched file', () => {
+		const raw = 'A=1\r\nB=2\r\n';
+		const vars = parseRawContent(raw).vars.map((v) => (v.key === 'B' ? { ...v, value: '3' } : v));
+		expect(rawContentForSave(raw, vars)).not.toBe(roundTrip(raw));
+	});
+
+	test('with no file, the rows become fresh text, and nothing to write stays empty', () => {
+		expect(rawContentForSave('', [{ key: 'A', value: '1' }, { key: 'S', value: 'x', isSecret: true }])).toBe('A=1\n');
+		expect(rawContentForSave('', [{ key: 'S', value: 'x', isSecret: true }])).toBe('');
+		expect(rawContentForSave('  \n', [])).toBe('  \n');
 	});
 });

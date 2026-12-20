@@ -2635,6 +2635,12 @@
 	"stacks_modal_persistence_title": "この場所は永続化されていません",
 	"stacks_modal_persistence_pick_another": "別の場所を選択",
 	"stacks_modal_persistence_use_anyway": "このまま使用",
+	"stacks_modal_file_conflict_title": "ディスク上のファイルが変更されました",
+	"stacks_modal_file_conflict_env": ".env ファイルは、このスタックを開いた後に Dockhand の外部で変更されました。エディターの内容で上書きするか、ディスクから再読み込みしてこのファイルへの編集を破棄してください。",
+	"stacks_modal_file_conflict_compose": "compose ファイルは、このスタックを開いた後に Dockhand の外部で変更されました。エディターの内容で上書きするか、ディスクから再読み込みしてこのファイルへの編集を破棄してください。",
+	"stacks_modal_file_conflict_cancel": "キャンセル",
+	"stacks_modal_file_conflict_reload": "ディスクから再読み込み",
+	"stacks_modal_file_conflict_overwrite": "上書き",
 	"stacks_modal_relocate_title": "スタックを移動しますか？",
 	"stacks_modal_relocate_description": [
 		{

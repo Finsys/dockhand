@@ -3027,6 +3027,12 @@
 	"stacks_modal_persistence_title": "Ta lokalizacja nie jest trwała",
 	"stacks_modal_persistence_pick_another": "Wybierz inną lokalizację",
 	"stacks_modal_persistence_use_anyway": "Użyj mimo to",
+	"stacks_modal_file_conflict_title": "Plik zmienił się na dysku",
+	"stacks_modal_file_conflict_env": "Plik .env został zmieniony poza Dockhandem po otwarciu tego stacka. Nadpisz go wersją z edytora albo wczytaj go ponownie z dysku i porzuć swoje zmiany w nim.",
+	"stacks_modal_file_conflict_compose": "Plik compose został zmieniony poza Dockhandem po otwarciu tego stacka. Nadpisz go wersją z edytora albo wczytaj go ponownie z dysku i porzuć swoje zmiany w nim.",
+	"stacks_modal_file_conflict_cancel": "Anuluj",
+	"stacks_modal_file_conflict_reload": "Wczytaj z dysku",
+	"stacks_modal_file_conflict_overwrite": "Nadpisz",
 	"stacks_modal_relocate_title": "Przenieść stack?",
 	"stacks_modal_relocate_description": [
 		{
