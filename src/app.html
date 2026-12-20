@@ -3,10 +3,10 @@
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
-		<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-		<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
-		<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
-		<link rel="manifest" href="/site.webmanifest" crossorigin="use-credentials" />
+		<link rel="apple-touch-icon" sizes="180x180" href="%sveltekit.assets%/apple-touch-icon.png" />
+		<link rel="icon" type="image/png" sizes="32x32" href="%sveltekit.assets%/favicon-32x32.png" />
+		<link rel="icon" type="image/png" sizes="16x16" href="%sveltekit.assets%/favicon-16x16.png" />
+		<link rel="manifest" href="%sveltekit.assets%/site.webmanifest" crossorigin="use-credentials" />
 		<script>
 			// Same rule as theme-toggle.svelte, applied before the bundle loads so the page never flashes white.
 			// The chosen dark theme's own background is applied to the boot screen too, so it matches the app
@@ -41,7 +41,7 @@
 	</head>
 	<body data-sveltekit-preload-data="hover">
 		<!-- Shown while the bundle downloads; the root layout removes it once mounted. -->
-		<div id="app-boot" role="status" aria-label="Loading"><img src="/logo.svg" alt="" /><div></div></div>
+		<div id="app-boot" role="status" aria-label="Loading"><img src="%sveltekit.assets%/logo.svg" alt="" /><div></div></div>
 		<div style="display: contents">%sveltekit.body%</div>
 	</body>
 </html>
