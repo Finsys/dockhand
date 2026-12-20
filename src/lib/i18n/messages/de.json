@@ -7304,7 +7304,7 @@
 	"settings_secrets_field_vaultwarden_master_password": "Master-Passwort",
 	"settings_secrets_field_vaultwarden_master_password_hint": "Es entschlüsselt alles, was dieses Konto sehen kann, und wird auch mit einem API-Schlüssel benötigt.",
 	"settings_secrets_field_vaultwarden_client_id": "Client-ID des API-Schlüssels",
-	"settings_secrets_field_vaultwarden_client_id_hint": "Nur für ein Konto mit Zwei-Faktor-Anmeldung. Du findest sie im Web-Tresor in den Sicherheitseinstellungen unter den Schlüsseln.",
+	"settings_secrets_field_vaultwarden_client_id_hint": "Nur für ein Konto mit Zwei-Faktor-Anmeldung. Im Web-Tresor: Settings > Security > Keys > View API key.",
 	"settings_secrets_field_vaultwarden_client_secret": "Client-Secret des API-Schlüssels",
 	"settings_secrets_field_vaultwarden_client_secret_hint": "Steht neben der Client-ID. Damit kann Dockhand diesen Tresor ohne Zwei-Faktor-Code öffnen.",
 	"settings_secrets_bulk_vaultwarden_label": "Ordner oder Sammlung",

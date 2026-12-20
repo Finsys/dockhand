@@ -7138,7 +7138,7 @@
 	"settings_secrets_field_vaultwarden_master_password": "Password principale",
 	"settings_secrets_field_vaultwarden_master_password_hint": "Decifra tutto ciò che questo account può vedere ed è necessaria anche con una chiave API.",
 	"settings_secrets_field_vaultwarden_client_id": "Client ID della chiave API",
-	"settings_secrets_field_vaultwarden_client_id_hint": "Solo per un account con verifica in due passaggi. Si trova nella cassaforte web, nelle impostazioni di sicurezza, tra le chiavi.",
+	"settings_secrets_field_vaultwarden_client_id_hint": "Solo per un account con accesso in due passaggi. Nella cassaforte web: Settings > Security > Keys > View API key.",
 	"settings_secrets_field_vaultwarden_client_secret": "Client secret della chiave API",
 	"settings_secrets_field_vaultwarden_client_secret_hint": "È mostrato accanto al client ID. Con esso Dockhand può aprire questa cassaforte senza codice di verifica.",
 	"settings_secrets_bulk_vaultwarden_label": "Cartella o raccolta",

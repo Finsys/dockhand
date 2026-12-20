@@ -7022,7 +7022,7 @@
 	"settings_secrets_field_vaultwarden_master_password": "Master password",
 	"settings_secrets_field_vaultwarden_master_password_hint": "Dit ontsleutelt alles wat dit account kan zien en is ook met een API key nodig.",
 	"settings_secrets_field_vaultwarden_client_id": "Client ID van de API key",
-	"settings_secrets_field_vaultwarden_client_id_hint": "Alleen voor een account met tweestapsaanmelding. Te vinden in de webkluis, bij de sleutels in de beveiligingsinstellingen.",
+	"settings_secrets_field_vaultwarden_client_id_hint": "Alleen voor een account met inloggen in twee stappen. In de webkluis: Settings > Security > Keys > View API key.",
 	"settings_secrets_field_vaultwarden_client_secret": "Client secret van de API key",
 	"settings_secrets_field_vaultwarden_client_secret_hint": "Staat naast de client ID. Hiermee kan Dockhand deze kluis openen zonder tweestapscode.",
 	"settings_secrets_bulk_vaultwarden_label": "Map of collectie",

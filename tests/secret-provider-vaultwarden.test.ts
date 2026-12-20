@@ -253,15 +253,25 @@ describe('Vaultwarden provider with a fake bw executable', () => {
 		expect(callLines().length).toBe(3); // one session and one listing for the batch
 	});
 
-	test('leaves out missing, ambiguous, empty and malformed references', async () => {
-		const result = await vaultwardenProvider.resolveSecretReferences(config, [
-			'bwv://missing',
-			'bwv://DB_PASSWORD',
-			'bwv://EMPTY',
-			'bwv://',
-			'bwv:///password'
-		]);
+	test('leaves malformed references out without failing', async () => {
+		const result = await vaultwardenProvider.resolveSecretReferences(config, ['bwv://', 'bwv:///password']);
 		expect(result.size).toBe(0);
+	});
+
+	// A deploy must not start the container with the literal bwv:// string as the value.
+	test('a missing, ambiguous or empty reference fails the resolution and names it', async () => {
+		for (const ref of ['bwv://missing', 'bwv://DB_PASSWORD', 'bwv://EMPTY', 'bwv://TEAM_KEY/totp']) {
+			const message = await errorOf(vaultwardenProvider.resolveSecretReferences(config, ['bwv://TEAM_KEY', ref]));
+			expect(message).toStartWith('Vaultwarden could not resolve');
+			expect(message).toContain(JSON.stringify(ref));
+			expect(message).not.toContain('team-secret');
+		}
+	});
+
+	// The editor probe goes through both methods depending on its cache; both must agree.
+	test('the combined probe reports a missing reference the same way', async () => {
+		const message = await errorOf(vaultwardenProvider.resolveCombined!(config, 'app', ['bwv://TEAM_KEY', 'bwv://missing']));
+		expect(message).toBe('Vaultwarden could not resolve "bwv://missing" (no such item)');
 	});
 
 	test('a failed login rejects the references instead of leaving literals', async () => {
@@ -331,6 +341,17 @@ describe('Vaultwarden login reuse', () => {
 	test('a wrong password never rides on a valid login', async () => {
 		expect((await vaultwardenProvider.testConnection(config)).ok).toBe(true);
 		expect((await vaultwardenProvider.testConnection({ ...config, masterPassword: 'no' })).ok).toBe(false);
+	});
+
+	test('another account never rides on a valid login', async () => {
+		await vaultwardenProvider.testConnection(config);
+		await vaultwardenProvider.testConnection({ ...config, email: 'other@example.com' });
+		expect(count('login')).toBe(2);
+	});
+
+	test('a wrong API key secret never rides on a valid login', async () => {
+		expect((await vaultwardenProvider.testConnection(apiConfig)).ok).toBe(true);
+		expect((await vaultwardenProvider.testConnection({ ...apiConfig, clientSecret: 'no' })).ok).toBe(false);
 	});
 
 	test('a bad selector does not cost the login', async () => {

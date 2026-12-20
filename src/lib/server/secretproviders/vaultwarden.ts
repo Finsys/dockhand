@@ -563,16 +563,24 @@ function parseReference(raw: string): { item: string; field: RefField } | null {
 	return { item, field: (slash >= 0 && field) || 'password' };
 }
 
-/** Resolves references against an item list. Misses are logged and left out. */
-function lookupRefs(items: JsonObject[], refs: string[], logPrefix: string): Map<string, string> {
+/**
+ * Resolves references against an item list. A malformed reference is logged and left
+ * as it is; a well-formed one that finds no single item or value is returned in
+ * `misses`, which the callers refuse rather than let the literal reach a container.
+ */
+function lookupRefs(items: JsonObject[], refs: string[], logPrefix: string): { resolved: Map<string, string>; misses: string[] } {
 	const resolved = new Map<string, string>();
+	const misses: string[] = [];
+	const prefix = logPrefix ? `${logPrefix} ` : '';
 	for (const raw of new Set(refs)) {
-		const skip = (why: string) =>
-			console.warn(`${logPrefix}Vaultwarden reference ${JSON.stringify(raw)} did not resolve: ${why}`);
+		const skip = (why: string) => {
+			console.warn(`${prefix}Vaultwarden reference ${JSON.stringify(raw)} did not resolve: ${why}`);
+			misses.push(`${JSON.stringify(raw)} (${why})`);
+		};
 
 		const ref = parseReference(raw);
 		if (!ref) {
-			skip('expected bwv://ITEM[/FIELD]');
+			console.warn(`${prefix}Vaultwarden reference ${JSON.stringify(raw)} did not resolve: expected bwv://ITEM[/FIELD]`);
 			continue;
 		}
 		const byId = items.filter((i) => i.id === ref.item);
@@ -589,6 +597,12 @@ function lookupRefs(items: JsonObject[], refs: string[], logPrefix: string): Map
 		}
 		resolved.set(raw, value);
 	}
+	return { resolved, misses };
+}
+
+/** The resolved references, or an error naming every one that did not resolve. */
+function refsOrThrow({ resolved, misses }: { resolved: Map<string, string>; misses: string[] }): Map<string, string> {
+	if (misses.length > 0) throw new BwCliError(`Vaultwarden could not resolve ${misses.join(', ')}`);
 	return resolved;
 }
 
@@ -626,7 +640,7 @@ export const vaultwardenProvider: SecretProvider<VaultwardenConfig> = {
 		try {
 			// One listing for the whole batch: every bw start costs a second or so.
 			const items = await withSession(account(config), (session) => list(session, 'items'));
-			return lookupRefs(items, refs, logPrefix);
+			return refsOrThrow(lookupRefs(items, refs, logPrefix));
 		} catch (error: unknown) {
 			throw sanitized(error);
 		}
@@ -660,7 +674,7 @@ export const vaultwardenProvider: SecretProvider<VaultwardenConfig> = {
 				const items = await list(session, 'items');
 				return {
 					bulk: scope ? bulkRecord(items.filter((item) => inScope(item, scope))) : {},
-					refs: lookupRefs(items, refs, logPrefix)
+					refs: refsOrThrow(lookupRefs(items, refs, logPrefix))
 				};
 			});
 		} catch (error: unknown) {
