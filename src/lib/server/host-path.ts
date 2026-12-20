@@ -566,7 +566,12 @@ export function rewriteComposeVolumePaths(composeContent: string, workingDir: st
 	//   - ../something:/container/path
 	//   - "./something:/container/path"
 	//   - '../something:/container/path'
-	const lines = composeContent.split('\n');
+	// Split on CRLF or LF so a Windows-saved compose file matches too; without this a
+	// trailing \r defeats the regex (the `.` in `(:.+)$` does not match \r) and the
+	// relative bind goes untranslated. Preserve the dominant line ending on rejoin so a
+	// CRLF file stays CRLF and we do not silently rewrite the user's whitespace.
+	const eol = composeContent.includes('\r\n') ? '\r\n' : '\n';
+	const lines = composeContent.split(/\r?\n/);
 	const modifiedLines: string[] = [];
 
 	for (const line of lines) {
@@ -604,7 +609,7 @@ export function rewriteComposeVolumePaths(composeContent: string, workingDir: st
 	}
 
 	return {
-		content: modifiedLines.join('\n'),
+		content: modifiedLines.join(eol),
 		modified: changes.length > 0,
 		changes
 	};
