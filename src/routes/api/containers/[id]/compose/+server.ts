@@ -1,8 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getPortableContainerConfig, inspectContainer, inspectImage } from '$lib/server/docker';
-import { getSecretKeysToMask } from '$lib/server/db';
-import { getStackComposeFile } from '$lib/server/stacks';
+import { maskStackSecretEnv } from '$lib/server/container-secret-mask';
 import { authorize } from '$lib/server/authorize';
 import { validateDockerIdParam } from '$lib/server/docker-validation';
 import { getOwnContainerId } from '$lib/server/host-path';
@@ -47,17 +46,7 @@ export const GET: RequestHandler = async ({ params, url, cookies }) => {
 
 		// Mask secret env vars for a compose-stack container, exactly like the inspect
 		// endpoint - `containers:view` must never expose secrets that inspect hides.
-		if (stackProject && Array.isArray(containerData.Config?.Env)) {
-			const composeResult = await getStackComposeFile(stackProject, envIdNum).catch(() => null);
-			const secretKeys = await getSecretKeysToMask(stackProject, envIdNum, composeResult?.content);
-			if (secretKeys.size > 0) {
-				containerData.Config!.Env = containerData.Config!.Env!.map((entry: string) => {
-					const eqIdx = entry.indexOf('=');
-					if (eqIdx === -1) return entry;
-					return secretKeys.has(entry.substring(0, eqIdx)) ? `${entry.substring(0, eqIdx)}=***` : entry;
-				});
-			}
-		}
+		await maskStackSecretEnv(containerData.Config, envIdNum);
 
 		// Inspect the image so image-inherited env / entrypoint / cmd / labels can be
 		// subtracted (best effort - if the image is gone, we keep everything).
