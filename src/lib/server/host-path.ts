@@ -24,6 +24,11 @@ import * as http from 'node:http';
 import { resolve } from 'node:path';
 import { isSelfInspectCandidate } from './host-path-core';
 import { resolveOwnContainerId } from './container-id-core';
+import {
+	correctOwnContainerId,
+	type ContainerIdentity,
+	type ContainerListEntry
+} from './own-container-identity-core';
 
 // Cache the host data dir to avoid repeated API calls
 let cachedHostDataDir: string | null = null;
@@ -45,11 +50,18 @@ let cachedAutoTcpHost: string | null = null;
 let cachedOwnNetworkMode: string | null = null;
 let cachedOwnAllNetworks: string[] | null = null;
 let cachedOwnExtraHosts: string[] | null = null;
+// The container id confirmed to be Dockhand by a successful self-inspect. Set when the
+// /proc-derived guess pointed at the wrong container (shared netns) and the real one was
+// found by scanning the container list. getOwnContainerId prefers it once set.
+let cachedCorrectedContainerId: string | null = null;
 
 /**
  * Get our own container ID
  */
 export function getOwnContainerId(): string | null {
+	// A self-inspect may have corrected the /proc guess (it pointed at the network owner
+	// under `network_mode: service:X`); prefer that confirmed id once detectHostDataDir ran.
+	if (cachedCorrectedContainerId) return cachedCorrectedContainerId;
 	const read = (p: string): string | null => {
 		try {
 			return readFileSync(p, 'utf-8');
@@ -77,10 +89,45 @@ export interface ContainerMount {
 
 /** Docker container inspect fields we read to populate the caches. */
 interface OwnContainerInfo {
+	Image?: string;
 	Mounts?: Array<{ Type?: string; Name?: string; Source: string; Destination: string }>;
-	Config?: { Env?: string[] };
+	Config?: { Image?: string; Env?: string[] };
 	HostConfig?: { ExtraHosts?: string[] };
 	NetworkSettings?: { Networks?: Record<string, unknown> };
+}
+
+/**
+ * GET a Docker API path over the unix socket (or a tcp:// DOCKER_HOST) and parse JSON.
+ * Used only by the self-inspect at startup; the rest of the app goes through docker.ts.
+ */
+function dockerApiGet(apiPath: string, socketPath: string, dockerHost?: string): Promise<unknown> {
+	return new Promise((resolvePromise, reject) => {
+		const reqOptions: http.RequestOptions = dockerHost?.startsWith('tcp://')
+			? (() => {
+				const u = new URL(dockerHost.replace('tcp://', 'http://'));
+				return { hostname: u.hostname, port: u.port, path: apiPath, method: 'GET' };
+			})()
+			: { socketPath, path: apiPath, method: 'GET' };
+
+		const req = http.request(reqOptions, (res) => {
+			const chunks: Buffer[] = [];
+			res.on('data', (chunk: Buffer) => chunks.push(chunk));
+			res.on('end', () => {
+				if (res.statusCode === 200) {
+					try {
+						resolvePromise(JSON.parse(Buffer.concat(chunks).toString('utf-8')));
+					} catch {
+						reject(new Error('Failed to parse Docker API response'));
+					}
+				} else {
+					reject(new Error(`Docker API ${apiPath} failed: ${res.statusCode}`));
+				}
+			});
+			res.on('error', reject);
+		});
+		req.on('error', reject);
+		req.end();
+	});
 }
 
 /**
@@ -175,18 +222,36 @@ async function inspectOwnContainerViaDbEnv(containerId: string, dataDir: string)
 		return null;
 	}
 	const candidates = envs.filter(isSelfInspectCandidate);
+	// GET a container path over a specific env; throws on a non-200 so correctOwnContainerId's
+	// inspect/list contract (resolve-or-throw) holds on this route too.
+	const getViaEnv = async (envId: number, apiPath: string): Promise<unknown> => {
+		const res = await dockerFetch(apiPath, {}, envId);
+		if (!res.ok) {
+			await res.body?.cancel().catch(() => {});
+			throw new Error(`Docker API ${apiPath} failed: ${res.status}`);
+		}
+		return res.json();
+	};
 	for (const env of candidates) {
 		try {
-			const res = await dockerFetch(`/containers/${containerId}/json`, {}, env.id);
-			if (!res.ok) {
-				await res.body?.cancel().catch(() => {});
-				continue;
+			const candidateInspect = (await getViaEnv(env.id, `/containers/${containerId}/json`)) as OwnContainerInfo;
+			// Same shared-netns correction as the socket path: the /proc guess may be the
+			// network owner, not Dockhand.
+			const { id, inspect, corrected } = await correctOwnContainerId({
+				candidateId: containerId,
+				candidateInspect,
+				dataDir,
+				inspect: (cid) => getViaEnv(env.id, `/containers/${cid}/json`) as Promise<ContainerIdentity>,
+				list: () => getViaEnv(env.id, '/containers/json?all=true') as Promise<ContainerListEntry[]>
+			});
+			if (corrected) {
+				cachedCorrectedContainerId = id;
+				console.log(`[HostPath] Corrected own container ID to ${id.substring(0, 12)} (shared netns)`);
 			}
-			const info = await res.json() as OwnContainerInfo;
 			const tcpHost = `tcp://${env.host}:${env.port}`;
-			populateCachesFromInspect(info, tcpHost);
+			populateCachesFromInspect(inspect as OwnContainerInfo, tcpHost);
 			console.log(`[HostPath] Reached own container via direct env "${env.name}"; own DOCKER_HOST=${tcpHost}`);
-			return resolveDataDirFromInspect(info, dataDir);
+			return resolveDataDirFromInspect(inspect as OwnContainerInfo, dataDir);
 		} catch {
 			continue;
 		}
@@ -208,6 +273,7 @@ export function resetHostDetection(): void {
 	cachedOwnNetworkMode = null;
 	cachedOwnAllNetworks = null;
 	cachedOwnExtraHosts = null;
+	cachedCorrectedContainerId = null;
 }
 
 /** Test-only: seed the container-mount table so mount-dependent path translation
@@ -250,54 +316,30 @@ export async function detectHostDataDir(): Promise<string | null> {
 		// Try unix socket first, fall back to TCP if DOCKER_HOST is set
 		const socketPath = process.env.DOCKER_SOCKET || '/var/run/docker.sock';
 		const dockerHost = process.env.DOCKER_HOST;
+		const get = (apiPath: string) => dockerApiGet(apiPath, socketPath, dockerHost);
 
-		const containerInfo = await new Promise<any>((resolvePromise, reject) => {
-			const reqOptions: http.RequestOptions = dockerHost?.startsWith('tcp://')
-				? (() => {
-					const u = new URL(dockerHost.replace('tcp://', 'http://'));
-					return { hostname: u.hostname, port: u.port, path: `/containers/${containerId}/json`, method: 'GET' };
-				})()
-				: { socketPath, path: `/containers/${containerId}/json`, method: 'GET' };
+		const candidateInspect = (await get(`/containers/${containerId}/json`)) as OwnContainerInfo;
 
-			const req = http.request(reqOptions, (res) => {
-				const chunks: Buffer[] = [];
-				res.on('data', (chunk: Buffer) => chunks.push(chunk));
-				res.on('end', () => {
-					if (res.statusCode === 200) {
-						try {
-							resolvePromise(JSON.parse(Buffer.concat(chunks).toString('utf-8')));
-						} catch {
-							reject(new Error('Failed to parse container inspect response'));
-						}
-					} else {
-						reject(new Error(`Container inspect failed: ${res.statusCode}`));
-					}
-				});
-				res.on('error', reject);
-			});
-			req.on('error', reject);
-			req.end();
-		}) as {
-			Mounts?: Array<{
-				Type: string;
-				Source: string;
-				Destination: string;
-			}>;
-			Config?: {
-				Env?: string[];
-			};
-			HostConfig?: {
-				ExtraHosts?: string[];
-			};
-			NetworkSettings?: {
-				Networks?: Record<string, unknown>;
-			};
-		};
+		// The /proc guess can name the WRONG container: `network_mode: service:X` bind-mounts
+		// the network owner's /etc/hostname|hosts|resolv.conf into us, and those are the only
+		// mountinfo lines carrying a container id, so it resolves to the sidecar. Correct it to
+		// the container that is really Dockhand before reading its image/mounts.
+		const { id, inspect, corrected } = await correctOwnContainerId({
+			candidateId: containerId,
+			candidateInspect,
+			dataDir,
+			inspect: (cid) => get(`/containers/${cid}/json`) as Promise<ContainerIdentity>,
+			list: () => get('/containers/json?all=true') as Promise<ContainerListEntry[]>
+		});
+		if (corrected) {
+			cachedCorrectedContainerId = id;
+			console.log(`[HostPath] Corrected own container ID to ${id.substring(0, 12)} (shared netns)`);
+		}
 
 		// Populate mounts/DOCKER_HOST/network/ExtraHosts caches (from the container's
 		// own env vars, since this path reached Docker over socket/DOCKER_HOST).
-		populateCachesFromInspect(containerInfo);
-		return resolveDataDirFromInspect(containerInfo, dataDir);
+		populateCachesFromInspect(inspect as OwnContainerInfo);
+		return resolveDataDirFromInspect(inspect as OwnContainerInfo, dataDir);
 	} catch (err) {
 		console.warn(`[HostPath] Failed to query Docker API via socket/DOCKER_HOST: ${err}`);
 		// Socket-proxy fallback (#1203/#1204): no docker.sock and no DOCKER_HOST, so
