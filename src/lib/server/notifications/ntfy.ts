@@ -98,9 +98,11 @@ export async function sendNtfy(appriseUrl: string, payload: NotificationPayload)
 	}
 
 	const titleWithEnv = payload.environmentName ? `${payload.title} [${payload.environmentName}]` : payload.title;
+	const title = queryTitle || titleWithEnv;
 	const defaultTags = payload.type || 'info';
 	const headers: Record<string, string> = {
-		'Title': queryTitle || titleWithEnv,
+		// ntfy accepts RFC 2047 encoded words for titles that fetch can't send as plain header text.
+		'Title': /[^\x00-\x7f]/.test(title) ? `=?UTF-8?B?${Buffer.from(title).toString('base64')}?=` : title,
 		'Priority': queryPriority || (payload.type === 'error' ? '5' : payload.type === 'warning' ? '4' : '3'),
 		'Tags': queryTags ? `${queryTags},${defaultTags}` : defaultTags
 	};
