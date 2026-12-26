@@ -17,6 +17,7 @@ export function columnResize(node: HTMLElement, params: ColumnResizeParams) {
 	let currentWidth: number;
 	let currentParams = params;
 	let isLeftHandle = false;
+	let isDragging = false;
 
 	function onMouseDown(e: MouseEvent) {
 		e.preventDefault();
@@ -32,6 +33,7 @@ export function columnResize(node: HTMLElement, params: ColumnResizeParams) {
 		startX = e.clientX;
 		startWidth = parent.offsetWidth;
 		currentWidth = startWidth;
+		isDragging = true;
 
 		// Set cursor for entire document during drag
 		document.body.style.cursor = 'col-resize';
@@ -52,6 +54,7 @@ export function columnResize(node: HTMLElement, params: ColumnResizeParams) {
 	}
 
 	function onMouseUp() {
+		isDragging = false;
 		document.body.style.cursor = '';
 		document.body.style.userSelect = '';
 
@@ -69,6 +72,11 @@ export function columnResize(node: HTMLElement, params: ColumnResizeParams) {
 			currentParams = newParams;
 		},
 		destroy() {
+			if (isDragging) {
+				isDragging = false;
+				document.body.style.cursor = '';
+				document.body.style.userSelect = '';
+			}
 			node.removeEventListener('mousedown', onMouseDown);
 			window.removeEventListener('mousemove', onMouseMove);
 			window.removeEventListener('mouseup', onMouseUp);
