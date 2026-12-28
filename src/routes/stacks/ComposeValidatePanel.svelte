@@ -179,7 +179,7 @@
 		padding: 0.6rem 0.75rem;
 		border-bottom: 1px solid hsl(var(--border));
 	}
-	.cvp-title { font-size: 0.82rem; font-weight: 650; line-height: 1.1; white-space: nowrap; }
+	.cvp-title { font-size: 0.82rem; font-weight: 650; line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.cvp-chips { display: flex; gap: 0.3rem; margin-left: 0.15rem; }
 	.cvp-header-actions { display: flex; gap: 0.15rem; margin-left: auto; }
 	.cvp-iconbtn {
@@ -214,6 +214,11 @@
 	}
 	.cvp-clean-title { font-size: 0.9rem; font-weight: 600; color: hsl(var(--foreground)); }
 	.cvp-clean-sub { font-size: 0.76rem; }
+	@media (width < 40rem) {
+		.cvp-chip-muted { display: none; }
+		.cvp-center { padding: 0.25rem; gap: 0.25rem; }
+		.cvp-clean-badge { display: none; }
+	}
 
 	.cvp-group { margin-top: 0.7rem; }
 	.cvp-group:first-child { margin-top: 0.15rem; }
