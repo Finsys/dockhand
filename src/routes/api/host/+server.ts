@@ -152,8 +152,8 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 			ipAddress: isLocalConnection ? (process.env.DOCKHAND_HOST_IP || env.host || 'localhost') : (env.host || 'unknown'),
 			platform: dockerInfo.OperatingSystem || (isLocalConnection ? os.platform() : 'unknown'),
 			arch: dockerInfo.Architecture || (isLocalConnection ? os.arch() : 'unknown'),
-			cpus: dockerInfo.NCPU || isLocalConnection ? os.cpus().length : 0),
-			totalMemory: dockerInfo.MemTotal || isLocalConnection ? os.totalmem() : 0),
+			cpus: dockerInfo.NCPU || (isLocalConnection ? os.cpus().length : 0),
+			totalMemory: dockerInfo.MemTotal || (isLocalConnection ? os.totalmem() : 0),
 			freeMemory: isLocalConnection ? os.freemem() : 0, // Not available from Docker API
 			uptime,
 			dockerVersion: dockerInfo.ServerVersion || 'unknown',
