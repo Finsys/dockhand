@@ -156,10 +156,10 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 			totalMemory: dockerInfo?.MemTotal || (isLocalConnection ? os.totalmem() : 0),
 			freeMemory: isLocalConnection ? os.freemem() : 0, // Not available from Docker API
 			uptime,
-			dockerVersion: dockerInfo.ServerVersion || 'unknown',
-			dockerContainers: dockerInfo.Containers || 0,
-			dockerContainersRunning: dockerInfo.ContainersRunning || 0,
-			dockerImages: dockerInfo.Images || 0,
+			dockerVersion: dockerInfo?.ServerVersion || 'unknown',
+			dockerContainers: dockerInfo?.Containers || 0,
+			dockerContainersRunning: dockerInfo?.ContainersRunning || 0,
+			dockerImages: dockerInfo?.Images || 0,
 			environment: {
 				id: env.id,
 				name: env.name,
