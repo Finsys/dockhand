@@ -1,5 +1,10 @@
 import { describe, test, expect } from 'bun:test';
-import { planRemoteStaging, rewriteBindsToHostDir, stagingLandsOnItself, stagingDecision, stagedPathSent, withoutBindSources } from '../src/lib/server/remote-staging-plan';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { hashContent } from '../src/lib/server/git-deletions';
+import { hostDeletions, parseStagerOutput, stagerCmd, planRemoteStaging, rewriteBindsToHostDir, stagingLandsOnItself, stagingDecision, stagedPathSent, withoutBindSources } from '../src/lib/server/remote-staging-plan';
 
 const REL = `services:
   app:
@@ -242,3 +247,67 @@ describe('bind sources a restore wrote are left on the host', () => {
 	});
 });
 
+describe('files deleted from the repository are removed from the staged copy (#1847)', () => {
+	const file = (path: string, content = path) => ({ path, hash: hashContent(content) });
+	const inHostDir = (files: Record<string, string>, run: (dir: string) => void) => {
+		const dir = join(mkdtempSync(join(tmpdir(), 'dockhand-stage-')), "it's a stack");
+		try {
+			for (const [path, content] of Object.entries(files)) {
+				mkdirSync(dirname(join(dir, path)), { recursive: true });
+				writeFileSync(join(dir, path), content);
+			}
+			run(dir);
+		} finally {
+			rmSync(dirname(dir), { recursive: true, force: true });
+		}
+	};
+	const clean = (dir: string, files: { path: string; hash: string }[]) => {
+		const [bin, ...args] = stagerCmd(dir, files);
+		const r = spawnSync(bin, args, { encoding: 'utf8' });
+		expect(r.status).toBe(0);
+		return parseStagerOutput(r.stdout, files);
+	};
+
+	test('removes an unchanged file and the directories it leaves empty', () => {
+		inHostDir({ 'caddy/sites/old.caddy': 'x', 'caddy/old/deep/a b.conf': 'y', 'caddy/sites/new.caddy': 'z' }, (dir) => {
+			const files = [file('caddy/sites/old.caddy', 'x'), file('caddy/old/deep/a b.conf', 'y')];
+			expect(clean(dir, files)).toEqual({ deleted: files.map((f) => f.path), skipped: [] });
+			expect(existsSync(join(dir, 'caddy/sites/old.caddy'))).toBe(false);
+			expect(existsSync(join(dir, 'caddy/old'))).toBe(false);
+			expect(existsSync(join(dir, 'caddy/sites/new.caddy'))).toBe(true);
+		});
+	});
+
+	test('keeps a file changed on the host, a symlink and a directory; one that is gone is fine', () => {
+		inHostDir({ 'edited.conf': 'user edit', 'target.conf': 'x', 'dir/data.db': 'd' }, (dir) => {
+			symlinkSync('target.conf', join(dir, 'link.conf'));
+			const files = [file('edited.conf', 'from git'), file('link.conf', 'x'), file('dir'), file('gone.conf')];
+			expect(clean(dir, files)).toEqual({
+				deleted: [],
+				skipped: [
+					{ path: 'edited.conf', reason: 'locally-modified' },
+					{ path: 'link.conf', reason: 'locally-modified' },
+					{ path: 'dir', reason: 'locally-modified' },
+					{ path: 'gone.conf', reason: 'already-absent' }
+				]
+			});
+			for (const p of ['edited.conf', 'link.conf', 'dir/data.db']) expect(existsSync(join(dir, p))).toBe(true);
+		});
+	});
+
+	test('with nothing to delete it only creates the stack dir', () => {
+		inHostDir({}, (dir) => {
+			expect(clean(dir, [])).toEqual({ deleted: [], skipped: [] });
+			expect(existsSync(dir)).toBe(true);
+		});
+	});
+
+	test('a file this deploy stages, a core stack file or a path outside the stack dir is never sent', () => {
+		const files = ['old.conf', 'kept.conf', 'sub/.env', 'compose.yaml', '../other/a', '/etc/passwd'].map((p) => file(p));
+		expect(hostDeletions(files, ['compose.yaml', 'kept.conf']).map((f) => f.path)).toEqual(['old.conf']);
+	});
+
+	test('missing output counts as not deleted', () => {
+		expect(parseStagerOutput('deleted\n', [file('a'), file('b')])).toEqual({ deleted: ['a'], skipped: [{ path: 'b', reason: 'apply-failed' }] });
+	});
+});

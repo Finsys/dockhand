@@ -2123,8 +2123,15 @@ async function executeComposeCommand(
 					if (decision.copy) {
 						const { stageStackDirOnRemote } = await import('./stage-remote-stackfiles');
 						if (keepOnHost?.length) console.log(`[Stack:${stackName}] direct env: leaving restored bind source(s) as they are on the host: [${keepOnHost.join(', ')}]`);
-						const { staged } = await stageStackDirOnRemote(envId!, plan.hostDir, workingDir, keepOnHost ?? []);
+						const { staged, deletion } = await stageStackDirOnRemote(envId!, plan.hostDir, workingDir, keepOnHost ?? [], filesToDelete);
 						console.log(`[Stack:${stackName}] direct env: staged ${staged} file(s) to ${plan.hostDir} on the remote host (${plan.reason})`);
+						for (const path of deletion.deleted) {
+							console.log(`[Stack:${stackName}] direct env: removed "${path}" from ${plan.hostDir} (deleted from the repository)`);
+						}
+						for (const skip of deletion.skipped) {
+							if (skip.reason === 'already-absent') continue;
+							console.warn(`[Stack:${stackName}] direct env: kept "${skip.path}" in ${plan.hostDir}: ${skipReasonMessage(skip.reason)}`);
+						}
 					} else {
 						console.log(`[Stack:${stackName}] direct env: ${plan.hostDir} is Dockhand's own stack folder on the same daemon, nothing to copy`);
 					}

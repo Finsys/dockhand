@@ -6,6 +6,7 @@
 import { posix } from 'node:path';
 import { normalizeBaseDir, stackDirIn } from './stack-paths';
 import { resolveHostPath, type ContainerMount } from './host-path';
+import { isSafeRelPath, LOAD_BEARING_FILES, type DeletionApplyResult, type FileToDelete } from './git-deletions';
 
 export interface RemoteStagingPlan {
 	stage: boolean;
@@ -144,4 +145,50 @@ export function stagedPathSent(relPath: string, keepOnHost: string[]): boolean {
 /** `files` (relative path -> content) without what `stagedPathSent` holds back. */
 export function withoutBindSources(files: Record<string, string>, keepOnHost: string[]): Record<string, string> {
 	return Object.fromEntries(Object.entries(files).filter(([rel]) => stagedPathSent(rel, keepOnHost)));
+}
+
+/**
+ * Entrypoint of the staging helper. $1 is the stack dir on the host, then hash/path pairs of
+ * files that were deleted from the repository. Same rules as applyFileDeletions: only a regular
+ * file whose content still matches what Dockhand wrote is removed, and a directory only when it
+ * is empty. Prints one line per pair: `deleted`, `locally-modified`, `already-absent` or
+ * `apply-failed`.
+ */
+const STAGER_SCRIPT = `mkdir -p "$1" && cd "$1" || exit 1
+shift
+while [ $# -ge 2 ]; do
+  want=$1; f=./$2; shift 2
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then echo already-absent; continue; fi
+  if [ -L "$f" ] || [ ! -f "$f" ]; then echo locally-modified; continue; fi
+  have=$(sha256sum < "$f") || { echo apply-failed; continue; }
+  if [ "\${have%% *}" != "$want" ]; then echo locally-modified; continue; fi
+  rm -f "$f" || { echo apply-failed; continue; }
+  echo deleted
+  d=$(dirname "$f")
+  while [ "$d" != . ] && rmdir "$d" 2>/dev/null; do d=$(dirname "$d"); done
+done
+exit 0`;
+
+/** The deletions to apply on the host: a path that is staged by this deploy is never one. */
+export function hostDeletions(files: FileToDelete[], stagedPaths: string[]): FileToDelete[] {
+	const staged = new Set(stagedPaths);
+	return files.filter((f) => isSafeRelPath(f.path) && !LOAD_BEARING_FILES.has(posix.basename(f.path)) && !staged.has(f.path));
+}
+
+/** Cmd of the staging helper: create `hostDir`, then remove `files` from it. */
+export function stagerCmd(hostDir: string, files: FileToDelete[]): string[] {
+	return ['sh', '-c', STAGER_SCRIPT, 'sh', hostDir, ...files.flatMap((f) => [f.hash, f.path])];
+}
+
+/** Match the helper's output lines to the files it was given, in the same order. */
+export function parseStagerOutput(output: string, files: FileToDelete[]): DeletionApplyResult {
+	const lines = output.split('\n').map((l) => l.trim()).filter(Boolean);
+	const result: DeletionApplyResult = { deleted: [], skipped: [] };
+	files.forEach(({ path }, i) => {
+		const line = lines[i];
+		if (line === 'deleted') result.deleted.push(path);
+		else if (line === 'locally-modified' || line === 'already-absent') result.skipped.push({ path, reason: line });
+		else result.skipped.push({ path, reason: 'apply-failed' });
+	});
+	return result;
 }
