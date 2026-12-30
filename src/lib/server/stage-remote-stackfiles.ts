@@ -19,7 +19,8 @@ import { runContainerWithStreaming } from './docker';
 import { buildTarStream, type TarFileSource } from './backups/tar';
 import { putContainerArchiveStreaming } from './backups/put-archive-stream';
 import { readdirSync } from 'node:fs';
-import { stagedPathSent } from './remote-staging-plan';
+import type { DeletionApplyResult, FileToDelete } from './git-deletions';
+import { hostDeletions, parseStagerOutput, stagedPathSent, stagerCmd } from './remote-staging-plan';
 import { join, relative, sep } from 'node:path';
 
 const STAGER_IMAGE = 'alpine:latest';
@@ -27,6 +28,8 @@ const STAGER_IMAGE = 'alpine:latest';
 export interface StageResult {
 	staged: number;
 	remoteDir: string;
+	/** What happened to the files deleted from the repository. */
+	deletion: DeletionApplyResult;
 }
 
 /** Walk a stack dir into TarFileSource[] (disk paths, no in-RAM contents), so the tar
@@ -71,23 +74,27 @@ function collectSources(rootDir: string, keepOnHost: string[]): TarFileSource[] 
  * @param remoteDir absolute path on the remote host (validated by the API layer)
  * @param localDir  the local stack dir to stage (its files land under remoteDir 1:1)
  * @param keepOnHost stack-dir-relative paths not to send (left as they are on the host)
+ * @param filesToDelete files deleted from the repository, to remove from remoteDir as well
  */
 export async function stageStackDirOnRemote(
 	envId: number,
 	remoteDir: string,
 	localDir: string,
-	keepOnHost: string[] = []
+	keepOnHost: string[] = [],
+	filesToDelete: FileToDelete[] = []
 ): Promise<StageResult> {
 	const sources = collectSources(localDir, keepOnHost);
-	if (sources.length === 0) return { staged: 0, remoteDir };
+	if (sources.length === 0) return { staged: 0, remoteDir, deletion: { deleted: [], skipped: [] } };
+	const deletions = hostDeletions(filesToDelete, sources.map((s) => s.archivePath));
 
 	const name = `dockhand-stage-${envId}-${Math.floor(Date.now() / 1000)}`;
 
-	await runContainerWithStreaming({
+	const output = await runContainerWithStreaming({
 		image: STAGER_IMAGE,
-		// The container only needs to exist for the put-archive in beforeStart; the bind mount
-		// itself creates remoteDir on the remote host, then it exits immediately.
-		cmd: ['sh', '-c', `mkdir -p '${remoteDir.replace(/'/g, "'\\''")}'`],
+		// The put-archive in beforeStart writes the files, and the bind mount itself creates
+		// remoteDir on the remote host. What is left to run is the removal of files that are
+		// gone from the repository: an archive only adds and overwrites (#1847).
+		cmd: stagerCmd(remoteDir, deletions),
 		binds: [`${remoteDir}:${remoteDir}:rw`],
 		name,
 		envId,
@@ -103,5 +110,5 @@ export async function stageStackDirOnRemote(
 		},
 	});
 
-	return { staged: sources.length, remoteDir };
+	return { staged: sources.length, remoteDir, deletion: parseStagerOutput(output, deletions) };
 }
