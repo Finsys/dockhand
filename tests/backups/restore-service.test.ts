@@ -159,6 +159,28 @@ describe('RestoreService — new-location (non-destructive)', () => {
 	});
 });
 
+describe('RestoreService — notifications', () => {
+	it('gives restore_success a title, message and type', async () => {
+		const rec = base();
+		const svc = new RestoreService(makePorts({}, rec));
+		await svc.run(newLoc);
+		const n = rec.notifications.find((x) => x.event === 'restore_success');
+		expect(n?.payload?.title).toBe('Restore completed');
+		expect(n?.payload?.type).toBe('success');
+		expect(typeof n?.payload?.message).toBe('string');
+		expect(n?.payload?.message).toContain(SNAP);
+	});
+	it('gives restore_failed a title, message and type', async () => {
+		const rec = base();
+		const svc = new RestoreService(makePorts({ runInHelper: async () => ({ exitCode: undefined, stdout: '', stderr: 'killed' }) }, rec));
+		await svc.run(newLoc);
+		const n = rec.notifications.find((x) => x.event === 'restore_failed');
+		expect(n?.payload?.title).toBe('Restore failed');
+		expect(n?.payload?.type).toBe('error');
+		expect(n?.payload?.message).toMatch(/^Restore of .* failed: /);
+	});
+});
+
 describe('RestoreService — in-place (destructive)', () => {
 	it('requires explicit confirmation', async () => {
 		const rec = base();

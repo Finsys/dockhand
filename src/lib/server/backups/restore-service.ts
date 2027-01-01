@@ -714,7 +714,7 @@ export class RestoreService {
 					const warnMsg = `Data restored, but the post-restore step (${outcome.action}) failed: ${outcome.error ?? 'unknown error'}`;
 					op.progress('warning', warnMsg);
 					await op.close({ kind: 'warning', message: warnMsg }, { snapshotId: job.snapshotId, volumes, postRestore: outcome });
-					await this.notifyOk(job, volumes);
+					await this.notifyOk(job, volumes, warnMsg);
 					return { status: 'warning', executionId: op.id, restoredVolumes: volumes, postRestore: outcome };
 				} catch (err) {
 					// Restart whatever we stopped for the restore. If the restart itself
@@ -726,7 +726,7 @@ export class RestoreService {
 						} catch {
 							const msg = `Restore failed and ${job.targetName ?? 'the target'} could not be restarted — it is STILL STOPPED. Start it manually.`;
 							op.progress('warning', msg);
-							try { await this.ports.notify('restore_failed', { snapshotId: job.snapshotId, kind: 'restore', errorCode: 'STOPPED_RESTART_FAILED', message: msg }, job.environmentId); } catch { /* non-fatal */ }
+							try { await this.ports.notify('restore_failed', { title: 'Restore: container not restarted', message: msg, type: 'error', target: job.targetName, snapshotId: job.snapshotId, kind: 'restore', errorCode: 'STOPPED_RESTART_FAILED' }, job.environmentId); } catch { /* non-fatal */ }
 						}
 					}
 					return await this.failOp(op, job, err);
@@ -817,16 +817,31 @@ export class RestoreService {
 		}
 	}
 
-	private async notifyOk(job: RestoreJob, volumes: string[]): Promise<void> {
-		try { await this.ports.notify('restore_success', { snapshotId: job.snapshotId, kind: 'restore', volumes }, job.environmentId); } catch { /* non-fatal */ }
+	// The notifiers build the heading from `title` and the body from `message`,
+	// as for the backup events.
+	private async notifyOk(job: RestoreJob, volumes: string[], warning?: string): Promise<void> {
+		const message = warning
+			? `Restore of ${restoreLabel(job)} completed with warnings: ${warning}`
+			: `Restore of ${restoreLabel(job)} completed successfully (snapshot ${job.snapshotId})`;
+		try {
+			await this.ports.notify('restore_success', {
+				title: warning ? 'Restore completed (partial)' : 'Restore completed',
+				message, type: warning ? 'warning' : 'success',
+				target: job.targetName, snapshotId: job.snapshotId, kind: 'restore', volumes,
+			}, job.environmentId);
+		} catch { /* non-fatal */ }
 	}
 
 	private async failOp(op: OperationHandle, job: RestoreJob, err: unknown): Promise<RestoreResult> {
 		const { code, message } = errorInfo(err);
 		await op.close({ kind: 'error', code, message }, { errorCode: code });
-		try { await this.ports.notify('restore_failed', { snapshotId: job.snapshotId, kind: 'restore', errorCode: code, message }, job.environmentId); } catch { /* non-fatal */ }
+		try { await this.ports.notify('restore_failed', { title: 'Restore failed', message: `Restore of ${restoreLabel(job)} failed: ${message} (${code})`, type: 'error', target: job.targetName, snapshotId: job.snapshotId, kind: 'restore', errorCode: code }, job.environmentId); } catch { /* non-fatal */ }
 		return { status: 'error', executionId: op.id, code, error: message };
 	}
+}
+
+function restoreLabel(job: RestoreJob): string {
+	return job.targetName ? `"${job.targetName}"` : `snapshot ${job.snapshotId}`;
 }
 
 function errorInfo(err: unknown): { code: BackupError['code']; message: string } {
