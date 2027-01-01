@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount, onDestroy, tick, untrack } from 'svelte';
+	import { MediaQuery } from 'svelte/reactivity';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
 	import { Button } from '$lib/components/ui/button';
@@ -14,7 +15,7 @@
 	import { classifyMarker, isInlineProviderRef, resolvedRefVarNames } from '$lib/utils/invault-markers';
 	import { applyQuickFix, findingKey } from '$lib/utils/compose-quick-fix';
 	import { classifyComposeLoad } from '$lib/utils/stack-compose-load-core';
-	import { Layers, Save, Play, Code, GitGraph, GitBranch, GitCommitHorizontal, Github, Loader2, AlertCircle, X, Sun, Moon, TriangleAlert, GripVertical, GripHorizontal, FolderOpen, Copy, Check, XCircle, MapPin, ArrowRight, ArrowDown, Info, Box, FolderSync, Archive, ListChecks, History, ChevronDown, EllipsisVertical } from 'lucide-svelte';
+	import { Layers, Save, Play, Code, FileText, GitGraph, GitBranch, GitCommitHorizontal, Github, Loader2, AlertCircle, X, Sun, Moon, TriangleAlert, GripVertical, GripHorizontal, FolderOpen, Copy, Check, XCircle, MapPin, ArrowRight, ArrowDown, Info, Box, FolderSync, Archive, ListChecks, History, ChevronDown, EllipsisVertical } from 'lucide-svelte';
 	import ComposeValidatePanel from './ComposeValidatePanel.svelte';
 	import BackupPanel from '../containers/BackupPanel.svelte';
 	import DeploysPanel from './DeploysPanel.svelte';
@@ -217,7 +218,13 @@
 
 	let saveRedeployDefaults = $derived<DeployOptions>({ pull: false, build: hasBuildSection, forceRecreate: envVarCount > 0 });
 	let createStartDefaults = $derived<DeployOptions>({ pull: false, build: hasBuildSection, forceRecreate: false });
-	let activeTab = $state<'editor' | 'graph' | 'backups' | 'deploys'>('editor');
+	// Both editors stay mounted when switching files so raw .env edits, undo
+	// history and the saved desktop split survive tab changes and rotation.
+	const singlePane = new MediaQuery('(width < 64rem)'); // Tailwind max-lg
+	let activeTab = $state<'editor' | 'env' | 'graph' | 'backups' | 'deploys'>('editor');
+	const editing = $derived(activeTab === 'editor' || activeTab === 'env');
+	const composeOnly = $derived(singlePane.current && activeTab === 'editor');
+	const envOnly = $derived(singlePane.current && activeTab === 'env');
 	let backupCount = $state(0);
 	let backupTally = $state<{ ok: number; failed: number }>({ ok: 0, failed: 0 });
 	let showConfirmClose = $state(false);
@@ -2371,13 +2378,13 @@
 	}}
 >
 	<Dialog.Content
-		class="max-w-none w-[calc(100vw-4rem)] h-[95vh] flex flex-col p-0 gap-0 shadow-xl border-zinc-200 dark:border-zinc-700"
+		class="max-w-none w-full h-dvh max-lg:top-0 max-lg:translate-y-0 max-lg:rounded-none lg:w-[calc(100vw-4rem)] lg:h-[95vh] flex flex-col p-0 gap-0 shadow-xl border-zinc-200 dark:border-zinc-700"
 		showCloseButton={false}
 	>
-		<Dialog.Header class="px-5 py-3 border-b border-zinc-200 dark:border-zinc-700 flex-shrink-0">
+		<Dialog.Header class="px-3 py-1.5 lg:px-5 lg:py-3 border-b border-zinc-200 dark:border-zinc-700 flex-shrink-0">
 			<div class="flex items-center justify-between">
-				<div class="flex items-center gap-3">
-					<div class="flex items-center gap-2">
+				<div class="flex min-w-0 items-center gap-3">
+					<div class="flex min-w-0 items-center gap-2">
 						<!-- The stack icon is Dockhand metadata (stored via the /icon API), not
 						     repo content, so it stays editable even for a read-only git stack. -->
 						<button
@@ -2394,8 +2401,8 @@
 								<Layers class="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
 							{/if}
 						</button>
-						<div>
-							<Dialog.Title class="text-sm font-semibold text-zinc-800 dark:text-zinc-100 flex items-center gap-1.5 flex-wrap">
+						<div class="min-w-0">
+							<Dialog.Title class="text-sm font-semibold text-zinc-800 dark:text-zinc-100 flex items-center gap-1.5 flex-wrap max-lg:wrap-anywhere text-start">
 								{#if mode === 'create'}
 									{m.stacks_modal_create_title()}
 								{:else}
@@ -2405,14 +2412,14 @@
 									<HeaderEnvPicker bind:value={pickedCreateEnvId} choices={envChoices} />
 								{:else if activeEnvName}
 									{@const activeEnvRow = $environments.find((e) => e.id === activeEnvId)}
-									<span class="font-semibold inline-flex items-center gap-1">
+									<span class="font-semibold inline-flex min-w-0 items-center gap-1">
 										{m.modalheader_on_env()}
 										{#if activeEnvRow}<EnvironmentIcon icon={activeEnvRow.icon || 'globe'} envId={activeEnvRow.id} class="w-4 h-4 text-amber-600 dark:text-amber-400" />{/if}
 										<span class="text-amber-600 dark:text-amber-400">{activeEnvName}</span>
 									</span>
 								{/if}
 							</Dialog.Title>
-							<Dialog.Description class="text-xs text-zinc-500 dark:text-zinc-400">
+							<Dialog.Description class="max-lg:sr-only text-xs text-zinc-500 dark:text-zinc-400">
 								{#if mode === 'create'}
 									{m.stacks_modal_create_description()}
 								{:else if readonly}
@@ -2447,25 +2454,39 @@
 					<!-- Close button -->
 					<button
 						onclick={tryClose}
-						class="p-1.5 rounded-md text-zinc-400 dark:text-zinc-500 hover:text-zinc-600 dark:hover:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors"
+						aria-label={m.ui_close()}
+						class="p-2.5 lg:p-1.5 rounded-md text-zinc-400 dark:text-zinc-500 hover:text-zinc-600 dark:hover:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors"
 					>
 						<X class="w-4 h-4" />
 					</button>
 				</div>
-			</Dialog.Header>
+			</div>
+		</Dialog.Header>
 
 		<!-- View tabs — left-aligned underline bar under the header, matched to
 		     GitStackModal for a consistent look across the stack modals. -->
-		<div class="flex items-center gap-1 border-b border-zinc-200 px-5 dark:border-zinc-700 flex-shrink-0">
+		<div class="flex items-center gap-1 border-b border-zinc-200 px-1 lg:px-5 dark:border-zinc-700 flex-shrink-0 overflow-x-auto overflow-y-hidden whitespace-nowrap [&>button]:shrink-0 max-lg:[&>button]:px-2">
 			<button
 				type="button"
-				class="relative -mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm transition-colors {activeTab === 'editor' ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
+				aria-pressed={editing && !envOnly}
+				class="relative -mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm transition-colors {editing && !envOnly ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
 				onclick={() => activeTab = 'editor'}
 			>
-				<Code class="h-3.5 w-3.5" /> {m.stacks_modal_tab_editor()}
+				<Code class="h-3.5 w-3.5" /> {singlePane.current ? m.containers_inspect_tab_compose() : m.stacks_modal_tab_editor()}
 			</button>
+			{#if singlePane.current}
+				<button
+					type="button"
+					aria-pressed={envOnly}
+					class="relative -mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm transition-colors {envOnly ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
+					onclick={() => activeTab = 'env'}
+				>
+					<FileText class="h-3.5 w-3.5" /> {m.stacks_modal_env_file()}
+				</button>
+			{/if}
 			<button
 				type="button"
+				aria-pressed={activeTab === 'graph'}
 				class="relative -mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm transition-colors {activeTab === 'graph' ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
 				onclick={() => activeTab = 'graph'}
 			>
@@ -2478,6 +2499,7 @@
 			{#if mode === 'edit' && $page.data.backupsEnabled && !needsFileLocation}
 				<button
 					type="button"
+					aria-pressed={activeTab === 'backups'}
 					class="relative -mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm transition-colors {activeTab === 'backups' ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
 					onclick={() => activeTab = 'backups'}
 				>
@@ -2495,6 +2517,7 @@
 			{#if mode === 'edit' && (!needsFileLocation || deploysHistoryExists)}
 				<button
 					type="button"
+					aria-pressed={activeTab === 'deploys'}
 					class="relative -mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm transition-colors {activeTab === 'deploys' ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
 					onclick={() => activeTab = 'deploys'}
 				>
@@ -2519,7 +2542,7 @@
 			bind:this={outputAreaRef}
 			class="flex-1 min-h-0 flex flex-col {isDraggingOutputSplit ? 'select-none' : ''}"
 		>
-		<div class="flex-1 overflow-hidden flex flex-col min-h-0">
+		<div class="flex-1 overflow-hidden max-lg:overflow-y-auto flex flex-col min-h-0">
 			{#if errors.compose}
 				<Alert.Root variant="destructive" class="mx-6 mt-4">
 					<TriangleAlert class="h-4 w-4" />
@@ -2534,7 +2557,7 @@
 						<span>{m.stacks_modal_loading_compose()}</span>
 					</div>
 				</div>
-			{:else if mode === 'edit' && loadError && (activeTab === 'editor' || activeTab === 'graph')}
+			{:else if mode === 'edit' && loadError && (editing || activeTab === 'graph')}
 				<div class="flex-1 flex items-center justify-center p-6" data-testid="stack-compose-load-error">
 					<div class="text-center max-w-xl">
 						<div class="w-12 h-12 rounded-full bg-amber-500/10 flex items-center justify-center mx-auto mb-4">
@@ -2550,7 +2573,7 @@
 			{:else}
 				<!-- Tags (edit mode: stack has a stable name+env key) -->
 				{#if mode === 'edit' && stackName}
-					<div class="px-6 py-3 border-b border-zinc-200 dark:border-zinc-700 flex items-center gap-2 flex-wrap">
+					<div class="px-3 py-1 lg:px-6 lg:py-3 border-b border-zinc-200 dark:border-zinc-700 flex items-center gap-2 flex-wrap">
 						<Label class="text-xs text-zinc-500 dark:text-zinc-400">{m.stacks_modal_tags()}</Label>
 						<StackTagsSection {stackName} envId={activeEnvId} />
 					</div>
@@ -2558,7 +2581,7 @@
 
 				<!-- Stack name and location inputs (create mode only) -->
 				{#if mode === 'create'}
-					<div class="px-6 py-4 border-b border-zinc-200 dark:border-zinc-700">
+					<div class="px-3 py-2 lg:px-6 lg:py-4 border-b border-zinc-200 dark:border-zinc-700">
 						<div class="flex gap-4 items-start">
 							<div class="flex-1 max-w-xs space-y-1">
 								<Label for="stack-name">{m.stacks_modal_stack_name()}</Label>
@@ -2605,16 +2628,16 @@
 				{/if}
 
 				<!-- Content area -->
-				<div bind:this={containerRef} class="flex-1 min-h-0 flex flex-col {isDraggingSplit ? 'select-none' : ''}">
-					{#if activeTab === 'editor'}
+				<div bind:this={containerRef} style:--compose-width={`${splitRatio}%`} class="flex-1 min-h-0 max-lg:min-h-64 flex flex-col {isDraggingSplit ? 'select-none' : ''}">
+					{#if editing}
 						<!-- Path bars row -->
-						<div class="flex items-center border-b border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/30">
+						<div class="flex items-center max-lg:flex-wrap max-lg:[&_button]:min-h-8 max-lg:[&_button]:min-w-8 border-b border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/30">
 							{#if readonly}
 								<span class="ml-4 flex shrink-0 items-center gap-1 rounded-full border border-purple-500/30 bg-purple-500/10 px-2 py-0.5 text-2xs font-medium text-purple-600 dark:text-purple-400" title={m.stacks_modal_git_readonly_title()}>
 									<GitBranch class="h-3 w-3" /> {m.stacks_modal_git_readonly()}
 								</span>
 								{#if gitInfo && (gitInfo.commit || gitInfo.url || gitInfo.branch)}
-									<div class="ml-3 flex min-w-0 items-center gap-3 text-2xs text-muted-foreground">
+									<div class="mx-3 lg:mr-0 flex min-w-0 items-center gap-3 text-2xs text-muted-foreground max-lg:overflow-x-auto">
 										{#if gitInfo.commit}
 											<span class="flex shrink-0 items-center gap-1">
 												<GitCommitHorizontal class="h-3.5 w-3.5 shrink-0 opacity-70" />
@@ -2641,9 +2664,10 @@
 										{/if}
 									</div>
 								{/if}
+								<div class="basis-full lg:hidden"></div>
 							{/if}
 							<!-- Compose path -->
-							<div class="flex-shrink-0 px-4 py-2" style="width: {splitRatio}%">
+							<div class="min-w-0 flex-1 lg:flex-none lg:w-[var(--compose-width)] px-2 py-1 lg:px-4 lg:py-2" class:hidden={envOnly}>
 								<PathBarItem
 									label={m.stacks_modal_compose_file()}
 									path={workingComposePath || null}
@@ -2657,9 +2681,9 @@
 								/>
 							</div>
 							<!-- Divider spacer -->
-							<div class="w-1 flex-shrink-0"></div>
+							<div class="w-1 flex-shrink-0 max-lg:hidden"></div>
 							<!-- Env path -->
-							<div class="flex-1 min-w-0 px-4 py-2 bg-zinc-100/50 dark:bg-zinc-800/50">
+							<div class="flex-1 min-w-0 px-2 py-1 lg:px-4 lg:py-2 bg-zinc-100/50 dark:bg-zinc-800/50" class:hidden={composeOnly}>
 								<PathBarItem
 									label={m.stacks_modal_env_file()}
 									path={displayEnvPath || null}
@@ -2689,9 +2713,9 @@
 						<!-- Editor panels row -->
 						<div class="flex-1 min-h-0 flex">
 							<!-- Compose editor panel -->
-							<div class="flex-shrink-0 flex flex-col min-w-0" style="width: {splitRatio}%">
+							<div class="w-full lg:w-[var(--compose-width)] flex-shrink-0 flex flex-col min-w-0" class:hidden={envOnly}>
 								{#if open}
-									<div class="flex-1 p-3 min-h-0">
+									<div class="flex-1 p-1.5 lg:p-3 min-h-0">
 										{#if readonly && needsFileLocation && !composeContent}
 											<div class="h-full rounded-md border border-dashed border-zinc-300 dark:border-zinc-600 bg-zinc-50 dark:bg-zinc-800/30 flex flex-col items-center justify-center text-center px-8">
 												<GitGraph class="w-12 h-12 text-zinc-300 dark:text-zinc-600 mb-4" />
@@ -2731,7 +2755,7 @@
 										{:else}
 											<div class="h-full flex flex-col">
 												<!-- Copy + Validate button row -->
-												<div class="flex justify-end items-center gap-1 mb-1">
+												<div class="flex justify-end items-center gap-1 mb-1 max-lg:[&>button]:min-h-8">
 													<Button
 														variant="ghost"
 														size="sm"
@@ -2771,7 +2795,7 @@
 														{/if}
 													</Button>
 												</div>
-												<div bind:this={editorRowRef} class="flex-1 min-h-0 flex">
+												<div bind:this={editorRowRef} class="flex-1 min-h-0 flex max-lg:flex-col max-lg:gap-1">
 													<CodeEditor
 														bind:this={codeEditorRef}
 														value={composeContent}
@@ -2782,12 +2806,12 @@
 														variableMarkers={variableMarkers}
 														lintMarkers={validateMarkers}
 														onLintClick={openValidateAtLine}
-														class="flex-1 min-w-0 rounded-md overflow-hidden border border-zinc-200 dark:border-zinc-700"
+														class="flex-1 min-w-0 min-h-0 rounded-md overflow-hidden border border-zinc-200 dark:border-zinc-700"
 													/>
 													{#if validatePanelOpen}
 														<!-- Resize handle -->
 														<div
-															class="w-1 mx-1 flex-shrink-0 rounded bg-zinc-200 dark:bg-zinc-700 hover:bg-blue-400 dark:hover:bg-blue-500 cursor-col-resize transition-colors flex items-center justify-center group {isDraggingValidate ? 'bg-blue-500 dark:bg-blue-400' : ''}"
+															class="max-lg:hidden w-1 mx-1 flex-shrink-0 rounded bg-zinc-200 dark:bg-zinc-700 hover:bg-blue-400 dark:hover:bg-blue-500 cursor-col-resize transition-colors flex items-center justify-center group {isDraggingValidate ? 'bg-blue-500 dark:bg-blue-400' : ''}"
 															onmousedown={startValidateDrag}
 															role="separator"
 															aria-orientation="vertical"
@@ -2797,7 +2821,7 @@
 																<GripVertical class="w-3 h-3 text-white" />
 															</div>
 														</div>
-														<div class="shrink-0 min-h-0" style="width: {validatePanelWidth}px">
+														<div class="shrink-0 min-h-0 max-lg:h-1/2" style:width={singlePane.current ? null : `${validatePanelWidth}px`}>
 															<ComposeValidatePanel
 																bind:this={validatePanelRef}
 																report={validateReport}
@@ -2819,7 +2843,7 @@
 							</div>
 							<!-- Resizable divider -->
 							<div
-								class="w-1 flex-shrink-0 bg-zinc-200 dark:bg-zinc-700 hover:bg-blue-400 dark:hover:bg-blue-500 cursor-col-resize transition-colors flex items-center justify-center group {isDraggingSplit ? 'bg-blue-500 dark:bg-blue-400' : ''}"
+								class="max-lg:hidden w-1 flex-shrink-0 bg-zinc-200 dark:bg-zinc-700 hover:bg-blue-400 dark:hover:bg-blue-500 cursor-col-resize transition-colors flex items-center justify-center group {isDraggingSplit ? 'bg-blue-500 dark:bg-blue-400' : ''}"
 								onmousedown={startSplitDrag}
 								role="separator"
 								aria-orientation="vertical"
@@ -2830,7 +2854,7 @@
 								</div>
 							</div>
 							<!-- Environment variables panel -->
-							<div class="flex-1 min-w-0 flex flex-col overflow-hidden bg-zinc-50 dark:bg-zinc-800/50">
+							<div class="flex-1 min-w-0 flex flex-col overflow-hidden bg-zinc-50 dark:bg-zinc-800/50" class:hidden={composeOnly}>
 								<SecretProviderPicker
 									bind:secretProviderId={formSecretProviderId}
 									bind:envVars
@@ -2942,7 +2966,7 @@
 		</div>
 
 		<!-- Footer -->
-		<div class="px-5 py-2.5 border-t border-zinc-200 dark:border-zinc-700 flex items-center justify-between flex-shrink-0">
+		<div class="px-2 py-1.5 lg:px-5 lg:py-2.5 border-t border-zinc-200 dark:border-zinc-700 flex items-center justify-between flex-shrink-0 max-lg:gap-1 max-sm:flex-col">
 			<div class="text-xs text-zinc-500 dark:text-zinc-400">
 				{#if readonly}
 					{m.stacks_modal_read_only()}
@@ -2959,9 +2983,9 @@
 				{/if}
 			</div>
 
-			<div class="flex items-center gap-2">
+			<div class="flex items-center gap-2 max-sm:w-full max-sm:grid max-sm:grid-cols-2 max-sm:gap-1.5">
 				{#if readonly}
-					<Button onclick={tryClose}>{m.ui_close()}</Button>
+					<Button class="col-span-full" onclick={tryClose}>{m.ui_close()}</Button>
 				{:else}
 					<Button variant="outline" onclick={tryClose} disabled={saving}>
 						{m.stacks_modal_cancel()}
@@ -2984,9 +3008,9 @@
 					     popover to override pull/build/forceRecreate before deploying. Two
 					     separate <button> elements, both independently reachable by keyboard --
 					     never one element whose behavior depends on click position. -->
-					<div class="inline-flex">
+					<div class="inline-flex col-span-full">
 						<Button
-							class="rounded-r-none"
+							class="rounded-r-none max-sm:flex-1 max-sm:h-auto max-sm:whitespace-normal"
 							onclick={() => handleCreate(true, false, createStartDefaults)}
 							disabled={saving}
 						>
@@ -3027,9 +3051,9 @@
 						{/if}
 					</Button>
 					<!-- Same split-button shape as Create & Start above. -->
-					<div class="inline-flex">
+					<div class="inline-flex col-span-full">
 						<Button
-							class="min-w-36 rounded-r-none"
+							class="min-w-36 rounded-r-none max-sm:flex-1 max-sm:h-auto max-sm:whitespace-normal"
 							onclick={() => handleSave(true, undefined, false, saveRedeployDefaults)}
 							disabled={ownStack || saving || loading || (needsFileLocation && !workingComposePath.trim()) || !!loadError}
 						>
@@ -3078,7 +3102,7 @@
 				{m.stacks_modal_unsaved_description()}
 			</Dialog.Description>
 		</Dialog.Header>
-		<div class="flex justify-end gap-1.5 mt-4">
+		<div class="flex max-sm:flex-col justify-end gap-1.5 mt-4">
 			<Button variant="outline" size="sm" onclick={() => showConfirmClose = false}>
 				{m.stacks_modal_continue_editing()}
 			</Button>

@@ -269,11 +269,11 @@
 	const hasContent = $derived(!!rawContent?.trim() || variables.some(v => v.key.trim()));
 </script>
 
-<div class="flex flex-col h-full {className}">
+<div class="flex flex-col h-full max-lg:min-h-0 {className}">
 	<!-- Header -->
-	<div class="px-4 py-2.5 border-b border-zinc-200 dark:border-zinc-700 flex flex-col gap-1.5">
+	<div class="px-4 py-2.5 border-b border-zinc-200 dark:border-zinc-700 flex flex-col gap-1.5 max-lg:max-h-1/2 max-lg:overflow-y-auto max-lg:wrap-anywhere">
 		<!-- Header row: title + info + view toggle + validation pills + actions -->
-		<div class="flex items-center gap-2 justify-between">
+		<div class="flex items-center gap-2 justify-between max-lg:flex-wrap max-lg:[&_button]:min-h-8 max-lg:[&_button]:min-w-8">
 			<div class="flex items-center gap-2 flex-wrap min-w-0">
 				<span class="text-xs text-zinc-500 dark:text-zinc-400 shrink-0">{m.stackenv_title()}</span>
 			{#if infoText}
@@ -330,7 +330,7 @@
 			</div>
 			<!-- Actions - right-aligned -->
 			{#if !readonly}
-				<div class="flex items-center gap-1 shrink-0">
+				<div class="flex items-center gap-1 shrink-0 max-lg:max-w-full max-lg:flex-wrap">
 					{#if headerActions}
 						{@render headerActions()}
 					{/if}

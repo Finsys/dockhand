@@ -140,7 +140,7 @@
 		{/snippet}
 	</Popover.Trigger>
 	<Popover.Content
-		class="w-[26rem] p-3 z-[200]"
+		class="w-[26rem] max-w-[calc(100vw-1rem)] p-3 z-[200]"
 		{side}
 		{align}
 		sideOffset={8}

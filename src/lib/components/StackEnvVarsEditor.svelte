@@ -103,14 +103,14 @@
 
 <div class="space-y-3">
 	<!-- Variables List -->
-	<div class="space-y-3">
+	<div class="space-y-5 sm:space-y-3">
 		{#each variables as variable, index (index)}
 			{@const source = getSource(variable.key)}
 			{@const isVarRequired = isRequired(variable.key)}
 			{@const isVarOptional = isOptional(variable.key)}
 			{@const isVarMissing = isMissing(variable.key)}
 			{@const isVarUnused = isUnused(variable.key)}
-			<div class="flex gap-2 items-center">
+			<div class="flex gap-2 items-center max-sm:flex-wrap max-sm:gap-y-3">
 				<!-- Source indicator (for git stacks) - always reserve space if showSource -->
 				{#if showSource}
 					<div class="flex items-center h-9 w-5 justify-center shrink-0">
@@ -178,25 +178,25 @@
 				{/if}
 
 				<!-- Key Input with floating label -->
-				<div class="flex-1 relative">
+				<div class="flex-1 relative max-sm:basis-3/5">
 					<span class="absolute -top-2 left-2 text-2xs text-muted-foreground bg-background px-1">{m.stackenv_field_name()}</span>
 					<Input
 						bind:value={variable.key}
 						disabled={readonly}
 						oninput={() => onchange?.()}
-						class="h-9 font-mono text-xs"
+						class="h-9 font-mono sm:text-xs"
 					/>
 				</div>
 
 				<!-- Value Input with floating label -->
-				<div class="flex-1 relative">
+				<div class="flex-1 relative max-sm:basis-3/5">
 					<span class="absolute -top-2 left-2 text-2xs text-muted-foreground bg-background px-1">{m.stackenv_field_value()}</span>
 					<Input
 						bind:value={variable.value}
 						type={variable.isSecret ? 'password' : 'text'}
 						disabled={readonly}
 						oninput={() => onchange?.()}
-						class="h-9 font-mono text-xs"
+						class="h-9 font-mono sm:text-xs"
 						autocomplete="off"
 						data-1p-ignore
 						data-bwignore
