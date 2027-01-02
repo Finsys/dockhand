@@ -15,6 +15,7 @@ function state(over: Record<string, unknown> = {}) {
 		newerVersions: new Map<string, unknown>(),
 		coolingDown: new Map<string, number>(),
 		pinnedDigest: new Set<string>(),
+		newImageVersions: new Map<string, string>(),
 		loading: false,
 		loadError: null as string | null,
 		...over
@@ -55,12 +56,13 @@ describe('mergeScopedStates', () => {
 	test('id-keyed maps and lists are combined', () => {
 		const merged = mergeScopedStates([
 			{ envId: 1, envName: 'a', state: state({ stats: new Map([['x1', 5]]), pendingUpdateIds: ['x1'], pinnedDigest: new Set(['x1']) }) },
-			{ envId: 2, envName: 'b', state: state({ stats: new Map([['x2', 7]]), pendingUpdateIds: ['x2'], coolingDown: new Map([['x2', 3]]) }) }
+			{ envId: 2, envName: 'b', state: state({ stats: new Map([['x2', 7]]), pendingUpdateIds: ['x2'], coolingDown: new Map([['x2', 3]]), newImageVersions: new Map([['x2', '1.2.3']]) }) }
 		]);
 		expect([...merged.stats]).toEqual([['x1', 5], ['x2', 7]]);
 		expect(merged.pendingUpdateIds).toEqual(['x1', 'x2']);
 		expect([...merged.pinnedDigest]).toEqual(['x1']);
 		expect(merged.coolingDown.get('x2')).toBe(3);
+		expect(merged.newImageVersions.get('x2')).toBe('1.2.3');
 	});
 
 	test('a failed environment is reported and the others still show', () => {
