@@ -165,7 +165,7 @@
 			</Dialog.Description>
 		</Dialog.Header>
 
-		<form onsubmit={(e) => { e.preventDefault(); saveCredential(); }} class="space-y-4">
+		<form onsubmit={(e) => { e.preventDefault(); saveCredential(); }} autocomplete="off" class="space-y-4">
 			<div class="space-y-2">
 				<Label for="cred-name">{m.settings_git_name()}</Label>
 				<Input
@@ -196,7 +196,17 @@
 				{#if formAuthType === 'password'}
 					<div class="space-y-2">
 						<Label for="cred-username">{m.login_username_label()}</Label>
-						<Input id="cred-username" bind:value={formUsername} placeholder={m.settings_git_username_placeholder()} />
+						<Input
+							id="cred-username"
+							bind:value={formUsername}
+							placeholder={m.settings_git_username_placeholder()}
+							autocomplete="off"
+							data-1p-ignore
+							data-bwignore
+							data-lpignore="true"
+							data-form-type="other"
+							data-protonpass-ignore
+						/>
 					</div>
 					<div class="space-y-2">
 						<Label for="cred-password">{m.settings_git_password_or_token()}</Label>
@@ -205,6 +215,12 @@
 							type="password"
 							bind:value={formPassword}
 							placeholder={isEditing ? m.settings_git_password_keep_placeholder() : m.settings_git_password_placeholder()}
+							autocomplete="new-password"
+							data-1p-ignore
+							data-bwignore
+							data-lpignore="true"
+							data-form-type="other"
+							data-protonpass-ignore
 							class={errors.password ? 'border-destructive focus-visible:ring-destructive' : ''}
 							oninput={() => errors.password = undefined}
 						/>
@@ -232,7 +248,18 @@
 					</div>
 					<div class="space-y-2">
 						<Label for="cred-ssh-passphrase">{m.settings_git_ssh_passphrase()}</Label>
-						<Input id="cred-ssh-passphrase" type="password" bind:value={formSshPassphrase} placeholder={m.settings_git_ssh_passphrase_placeholder()} />
+						<Input
+							id="cred-ssh-passphrase"
+							type="password"
+							bind:value={formSshPassphrase}
+							placeholder={m.settings_git_ssh_passphrase_placeholder()}
+							autocomplete="new-password"
+							data-1p-ignore
+							data-bwignore
+							data-lpignore="true"
+							data-form-type="other"
+							data-protonpass-ignore
+						/>
 					</div>
 				{/if}
 			</div>
