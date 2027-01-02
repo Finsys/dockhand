@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import * as Select from '$lib/components/ui/select';
 	import { Button } from '$lib/components/ui/button';
@@ -615,7 +616,7 @@
 						{/if}
 					</Button>
 				{:else if adoptedStacks.length > 0}
-					<Button href="/stacks">{m.settings_general_scan_view_stacks()}</Button>
+					<Button href="{base}/stacks">{m.settings_general_scan_view_stacks()}</Button>
 				{/if}
 			</div>
 		</Dialog.Footer>

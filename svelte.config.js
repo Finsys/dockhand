@@ -9,6 +9,9 @@ const config = {
 		adapter: adapter({
 			out: 'build'
 		}),
+		paths: {
+			base: (process.env.BASE_PATH ?? '').replace(/\/+$/, '')
+		},
 		// SvelteKit's built-in CSRF origin check runs inside respond() before any handle
 		// hook, so it cannot exempt the public cross-origin endpoints that authenticate by
 		// signature (OIDC back-channel logout, git webhooks). We disable it here ('*') and

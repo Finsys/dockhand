@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { Box, Layers } from 'lucide-svelte';
 	import { getStackIconComponent, isSelfhstIcon, selfhstRef, isCustomIcon } from '$lib/utils/icons';
 	import { selfhstIcons, requestSelfhst } from '$lib/stores/selfhst-icons';
@@ -17,7 +18,7 @@
 
 	const customUrl = $derived(
 		stackName
-			? `/api/stacks/${encodeURIComponent(stackName)}/icon${envId != null ? `?env=${envId}` : ''}`
+			? `${base}/api/stacks/${encodeURIComponent(stackName)}/icon${envId != null ? `?env=${envId}` : ''}`
 			: ''
 	);
 

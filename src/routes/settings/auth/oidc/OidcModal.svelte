@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { Button } from '$lib/components/ui/button';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import * as Tabs from '$lib/components/ui/tabs';
@@ -78,7 +79,7 @@
 		formIssuerUrl = '';
 		formClientId = '';
 		formClientSecret = '';
-		formRedirectUri = typeof window !== 'undefined' ? `${window.location.origin}/api/auth/oidc/callback` : '';
+		formRedirectUri = typeof window !== 'undefined' ? `${window.location.origin}${base}/api/auth/oidc/callback` : '';
 		formScopes = 'openid profile email';
 		formUsernameClaim = 'preferred_username';
 		formEmailClaim = 'email';

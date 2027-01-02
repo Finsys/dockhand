@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Button } from '$lib/components/ui/button';
 	import { Badge } from '$lib/components/ui/badge';
@@ -73,7 +74,7 @@
 									type="button"
 									onclick={() => {
 										open = false;
-										goto(appendEnvParam(`/stacks?search=${encodeURIComponent(composeStack)}`, envId ?? $fallbackEnv?.id ?? null));
+										goto(appendEnvParam(`${base}/stacks?search=${encodeURIComponent(composeStack)}`, envId ?? $fallbackEnv?.id ?? null));
 									}}
 									class="cursor-pointer inline-flex items-center"
 								>

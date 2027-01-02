@@ -9,6 +9,7 @@
 </script>
 
 <script lang="ts">
+	import { base } from '$app/paths';
 	import type { BatchItem } from '$lib/utils/batch-groups-core';
 	import { onMount, onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
@@ -503,7 +504,7 @@
 		try {
 			const format = $appSettings.downloadFormat || 'tar';
 			const url = appendEnvParam(
-				`/api/volumes/${encodeURIComponent(volumeName)}/export?path=/&format=${format}`,
+				`${base}/api/volumes/${encodeURIComponent(volumeName)}/export?path=/&format=${format}`,
 				env
 			);
 
@@ -732,7 +733,7 @@
 					{#if stack}
 						<button
 							type="button"
-							onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`/stacks?search=${encodeURIComponent(stack)}`, envOf(volume))); }}
+							onclick={(e) => { e.stopPropagation(); goto(appendEnvParam(`${base}/stacks?search=${encodeURIComponent(stack)}`, envOf(volume))); }}
 							class="cursor-pointer"
 							title={m.containers_inspect_open_stack({ stack })}
 						>

@@ -18,6 +18,10 @@ else
     DEFAULT_CMD="node --dns-result-order=ipv4first --no-network-family-autoselection /app/server.js"
 fi
 
+if [ -n "$BASE_PATH" ] && [ "$BASE_PATH" != "/" ]; then
+    node /app/scripts/rebase-build.mjs /app/build-base /app/build "$BASE_PATH" || exit 1
+fi
+
 # === Detect if running as root ===
 RUNNING_AS_ROOT=false
 if [ "$(id -u)" = "0" ]; then

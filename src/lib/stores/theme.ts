@@ -8,6 +8,7 @@
  */
 
 import { writable, get } from 'svelte/store';
+import { base } from '$app/paths';
 import { getFont, getMonospaceFont, type FontMeta } from '$lib/themes';
 import { preferenceTarget } from '$lib/utils/theme-preference';
 
@@ -318,7 +319,7 @@ function loadGoogleFont(font: FontMeta) {
 	const link = document.createElement('link');
 	link.id = linkId;
 	link.rel = 'stylesheet';
-	link.href = `/fonts/${font.id}/font.css`;
+	link.href = `${base}/fonts/${font.id}/font.css`;
 	document.head.appendChild(link);
 }
 

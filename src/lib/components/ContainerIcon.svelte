@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import type { IconComponent } from '$lib/types';
 	import { Box } from 'lucide-svelte';
 	import { appSettings } from '$lib/stores/settings';
@@ -71,7 +72,7 @@
 	const customIconName = $derived(overrideKey ?? name);
 	const overrideCustomUrl = $derived(
 		overrideCustom && customIconName
-			? `/api/container-icons/${encodeURIComponent(customIconName)}${envId != null ? `?env=${envId}` : ''}`
+			? `${base}/api/container-icons/${encodeURIComponent(customIconName)}${envId != null ? `?env=${envId}` : ''}`
 			: ''
 	);
 	// A non-selfhst, non-custom override is a lucide name.
@@ -105,7 +106,7 @@
 </script>
 
 {#if isSelf}
-	<img src="/dockhand-mark.svg" alt="Dockhand" class="{className} object-contain shrink-0" />
+	<img src="{base}/dockhand-mark.svg" alt="Dockhand" class="{className} object-contain shrink-0" />
 {:else if activeSelfhst && resolvedSelfhst}
 	<img src={resolvedSelfhst} alt="" class="{className} object-contain shrink-0" />
 {:else if activeSelfhst && resolvedSelfhst === undefined}

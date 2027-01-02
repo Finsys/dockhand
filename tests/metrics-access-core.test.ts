@@ -33,9 +33,9 @@ describe('both enforcement points honour the flag (source-pinned, #1698)', () =>
 
 	test('the hooks gate forwards the real METRICS_PUBLIC flag, not a hard-coded true', () => {
 		const src = read('src/hooks.server.ts');
-		expect(src).toContain('isPublicPath(event.url.pathname, METRICS_PUBLIC)');
+		expect(src).toContain('isPublicPath(path, METRICS_PUBLIC)');
 		// A widened call that unconditionally opens the path must not be present.
-		expect(src).not.toContain('isPublicPath(event.url.pathname, true)');
+		expect(src).not.toContain('isPublicPath(path, true)');
 	});
 
 	test('the /metrics handler gates on METRICS_PUBLIC and rejects an unauthenticated caller', () => {

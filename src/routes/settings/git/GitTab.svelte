@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { page } from '$app/stores';
 	import { FolderGit2, Key } from 'lucide-svelte';
 	import GitCredentialsTab from './GitCredentialsTab.svelte';
@@ -14,14 +15,14 @@
 	<!-- Git subtabs -->
 	<div class="inline-flex gap-1 p-1 bg-muted/50 rounded-lg">
 		<a
-			href="/settings?tab=git&subtab=repositories"
+			href="{base}/settings?tab=git&subtab=repositories"
 			class="px-3 py-1.5 text-sm font-medium rounded-md transition-all flex items-center gap-1.5 {gitSubTab === 'repositories' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}"
 		>
 			<FolderGit2 class="w-4 h-4" />
 			{m.settings_git_tab_repositories()}
 		</a>
 		<a
-			href="/settings?tab=git&subtab=credentials"
+			href="{base}/settings?tab=git&subtab=credentials"
 			class="px-3 py-1.5 text-sm font-medium rounded-md transition-all flex items-center gap-1.5 {gitSubTab === 'credentials' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}"
 		>
 			<Key class="w-4 h-4" />

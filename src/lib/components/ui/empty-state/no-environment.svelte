@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { Button } from '$lib/components/ui/button';
 	import { EmptyState } from '$lib/components/ui/empty-state';
 	import { Server, Settings } from 'lucide-svelte';
@@ -21,7 +22,7 @@
 		title={m.emptystate_no_environment_configured_title()}
 		description={m.emptystate_no_environment_configured_description()}
 	>
-		<Button variant="secondary" onclick={() => goto('/settings?tab=environments')}>
+		<Button variant="secondary" onclick={() => goto(`${base}/settings?tab=environments`)}>
 			<Settings class="w-4 h-4" />
 			{m.dashboard_go_to_settings()}
 		</Button>

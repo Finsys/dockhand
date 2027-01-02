@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { page } from '$app/stores';
 	import { onMount, onDestroy } from 'svelte';
 	import { Terminal as TerminalIcon } from 'lucide-svelte';
@@ -88,7 +89,7 @@
 
 		error = null;
 		const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-		const wsUrl = `${protocol}//${window.location.host}/api/containers/${containerId}/exec?shell=${encodeURIComponent(shell)}&user=${encodeURIComponent(user)}`;
+		const wsUrl = `${protocol}//${window.location.host}${base}/api/containers/${containerId}/exec?shell=${encodeURIComponent(shell)}&user=${encodeURIComponent(user)}`;
 
 		terminal.writeln(`\x1b[90m${m.containers_terminal_connecting({ name })}\x1b[0m`);
 		terminal.writeln(`\x1b[90m${m.containers_terminal_session_info({ shell, user: user || m.containers_terminal_user_default() })}\x1b[0m`);

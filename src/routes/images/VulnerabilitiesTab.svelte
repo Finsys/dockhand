@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import { DataGrid } from '$lib/components/data-grid';
 	import { Badge } from '$lib/components/ui/badge';
 	import { appendEnvParam, environments } from '$lib/stores/environment';
@@ -72,7 +73,7 @@
 	}
 
 	function openStack(stack: string, findingEnvId?: number) {
-		goto(appendEnvParam(`/stacks?search=${encodeURIComponent(stack)}`, findingEnvId ?? envId));
+		goto(appendEnvParam(`${base}/stacks?search=${encodeURIComponent(stack)}`, findingEnvId ?? envId));
 	}
 
 	function toggleSort(field: SortField) {
@@ -94,7 +95,7 @@
 		<div class="flex-1 min-h-0 flex flex-col items-center justify-center text-center gap-2 text-muted-foreground">
 			<ShieldAlert class="w-10 h-10 opacity-40" />
 			<p class="text-sm">{m.images_scan_tab_no_scanner()}</p>
-			<a href="/settings?tab=environments" class="text-sm text-primary hover:underline">{m.images_scan_tab_configure_scanner()}</a>
+			<a href="{base}/settings?tab=environments" class="text-sm text-primary hover:underline">{m.images_scan_tab_configure_scanner()}</a>
 		</div>
 	{:else}
 		{#if !loading && findings.length === 0}
