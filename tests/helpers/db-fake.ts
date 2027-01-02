@@ -81,7 +81,8 @@ const KNOWN_EXPORTS = [
 	'setEnvironmentPublicIp',
 	'getEnvUpdateCheckSettings',
 	'getEnvironmentTimezone',
-	'getImagePruneSettings'
+	'getImagePruneSettings',
+	'getSecretKeysToMask'
 ] as const;
 
 const impls: Record<string, AnyFn> = {};
